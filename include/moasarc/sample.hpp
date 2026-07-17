@@ -1,6 +1,7 @@
 #pragma once
 
 #include "problem.hpp"
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -34,6 +35,9 @@ struct Chain {
     std::vector<double> log_prob;
     std::vector<std::string> parameter_names;
     std::vector<std::string> transforms;
+    // Each physical field uses [step, walker] flat storage. These auxiliaries
+    // are optional and do not participate in sampling transitions.
+    std::map<std::string, std::vector<double>> physical_samples;
 };
 
 class EnsembleSampler {
@@ -55,4 +59,3 @@ private:
 };
 
 } // namespace moasarc::sample
-

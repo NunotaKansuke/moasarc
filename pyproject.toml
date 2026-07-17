@@ -7,7 +7,13 @@ name = "moasarc"
 version = "0.1.0"
 description = "Backend-agnostic Bayesian optimization and ensemble sampling"
 requires-python = ">=3.9"
+dependencies = ["numpy>=1.21"]
+
+[project.optional-dependencies]
+jax = ["jax>=0.4", "scipy>=1.9"]
+io = ["h5py>=3.8"]
+vbm = ["VBMicrolensing>=5.5"]
+all = ["jax>=0.4", "scipy>=1.9", "h5py>=3.8", "VBMicrolensing>=5.5"]
 
 [tool.scikit-build]
 cmake.build-type = "Release"
-

@@ -44,7 +44,8 @@ Result DifferentialEvolution::maximize(Problem& problem) const
 
     int best = static_cast<int>(std::distance(
         values.begin(), std::max_element(values.begin(), values.end())));
-    std::vector<double> trial(dimension);
+    std::vector<std::vector<double>> trials(
+        population_size_, std::vector<double>(dimension));
 
     for (int iteration = 0; iteration < max_iterations_; ++iteration) {
         for (int target = 0; target < population_size_; ++target) {
@@ -58,25 +59,30 @@ Result DifferentialEvolution::maximize(Problem& problem) const
             const int forced = std::uniform_int_distribution<int>(0, dimension - 1)(random);
             for (int j = 0; j < dimension; ++j) {
                 if (j == forced || uniform(random) < crossover_) {
-                    trial[j] = population[a][j] + mutation_ *
+                    trials[target][j] = population[a][j] + mutation_ *
                         (population[b][j] - population[c][j]);
-                    trial[j] = std::clamp(trial[j], bounds[j].lower, bounds[j].upper);
+                    trials[target][j] = std::clamp(
+                        trials[target][j], bounds[j].lower, bounds[j].upper);
                 } else {
-                    trial[j] = population[target][j];
+                    trials[target][j] = population[target][j];
                 }
             }
-            const double value = problem.log_prob(trial);
-            if (value >= values[target]) {
-                population[target] = trial;
-                values[target] = value;
-                if (value > values[best]) best = target;
+        }
+        const auto trial_values = problem.log_prob_batch(trials);
+        if (trial_values.size() != trials.size())
+            throw std::runtime_error("log_prob_batch returned the wrong number of values");
+        for (int target = 0; target < population_size_; ++target) {
+            if (trial_values[target] >= values[target]) {
+                population[target] = trials[target];
+                values[target] = trial_values[target];
             }
         }
+        best = static_cast<int>(std::distance(
+            values.begin(), std::max_element(values.begin(), values.end())));
     }
 
-    return {population[best], values[best], max_iterations_, true,
+    return {population[best], values[best], max_iterations_, false,
             "maximum iterations reached"};
 }
 
 } // namespace moasarc::optimize
-

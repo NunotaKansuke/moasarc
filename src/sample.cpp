@@ -68,6 +68,10 @@ State EnsembleSampler::initialize(
     state.log_prob = problem.log_prob_batch(positions);
     if (static_cast<int>(state.log_prob.size()) != nwalkers_)
         throw std::runtime_error("log_prob_batch returned the wrong number of values");
+    if (std::none_of(state.log_prob.begin(), state.log_prob.end(),
+                     [](double value) { return std::isfinite(value); }))
+        throw std::runtime_error(
+            "initial positions have no finite log probability; provide a valid initial ensemble");
     return state;
 }
 
@@ -149,4 +153,3 @@ Chain EnsembleSampler::run(Problem& problem, int nsteps, int burnin) const
 }
 
 } // namespace moasarc::sample
-

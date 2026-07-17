@@ -8,8 +8,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(CTest)
 include(CMakePackageConfigHelpers)
 option(MOASARC_BUILD_PYTHON "Build the Python extension" ON)
+option(MOASARC_ENABLE_VBM "Enable the native VBMicrolensing contour bridge" ON)
 
 add_library(moasarc_core
+    src/diagnostics.cpp
+    src/likelihood.cpp
     src/optimize.cpp
     src/sample.cpp)
 add_library(moasarc::core ALIAS moasarc_core)
@@ -29,16 +32,76 @@ if(MOASARC_BUILD_PYTHON)
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(moasarc_python python/bindings.cpp)
     target_link_libraries(moasarc_python PRIVATE moasarc_core)
+    if(MOASARC_ENABLE_VBM)
+        execute_process(
+            COMMAND ${Python3_EXECUTABLE} -c
+                "import pathlib, VBMicrolensing; print(pathlib.Path(VBMicrolensing.__file__).parent)"
+            RESULT_VARIABLE MOASARC_VBM_RESULT
+            OUTPUT_VARIABLE MOASARC_VBM_ROOT
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        if(MOASARC_VBM_RESULT EQUAL 0 AND
+           EXISTS "${MOASARC_VBM_ROOT}/lib/VBMicrolensingLibrary.h" AND
+           EXISTS "${MOASARC_VBM_ROOT}/lib/VBMicrolensingLibrary.cpp")
+            target_include_directories(moasarc_python PRIVATE
+                "${MOASARC_VBM_ROOT}/lib")
+            add_library(moasarc_vbm_runtime SHARED
+                src/vbm_bridge.cpp
+                "${MOASARC_VBM_ROOT}/lib/VBMicrolensingLibrary.cpp")
+            target_include_directories(moasarc_vbm_runtime PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                "${MOASARC_VBM_ROOT}/lib")
+            set_target_properties(moasarc_vbm_runtime PROPERTIES
+                OUTPUT_NAME "moasarc_vbm"
+                CXX_VISIBILITY_PRESET hidden
+                VISIBILITY_INLINES_HIDDEN YES)
+            target_include_directories(moasarc_python PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src")
+            target_link_libraries(moasarc_python PRIVATE moasarc_vbm_runtime)
+            target_compile_definitions(moasarc_python PRIVATE
+                MOASARC_HAS_VBM=1)
+            set_target_properties(moasarc_python PROPERTIES
+                BUILD_RPATH "$ORIGIN"
+                INSTALL_RPATH "$ORIGIN")
+            add_custom_command(TARGET moasarc_python POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "${CMAKE_CURRENT_BINARY_DIR}/moasarc"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:moasarc_vbm_runtime>
+                    "${CMAKE_CURRENT_BINARY_DIR}/moasarc/$<TARGET_FILE_NAME:moasarc_vbm_runtime>")
+            install(TARGETS moasarc_vbm_runtime LIBRARY DESTINATION moasarc)
+            get_filename_component(MOASARC_SITE_PACKAGES "${MOASARC_VBM_ROOT}" DIRECTORY)
+            file(GLOB MOASARC_VBM_LICENSES
+                "${MOASARC_SITE_PACKAGES}/vbmicrolensing-*.dist-info/licenses/LICENSE")
+            if(MOASARC_VBM_LICENSES)
+                list(GET MOASARC_VBM_LICENSES 0 MOASARC_VBM_LICENSE)
+                file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/moasarc/licenses")
+                configure_file(
+                    "${MOASARC_VBM_LICENSE}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/moasarc/licenses/VBMicrolensing-LICENSE"
+                    COPYONLY)
+                install(FILES "${MOASARC_VBM_LICENSE}"
+                    DESTINATION moasarc/licenses
+                    RENAME VBMicrolensing-LICENSE)
+            endif()
+            message(STATUS "moasarc native VBM bridge: ${MOASARC_VBM_ROOT}")
+        else()
+            message(STATUS "VBMicrolensing not found; engine='vbm' will be unavailable")
+        endif()
+    endif()
     set_target_properties(moasarc_python PROPERTIES OUTPUT_NAME _moasarc)
-    add_custom_command(TARGET moasarc_python POST_BUILD
+    add_custom_target(moasarc_python_package ALL
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/python/moasarc
             ${CMAKE_CURRENT_BINARY_DIR}/moasarc
         COMMAND ${CMAKE_COMMAND} -E copy
             $<TARGET_FILE:moasarc_python>
-            ${CMAKE_CURRENT_BINARY_DIR}/moasarc/$<TARGET_FILE_NAME:moasarc_python>)
+            ${CMAKE_CURRENT_BINARY_DIR}/moasarc/$<TARGET_FILE_NAME:moasarc_python>
+        DEPENDS moasarc_python
+        COMMENT "Synchronizing the moasarc Python package")
     install(TARGETS moasarc_python LIBRARY DESTINATION moasarc)
-    install(FILES python/moasarc/__init__.py DESTINATION moasarc)
+    install(DIRECTORY python/moasarc/ DESTINATION moasarc
+        FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
 endif()
 
 install(TARGETS moasarc_core
