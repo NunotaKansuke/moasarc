@@ -12,8 +12,8 @@ The stable integration boundary is `moasarc::Problem`:
 
 The Python binding accepts any object implementing `n_params()`,
 `optimizer_bounds`, and `log_prob()`. A `log_prob_batch()` method is used when
-available. This deliberately matches the existing `lcbinint.bayes.Model`
-protocol so the compatibility layer can preserve the current public API.
+available. Such a problem can call `lcbinint.LightCurve`, another native
+backend, or a pure Python numerical model without coupling moasarc to it.
 
 ## Build
 
@@ -32,4 +32,3 @@ moasarc core  <-  lcbinint inference adapter  ->  lcbinint magnification
 `moasarc` must never include an `lcbinint` header. Backend-specific fast paths
 belong in adapters, while the generic callback path stays usable with any
 numerical model.
-
