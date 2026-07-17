@@ -401,7 +401,7 @@ PYBIND11_MODULE(_moasarc, module)
             return result;
         })
         .def_property_readonly("log_prob", [](const moasarc::sample::State& state) {
-            py::array_t<double> result(state.log_prob.size());
+            py::array_t<double> result({static_cast<py::ssize_t>(state.log_prob.size())});
             std::copy(state.log_prob.begin(), state.log_prob.end(), result.mutable_data());
             return result;
         });

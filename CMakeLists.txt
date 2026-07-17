@@ -29,6 +29,19 @@ endif()
 
 if(MOASARC_BUILD_PYTHON)
     find_package(Python3 COMPONENTS Interpreter Development.Module REQUIRED)
+    # Prefer the active interpreter's own pybind11 over an unrelated
+    # system-wide install: a pybind11 built without NumPy 2 ABI support
+    # silently corrupts 1-D py::array_t buffers (every element reads back
+    # as element 0) under a NumPy >=2 runtime instead of failing loudly.
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} -m pybind11 --cmakedir
+        RESULT_VARIABLE MOASARC_PYBIND11_RESULT
+        OUTPUT_VARIABLE MOASARC_PYBIND11_CMAKE_DIR
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(MOASARC_PYBIND11_RESULT EQUAL 0)
+        list(PREPEND CMAKE_PREFIX_PATH "${MOASARC_PYBIND11_CMAKE_DIR}")
+    endif()
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(moasarc_python python/bindings.cpp)
     target_link_libraries(moasarc_python PRIVATE moasarc_core)
