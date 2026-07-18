@@ -70,10 +70,8 @@ plan's seed-robustness check (rerun with different seeds and compare ``h``
 distributions) is *not* implemented here -- it would multiply the pilot
 likelihood budget and belongs in a benchmark harness.
 
-*Pareto k-hat*.  ``moasarc.laps.diagnostics`` did not exist when this module
-was written, so a minimal private PSIS k-hat (:func:`_pareto_khat`, Zhang &
-Stephens fit as in Vehtari et al. 2024) is inlined for the held-out tail
-diagnostic.  Reconcile with ``moasarc.laps.diagnostics`` once both land.
+*Pareto k-hat*.  Reuses :func:`moasarc.laps.diagnostics.pareto_k_hat` for the
+held-out tail diagnostic.
 
 *Freeze semantics* (plan 2.4).  The reference returned by
 :func:`run_distillation` must be treated as **frozen**: production particles
@@ -88,6 +86,7 @@ import numpy as np
 from scipy.special import logsumexp
 from scipy.stats import multivariate_t
 
+from .diagnostics import pareto_k_hat
 from .ess import bisect_for_target_ess, importance_ess
 from .reference import StudentTMixture
 
@@ -97,59 +96,6 @@ __all__ = ["distill_step", "run_distillation", "fit_weighted_student_t_mixture"]
 # component alive so the multiscale structure cannot silently degenerate to a
 # single component. Tunable, not theoretically derived.
 _COMPONENT_WEIGHT_FLOOR = 1.0e-3
-
-
-# ---------------------------------------------------------------------------
-# Minimal PSIS Pareto k-hat (private; see module docstring re: reconciliation
-# with moasarc.laps.diagnostics).
-# ---------------------------------------------------------------------------
-
-def _gpd_khat(exceedances):
-    """Zhang & Stephens (2009) posterior-mean shape fit for sorted GPD data."""
-    y = np.asarray(exceedances, dtype=float)
-    n = y.size
-    quartile = y[int(n / 4.0 + 0.5) - 1]
-    m = 30 + int(np.floor(np.sqrt(n)))
-    j = np.arange(1.0, m + 1.0)
-    b = 1.0 / y[-1] + (1.0 - np.sqrt(m / (j - 0.5))) / (3.0 * quartile)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        k = -np.mean(np.log1p(-b[:, None] * y[None, :]), axis=1)
-        log_lik = n * (np.log(b / k) + k - 1.0)
-    log_lik = np.where(np.isfinite(log_lik), log_lik, -np.inf)
-    if not np.any(np.isfinite(log_lik)):
-        return float("nan")
-    weights = np.exp(log_lik - logsumexp(log_lik))
-    b_post = float(np.sum(weights * b))
-    khat = float(-np.mean(np.log1p(-b_post * y)))
-    # Small-sample regularization toward 0.5 (Vehtari et al. 2024, eq. 22).
-    return (n * khat + 5.0) / (n + 10.0)
-
-
-def _pareto_khat(log_weights, min_tail=5):
-    """Pareto k-hat of the importance weights ``exp(log_weights)``.
-
-    Returns ``nan`` when there are too few finite weights to identify a tail
-    (small pilot batches): the caller treats ``nan`` as "no tail diagnostic
-    available", never as a pass or a fail.
-    """
-    lw = np.asarray(log_weights, dtype=float)
-    lw = lw[np.isfinite(lw)]
-    n = lw.size
-    if n < 5 * min_tail:
-        return float("nan")
-    tail_len = int(np.ceil(min(0.2 * n, 3.0 * np.sqrt(n))))
-    if tail_len < min_tail:
-        return float("nan")
-    lw_sorted = np.sort(lw)
-    # Exceedances of the tail weights over the cutoff, on the max-normalized
-    # weight scale so exp() cannot overflow.
-    peak = lw_sorted[-1]
-    cutoff = np.exp(lw_sorted[-tail_len - 1] - peak)
-    exceedances = np.exp(lw_sorted[-tail_len:] - peak) - cutoff
-    exceedances = np.sort(exceedances[exceedances > 0.0])
-    if exceedances.size < min_tail:
-        return float("nan")
-    return _gpd_khat(exceedances)
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +234,7 @@ def distill_step(model, proposal, *, n_pilot, rho_train=0.5, epsilon=0.05, rng=N
         "h_mean": float(h_finite.mean()),
         "h_var": float(h_finite.var()),
         "h_max": float(h_finite.max()),
-        "pareto_khat": _pareto_khat(h),
+        "pareto_khat": pareto_k_hat(h),
         "center_shift": float(np.linalg.norm(fitted.center - proposal.center)),
     }
     return fitted, diagnostics
@@ -319,7 +265,7 @@ def _validate(model, proposal, n_holdout, rho, rng):
         "lambda1": float(lambda1),
         "ess_direct": importance_ess(direct),
         "max_direct_weight": float(normalized.max()),
-        "pareto_khat": _pareto_khat(h),
+        "pareto_khat": pareto_k_hat(h),
         "h_var": float(h[finite].var()),
         "n_rejected": n_rejected,
     }
