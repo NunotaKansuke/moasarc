@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.21"]
 jax = ["jax>=0.4", "scipy>=1.9"]
 io = ["h5py>=3.8"]
 vbm = ["VBMicrolensing>=5.5"]
+laps = ["pocomc>=1.2", "scipy>=1.9"]
 all = ["jax>=0.4", "scipy>=1.9", "h5py>=3.8", "VBMicrolensing>=5.5"]
 
 [tool.scikit-build]
