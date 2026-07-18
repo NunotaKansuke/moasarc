@@ -37,6 +37,21 @@ def _build_model():
     return model
 
 
+def _build_engine_model():
+    """Same target as _build_model(), but through Model.add_engine()."""
+
+    class Engine:
+        def log_likelihood(self, values):
+            delta = np.array([values["x"], values["y"]]) - _LIKE_MEAN
+            return -0.5 * float(delta @ np.linalg.inv(_LIKE_COV) @ delta)
+
+    model = moasarc.Model()
+    model.param("x", moasarc.Normal(0.0, _PRIOR_STD))
+    model.param("y", moasarc.Normal(0.0, _PRIOR_STD))
+    model.add_engine(Engine())
+    return model
+
+
 def _analytic_posterior():
     prec_like = np.linalg.inv(_LIKE_COV)
     prec_prior = np.eye(2) / _PRIOR_STD**2
@@ -151,3 +166,27 @@ def test_run_laps_smc_recovers_analytic_gaussian_posterior():
     assert "likelihood" in result["log_prob_components"]
     assert "prior_and_jacobian" in result["log_prob_components"]
     assert np.all(np.isfinite(result["log_target"]))
+
+
+def test_run_laps_smc_classifies_engine_terms_as_likelihood():
+    model = _build_engine_model()
+    reference = _fit_reference(model)
+    result = run_laps_smc(
+        model,
+        reference,
+        n_total=512,
+        n_evidence=0,
+        progress=False,
+        n_effective=128,
+        n_active=64,
+        precondition=False,
+        random_state=7,
+    )
+
+    assert "Engine" in result["log_prob_components"]
+    assert np.allclose(
+        result["log_likelihood"], result["log_prob_components"]["Engine"]
+    )
+    assert np.allclose(
+        result["log_target"], result["log_likelihood"] + result["log_scientific_prior"]
+    )

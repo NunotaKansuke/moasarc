@@ -21,12 +21,6 @@ import numpy as np
 
 __all__ = ["ReferencePrior", "build_bridge_factor", "run_laps_smc"]
 
-# Labels under which Model records physical-likelihood terms in
-# log_prob_components: "light_curve_likelihood" for Model.likelihood("gaussian")
-# style terms, "likelihood" for custom callables.
-_LIKELIHOOD_LABELS = ("likelihood", "light_curve_likelihood")
-
-
 class ReferencePrior:
     """Adapt a LAPS reference density to pocoMC's ``prior=`` protocol.
 
@@ -137,8 +131,13 @@ def run_laps_smc(
     }
     log_target = components.pop("total")
     log_reference = np.asarray(reference.log_prob(samples), dtype=float)
+    likelihood_labels = {
+        term.label
+        for term in model._terms
+        if getattr(term, "kind", None) == "likelihood"
+    }
     log_likelihood = np.zeros(len(samples))
-    for label in _LIKELIHOOD_LABELS:
+    for label in likelihood_labels:
         if label in components:
             log_likelihood = log_likelihood + components[label]
     log_scientific_prior = log_target - log_likelihood

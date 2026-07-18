@@ -45,22 +45,24 @@ class _Parameter:
 
 
 class _CallableTerm:
-    def __init__(self, fn, *, priority, label):
+    def __init__(self, fn, *, priority, label, kind=None):
         if not callable(fn):
             raise TypeError(f"{label} must be callable")
         self.fn = fn
         self.priority = int(priority)
         self.label = label
+        self.kind = kind
 
     def evaluate(self, values, context):
         return float(_invoke(self.fn, values, context))
 
 
 class _ObjectTerm:
-    def __init__(self, component, *, priority, label=None):
+    def __init__(self, component, *, priority, label=None, kind=None):
         self.component = component
         self.priority = int(priority)
         self.label = label or type(component).__name__
+        self.kind = kind
 
     def evaluate(self, values, context):
         target = _first_method(
@@ -246,6 +248,7 @@ class _GalacticTerm:
             else 20 if priority is None else priority
         )
         self.label = "galactic_prior"
+        self.kind = "prior"
         self._joint_compiled = None
         self._physical_compiled = None
 
@@ -645,7 +648,9 @@ class Model:
     def prior(self, fn=None, *, priority=10):
         if fn is None:
             return lambda decorated: self.prior(decorated, priority=priority)
-        self._terms.append(_CallableTerm(fn, priority=priority, label="prior"))
+        self._terms.append(
+            _CallableTerm(fn, priority=priority, label="prior", kind="prior")
+        )
         return fn
 
     def likelihood(self, arg=None, *, priority=100, context=False, **options):
@@ -669,17 +674,22 @@ class Model:
                 **options,
             )
             self._terms.append(
-                _ObjectTerm(component, priority=priority, label="light_curve_likelihood")
+                _ObjectTerm(
+                    component,
+                    priority=priority,
+                    label="light_curve_likelihood",
+                    kind="likelihood",
+                )
             )
             return self
         if not callable(arg):
             return self.add_engine(arg, priority=priority)
-        term = _CallableTerm(arg, priority=priority, label="likelihood")
+        term = _CallableTerm(arg, priority=priority, label="likelihood", kind="likelihood")
         self._terms.append(term)
         return arg
 
     def add_engine(self, engine, *, priority=100):
-        self._terms.append(_ObjectTerm(engine, priority=priority))
+        self._terms.append(_ObjectTerm(engine, priority=priority, kind="likelihood"))
         return engine
 
     def galactic_prior(
