@@ -822,15 +822,48 @@ class Model:
                 return values, context, float("-inf")
         return values, context, total
 
-    def log_prob(self, theta):
+    def _accumulate_terms(self, theta, components=None):
+        """Shared accumulation loop behind log_prob and log_prob_components.
+
+        When ``components`` is a dict it receives the per-piece breakdown as a
+        side effect.  The running total performs exactly the same floating
+        point operations in the same order regardless of whether the breakdown
+        is recorded, so both entry points return bit-identical values.
+        """
         values, context, total = self._prepare(theta)
+        if components is not None:
+            components["prior_and_jacobian"] = float(total)
         if not math.isfinite(total):
             return total
         for term in sorted(self._terms, key=lambda item: item.priority):
-            total += float(term.evaluate(values, context))
+            contribution = float(term.evaluate(values, context))
+            total += contribution
+            if components is not None:
+                # Distinct terms may legitimately share a label (e.g. two
+                # galactic_prior terms); accumulate instead of overwriting.
+                components[term.label] = components.get(term.label, 0.0) + contribution
             if not math.isfinite(total):
                 return float(total)
         return float(total)
+
+    def log_prob(self, theta):
+        return self._accumulate_terms(theta)
+
+    def log_prob_components(self, theta):
+        """Return ``{'prior_and_jacobian': ..., <term.label>: ..., 'total': ...}``.
+
+        ``'prior_and_jacobian'`` is the parameter-prior plus transform-Jacobian
+        subtotal computed before any term runs; each remaining key is one
+        term's contribution, keyed by its label.  ``'total'`` equals
+        ``log_prob(theta)`` exactly (same accumulation order, same rounding).
+        When the prior/guard stage already rejects ``theta`` the dict contains
+        only the two required keys, and when a term drives the running total
+        non-finite that term's contribution is recorded and iteration stops,
+        mirroring ``log_prob``'s early exits.
+        """
+        components: dict[str, float] = {}
+        components["total"] = self._accumulate_terms(theta, components)
+        return components
 
     def log_prob_batch(self, theta_batch):
         rows = list(theta_batch)
