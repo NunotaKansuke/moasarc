@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from .reference import StudentTMixture
 from .pocomc_adapter import ReferencePrior, build_bridge_factor, run_laps_smc
+from .diagnostics import pareto_k_hat, psis_diagnostic
 
 __all__ = [
     "StudentTMixture",
     "ReferencePrior",
     "build_bridge_factor",
     "run_laps_smc",
+    "pareto_k_hat",
+    "psis_diagnostic",
 ]
