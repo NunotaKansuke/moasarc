@@ -8,5 +8,11 @@ phase-by-phase mapping onto moasarc.Model / gapmoe.
 from __future__ import annotations
 
 from .reference import StudentTMixture
+from .pocomc_adapter import ReferencePrior, build_bridge_factor, run_laps_smc
 
-__all__ = ["StudentTMixture"]
+__all__ = [
+    "StudentTMixture",
+    "ReferencePrior",
+    "build_bridge_factor",
+    "run_laps_smc",
+]
