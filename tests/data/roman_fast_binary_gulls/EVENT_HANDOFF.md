@@ -78,6 +78,11 @@ F087/F146/F213 mag = 26.2683 / 22.8908 / 21.3381
 linear limb u      = 0.511650621 / 0.407200474 / 0.321603086
 ```
 
+For the gapmoe isochrone prior, use the GULLS/genstars `EXTLAW=1` red-clump
+extinctions `A_F087/A_F146/A_F213 = 3.908447788/1.6/0.755638381` mag.  A single
+near-IR power law is not valid across F087 and was found to put this source
+outside the CMD prior support.
+
 The physical lens system, closed using `kappa=8.1429 mas/Msun`, is:
 
 ```text
@@ -126,6 +131,14 @@ run.  Its maximum relative magnification difference from VBM was `4.84e-4` in
 F146, with F146 p99 `5.88e-5`.  The regression suite passed for both engines,
 and the LM test moved all 14 parallax plus Kepler parameters before validating
 against the full season.
+
+A 32-walker, 5-step emcee smoke run of the same 14-dimensional posterior,
+including the gapmoe isochrone/physical prior and all 9,145 epochs, is saved in
+`runs/roman_fast_s122_emcee_smoke_20260720_retry/`.  All 160 stored positions
+and log probabilities are finite.  With eight posterior workers it took
+`14.708 s` for sampling (`2.942 s` per ensemble step) and had mean acceptance
+fraction `0.70`.  Five steps are intentionally insufficient for an
+autocorrelation-time or convergence estimate.
 
 Run the focused checks from the moasarc repository root:
 
