@@ -246,4 +246,125 @@ class ProductReference:
         return total
 
 
-__all__ = ["StudentTMixture", "ProductReference"]
+def flux_conditional_block(
+    model,
+    theta,
+    *,
+    df=5.0,
+    scales=(1.0, 3.0),
+    widen=1.5,
+    cover_inflation=10.0,
+    cover_weight=0.05,
+):
+    """Fit a 1-D reference block for log(theta*) from the model's own
+    flux-conditional pushforward at ``theta`` (typically the optimizer mode).
+
+    This automates the hand-tuned x-block scale used before H2-2 landed
+    (see the comment in ``tests/test_laps_theta_star_explicit.py``'s V1
+    test): rather than guessing a ``base_scale`` for the explicit
+    ``log(theta*)`` coordinate, draw it from the same flux-conditional
+    Student-t machinery the ``theta_star`` likelihood term already computes
+    (plan section 4, checklist H2-2), via the public
+    :meth:`Model.theta_star_pushforward` hook (H2-1).
+
+    ``model.theta_star_pushforward(theta)["log_theta_star"]`` already
+    samples ``c(Fs) + sigma * z`` at the fused likelihood's per-dataset flux
+    conditionals -- so it carries both the flux-conditional spread of the
+    relation center ``c(Fs)`` (as ``Fs`` is redrawn from its conditional)
+    and the relation's intrinsic scatter ``sigma``. Fitting a
+    :class:`StudentTMixture` directly to these draws with
+    :meth:`StudentTMixture.from_samples` therefore gives a reference block
+    whose scale already reflects both sources of spread, with no manual
+    tuning.
+
+    This is a **reference constructor only** (guardrails section 2.2): the
+    fitted block is a proposal for SMC/pocoMC, never an additional target
+    factor. It must never be multiplied into ``model.log_prob``.
+
+    ``widen``: the pushforward above is evaluated at a single anchor
+    ``theta`` (e.g. the optimizer mode), but in the actual joint posterior
+    the relation center ``c(Fs)`` moves as the light-curve parameters ``y``
+    move (e.g. through flux-slope degeneracies that shift the fitted source
+    flux, as in the V1 test's ``d log fs / d slope`` coupling). The *marginal*
+    posterior of ``log(theta*)`` is therefore wider than this single
+    anchored conditional. ``widen`` inflates the fitted scale by a constant
+    factor to cover that anchor-vs-marginal gap; it is a tunable safety
+    factor, not a value derived from the model, in the same spirit as this
+    module's ``cover_weight``/``cover_inflation`` conventions (plan 2.4/3.4).
+    Implementation: ``widen`` is applied by scaling the ``scales`` tuple (and
+    hence, through it, the derived ``cover_scale``) passed to
+    ``StudentTMixture.from_samples`` by ``widen`` before the single fit call,
+    rather than fitting once and mutating a live ``StudentTMixture`` in
+    place. This is exactly equivalent to fitting the unwidened block and then
+    rebuilding it with ``base_scale * widen``: every component's diagonal
+    scale is ``base_scale * scales[k]``, and ``cover_scale`` is
+    ``cover_inflation * max(scales) * base_scale``, so multiplying every
+    entry of ``scales`` by ``widen`` multiplies every resulting diagonal
+    scale (including the cover component's) by ``widen``, leaving
+    ``base_scale`` (i.e. the data-derived moments) itself untouched. Pass
+    ``widen=1.0`` to disable inflation and use the raw fit.
+
+    Parameters
+    ----------
+    model : moasarc.Model
+        A model configured with ``model.theta_star(...)`` (either mode).
+    theta : sequence
+        Full parameter vector at which to evaluate the pushforward
+        (typically the optimizer/DE mode).
+    df, scales, cover_inflation, cover_weight :
+        Forwarded to :meth:`StudentTMixture.from_samples`.
+    widen : float
+        Safety inflation factor for the fitted scale (see above). Must be
+        positive.
+
+    Returns
+    -------
+    StudentTMixture
+        A fitted, 1-D reference block suitable as one entry of a
+        :class:`ProductReference`.
+
+    Raises
+    ------
+    ValueError
+        If ``model`` has no ``theta_star`` term configured, if ``widen`` is
+        not positive, or if the pushforward's ``log_theta_star`` draws (or
+        their per-draw ``log_sigmas``) are not finite.
+    """
+    if not (widen > 0.0):
+        raise ValueError("flux_conditional_block: widen must be positive")
+
+    try:
+        pushforward = model.theta_star_pushforward(theta)
+    except RuntimeError as exc:
+        if "requires model.theta_star" in str(exc):
+            raise ValueError(
+                "flux_conditional_block requires a model configured with "
+                "model.theta_star(...)"
+            ) from exc
+        raise
+
+    draws = np.asarray(pushforward["log_theta_star"], dtype=float).reshape(-1)
+    log_sigmas = np.asarray(pushforward["log_sigmas"], dtype=float).reshape(-1)
+    if draws.size < 2:
+        raise ValueError(
+            "flux_conditional_block requires at least 2 theta_star pushforward "
+            "draws to fit a scale"
+        )
+    if not (np.all(np.isfinite(draws)) and np.all(np.isfinite(log_sigmas))):
+        raise ValueError(
+            "flux_conditional_block: theta_star pushforward draws are not finite"
+        )
+
+    scales_arr = np.asarray(scales, dtype=float).reshape(-1)
+    widened_scales = tuple((widen * scales_arr).tolist())
+
+    return StudentTMixture.from_samples(
+        draws[:, None],
+        df=df,
+        scales=widened_scales,
+        cover_inflation=cover_inflation,
+        cover_weight=cover_weight,
+    )
+
+
+__all__ = ["StudentTMixture", "ProductReference", "flux_conditional_block"]

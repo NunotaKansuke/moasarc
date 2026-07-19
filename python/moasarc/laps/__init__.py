@@ -28,6 +28,10 @@ from .reference import ProductReference
 
 __all__.append("ProductReference")
 
+from .reference import flux_conditional_block
+
+__all__.append("flux_conditional_block")
+
 from .structured import (
     AnchorMixtureConditional,
     BlockLayout,
