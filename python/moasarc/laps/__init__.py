@@ -50,3 +50,7 @@ __all__ += [
 from .orbit import orbit_block
 
 __all__.append("orbit_block")
+
+from .anchors import build_anchor_mixture, measure_anchor_dependence
+
+__all__ += ["build_anchor_mixture", "measure_anchor_dependence"]
