@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .reference import StudentTMixture
 from .pocomc_adapter import ReferencePrior, build_bridge_factor, run_laps_smc
-from .diagnostics import pareto_k_hat, psis_diagnostic
+from .diagnostics import pareto_k_hat, psis_diagnostic, bridge_block_diagnostics
 from .distillation import distill_step, run_distillation, fit_weighted_student_t_mixture
 
 __all__ = [
@@ -19,6 +19,7 @@ __all__ = [
     "run_laps_smc",
     "pareto_k_hat",
     "psis_diagnostic",
+    "bridge_block_diagnostics",
     "distill_step",
     "run_distillation",
     "fit_weighted_student_t_mixture",

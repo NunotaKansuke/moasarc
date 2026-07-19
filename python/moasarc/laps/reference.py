@@ -194,7 +194,7 @@ class ProductReference:
     ``.log_prob``).
     """
 
-    def __init__(self, blocks):
+    def __init__(self, blocks, *, names=None):
         blocks = list(blocks)
         if not blocks:
             raise ValueError("blocks must be a non-empty sequence")
@@ -227,8 +227,21 @@ class ProductReference:
                 f"missing={missing.tolist()}, out_of_range={out_of_range.tolist()}"
             )
 
+        if names is None:
+            names = [f"block{i}" for i in range(len(index_arrays))]
+        else:
+            names = list(names)
+            if len(names) != len(index_arrays):
+                raise ValueError(
+                    f"names must have one entry per block: got {len(names)} names "
+                    f"for {len(index_arrays)} blocks"
+                )
+            if len(set(names)) != len(names):
+                raise ValueError(f"names must be unique, got {names}")
+
         self.dim = int(total_dim)
         self._blocks = list(zip(index_arrays, densities))
+        self.block_names = list(names)
 
     def sample(self, size, rng=None):
         generator = np.random.default_rng(rng)
@@ -244,6 +257,30 @@ class ProductReference:
         for idx, density in self._blocks:
             total = total + np.asarray(density.log_prob(u[:, idx]), dtype=float)
         return total
+
+    def block_arrays(self, u):
+        """Return each block's own coordinate sub-array (an ``(n, len(idx))``
+        array per block name), i.e. exactly the argument each block's
+        ``density.log_prob``/``.sample`` sees. Used by
+        :func:`moasarc.laps.diagnostics.bridge_block_diagnostics` to evaluate
+        block-swap ``alternatives`` against the same draws.
+        """
+        u = np.atleast_2d(np.asarray(u, dtype=float))
+        return {name: u[:, idx] for name, (idx, _density) in zip(self.block_names, self._blocks)}
+
+    def log_prob_blocks(self, u):
+        """Per-block log-density contributions on a ``(n, dim)`` batch.
+
+        Returns ``{name: (n,) array}`` for each block, in the same order
+        used to accumulate :meth:`log_prob`. The values sum *exactly* to
+        ``log_prob(u)`` (same terms, same accumulation order -- this is
+        tested in ``tests/test_laps_block_diagnostics.py``).
+        """
+        u = np.atleast_2d(np.asarray(u, dtype=float))
+        return {
+            name: np.asarray(density.log_prob(u[:, idx]), dtype=float)
+            for name, (idx, density) in zip(self.block_names, self._blocks)
+        }
 
 
 def flux_conditional_block(

@@ -294,3 +294,32 @@ class StructuredReference:
         return np.asarray(self.lc_reference.log_prob(y), dtype=float) + np.asarray(
             self.conditional.log_prob_conditioned(z, y), dtype=float
         )
+
+    def block_arrays(self, u):
+        """Return the raw ``y``/``z`` sub-arrays, keyed like :meth:`log_prob_blocks`.
+
+        Used by :func:`moasarc.laps.diagnostics.bridge_block_diagnostics` to
+        evaluate block-swap ``alternatives`` against the same draws. Note
+        that ``"conditional"``'s natural density protocol is
+        ``log_prob_conditioned(z, y)`` (conditioned on ``y``); an
+        ``alternatives["conditional"]`` swap only has access to the ``z``
+        sub-array here and is evaluated as an *unconditional*
+        ``alt.log_prob(z)``, i.e. it approximates the conditional swap by an
+        unconditional one. Document this when interpreting such a swap.
+        """
+        y, z = self.layout.split(u)
+        return {"lc": y, "conditional": z}
+
+    def log_prob_blocks(self, u):
+        """Per-block log-density contributions: ``{"lc": ..., "conditional": ...}``.
+
+        Values sum exactly to :meth:`log_prob` (same two terms, same
+        accumulation).
+        """
+        y, z = self.layout.split(u)
+        return {
+            "lc": np.asarray(self.lc_reference.log_prob(y), dtype=float),
+            "conditional": np.asarray(
+                self.conditional.log_prob_conditioned(z, y), dtype=float
+            ),
+        }
