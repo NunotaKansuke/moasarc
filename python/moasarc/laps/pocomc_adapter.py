@@ -123,23 +123,19 @@ def run_laps_smc(
     samples = np.asarray(samples, dtype=float)
     weights = np.asarray(weights, dtype=float)
 
-    per_particle = [model.log_prob_components(theta) for theta in samples]
-    labels = sorted({label for row in per_particle for label in row})
+    per_particle = [model.log_prob_component_breakdown(theta) for theta in samples]
+    component_rows = [item[0] for item in per_particle]
+    kind_rows = [item[1] for item in per_particle]
+    labels = sorted({label for row in component_rows for label in row})
     components = {
-        label: np.array([row.get(label, 0.0) for row in per_particle])
+        label: np.array([row.get(label, 0.0) for row in component_rows])
         for label in labels
     }
     log_target = components.pop("total")
     log_reference = np.asarray(reference.log_prob(samples), dtype=float)
-    likelihood_labels = {
-        term.label
-        for term in model._terms
-        if getattr(term, "kind", None) == "likelihood"
-    }
-    log_likelihood = np.zeros(len(samples))
-    for label in likelihood_labels:
-        if label in components:
-            log_likelihood = log_likelihood + components[label]
+    log_likelihood = np.array(
+        [row.get("likelihood", 0.0) for row in kind_rows], dtype=float
+    )
     log_scientific_prior = log_target - log_likelihood
 
     return {

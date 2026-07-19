@@ -832,17 +832,20 @@ class Model:
                 return values, context, float("-inf")
         return values, context, total
 
-    def _accumulate_terms(self, theta, components=None):
+    def _accumulate_terms(self, theta, components=None, kinds=None):
         """Shared accumulation loop behind log_prob and log_prob_components.
 
-        When ``components`` is a dict it receives the per-piece breakdown as a
-        side effect.  The running total performs exactly the same floating
-        point operations in the same order regardless of whether the breakdown
-        is recorded, so both entry points return bit-identical values.
+        When ``components`` or ``kinds`` is a dict it receives the per-label
+        or per-kind breakdown as a side effect.  The running total performs
+        exactly the same floating point operations in the same order
+        regardless of whether a breakdown is recorded, so all entry points
+        return bit-identical values.
         """
         values, context, total = self._prepare(theta)
         if components is not None:
             components["prior_and_jacobian"] = float(total)
+        if kinds is not None:
+            kinds["prior"] = float(total)
         if not math.isfinite(total):
             return total
         for term in sorted(self._terms, key=lambda item: item.priority):
@@ -852,6 +855,9 @@ class Model:
                 # Distinct terms may legitimately share a label (e.g. two
                 # galactic_prior terms); accumulate instead of overwriting.
                 components[term.label] = components.get(term.label, 0.0) + contribution
+            if kinds is not None:
+                kind = getattr(term, "kind", None) or "other"
+                kinds[kind] = kinds.get(kind, 0.0) + contribution
             if not math.isfinite(total):
                 return float(total)
         return float(total)
@@ -874,6 +880,22 @@ class Model:
         components: dict[str, float] = {}
         components["total"] = self._accumulate_terms(theta, components)
         return components
+
+    def log_prob_component_breakdown(self, theta):
+        """Return per-label and per-kind log-probability contributions.
+
+        The first return value has the same shape and semantics as
+        :meth:`log_prob_components`.  The second groups the parameter prior
+        and transform Jacobian under ``"prior"`` and groups model terms by
+        their declared kind (currently ``"prior"`` or ``"likelihood"``).
+        Keeping this grouping separate from labels is necessary because
+        distinct terms may legitimately share a display label.
+        """
+        components: dict[str, float] = {}
+        kinds: dict[str, float] = {}
+        total = self._accumulate_terms(theta, components, kinds)
+        components["total"] = total
+        return components, kinds
 
     def log_prob_batch(self, theta_batch):
         rows = list(theta_batch)

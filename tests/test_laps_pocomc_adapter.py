@@ -52,6 +52,24 @@ def _build_engine_model():
     return model
 
 
+def _build_colliding_label_model():
+    """A prior and likelihood deliberately sharing the display label ``prior``."""
+
+    class prior:
+        def log_likelihood(self, values):
+            return -0.5 * values["x"] ** 2
+
+    model = moasarc.Model()
+    model.param("x", moasarc.Normal(0.0, 1.0))
+
+    @model.prior
+    def extra_prior(**_):
+        return -1.0
+
+    model.add_engine(prior())
+    return model
+
+
 def _analytic_posterior():
     prec_like = np.linalg.inv(_LIKE_COV)
     prec_prior = np.eye(2) / _PRIOR_STD**2
@@ -187,6 +205,31 @@ def test_run_laps_smc_classifies_engine_terms_as_likelihood():
     assert np.allclose(
         result["log_likelihood"], result["log_prob_components"]["Engine"]
     )
+    assert np.allclose(
+        result["log_target"], result["log_likelihood"] + result["log_scientific_prior"]
+    )
+
+
+def test_run_laps_smc_separates_kinds_when_labels_collide():
+    model = _build_colliding_label_model()
+    reference = _fit_reference(model)
+    result = run_laps_smc(
+        model,
+        reference,
+        n_total=512,
+        n_evidence=0,
+        progress=False,
+        n_effective=128,
+        n_active=64,
+        precondition=False,
+        random_state=8,
+    )
+
+    # The label-level view necessarily aggregates both terms, but the
+    # likelihood output must contain only the engine's contribution.
+    assert "prior" in result["log_prob_components"]
+    expected = -0.5 * result["samples"][:, 0] ** 2
+    assert np.allclose(result["log_likelihood"], expected)
     assert np.allclose(
         result["log_target"], result["log_likelihood"] + result["log_scientific_prior"]
     )
