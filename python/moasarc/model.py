@@ -98,11 +98,19 @@ class _ObjectTerm:
         return [float(value) for value in result]
 
 
-class _ThetaStarTerm:
-    """JIT-vectorized theta-star/flux conditional quadrature."""
+class _ThetaStarBase:
+    """Shared flux-conditional machinery behind both theta-star modes.
+
+    Both modes draw the per-dataset source fluxes from the fused likelihood's
+    linear-flux conditional (Student-t ``mean``/``scale``/``df``) at the same
+    deterministic Sobol points and push them through the user's JAX relation
+    ``fn(flux_pytree) -> (log_theta_star_center, log_sigma)``.  They differ
+    only in what is done with the resulting per-draw lognormal moments.
+    """
 
     priority = 150
     label = "theta_star"
+    kind = None
 
     def __init__(self, fn, *, samples, seed, jit):
         if not callable(fn):
@@ -150,22 +158,25 @@ class _ThetaStarTerm:
             self._compiled = jax.jit(fn) if self.jit else fn
         return self._compiled
 
-    def evaluate(self, values, context):
-        return self.evaluate_batch([values], [context])[0]
-
-    def evaluate_batch(self, values, contexts):
-        import numpy as np
-        from scipy.special import ndtri, stdtrit
-
-        if not contexts:
-            return []
+    def _batch_layout(self, contexts):
         dataset_names = tuple(contexts[0].fluxes)
         if any(tuple(ctx.fluxes) != dataset_names for ctx in contexts):
             raise ValueError("theta_star batch requires consistent dataset names")
         conditional_names = tuple(contexts[0].conditionals)
         if any(tuple(ctx.conditionals) != conditional_names for ctx in contexts):
             raise ValueError("theta_star batch requires consistent flux conditionals")
-        points = self._qmc(len(conditional_names) + 1)
+        return dataset_names, conditional_names
+
+    def _flux_draws(self, contexts, dataset_names, conditional_names, points):
+        """Per-row flux pytree of shape ``(len(contexts), self.samples)``.
+
+        Datasets with a linear-flux conditional receive deterministic
+        Student-t draws at the Sobol ``points``; the remaining datasets keep
+        their fitted (or sampled) point fluxes broadcast across draws.
+        """
+        import numpy as np
+        from scipy.special import stdtrit
+
         nrows = len(contexts)
         flux_tree = {}
         for name in dataset_names:
@@ -193,6 +204,12 @@ class _ThetaStarTerm:
                 "Fs": source,
                 "Fb": np.broadcast_to(blend, (nrows, self.samples)),
             }
+        return flux_tree
+
+    def _relation_moments(self, flux_tree, nrows):
+        """Push flux draws through ``fn``; return ``(centers, sigmas)`` arrays."""
+        import numpy as np
+
         try:
             centers, sigmas = self._compile()(flux_tree)
             centers = np.asarray(centers, dtype=float)
@@ -206,11 +223,82 @@ class _ThetaStarTerm:
             raise
         if centers.shape != (nrows, self.samples) or sigmas.shape != centers.shape:
             raise ValueError("theta_star must return scalar (log_center, log_sigma)")
-        if np.any(~np.isfinite(centers)) or np.any(~np.isfinite(sigmas)) or np.any(sigmas < 0.0):
-            return [float("-inf")] * nrows
+        return centers, sigmas
+
+    def evaluate(self, values, context):
+        return self.evaluate_batch([values], [context])[0]
+
+    def pushforward(self, context):
+        """Flux conditionals and the implied log-theta-star pushforward.
+
+        This is the public hook for proposal construction (LAPS H2-2,
+        ``FluxConditionalBlock``): given an :class:`EvaluationContext` whose
+        likelihood artifacts are already populated, return the per-dataset
+        flux conditionals together with the deterministic Sobol draws of the
+        source fluxes and of ``log(theta*)`` that the theta-star machinery
+        uses at this position.  Identical for both modes; prefer
+        :meth:`Model.theta_star_pushforward` from user code.
+        """
+        import numpy as np
+        from scipy.special import ndtri
+
+        dataset_names, conditional_names = self._batch_layout([context])
+        points = self._qmc(len(conditional_names) + 1)
+        flux_tree = self._flux_draws(
+            [context], dataset_names, conditional_names, points
+        )
+        centers, sigmas = self._relation_moments(flux_tree, 1)
+        scatter = ndtri(points[:, -1])
+        return {
+            "fluxes": {name: dict(context.fluxes[name]) for name in dataset_names},
+            "conditionals": {
+                name: dict(context.conditionals[name])
+                for name in conditional_names
+            },
+            "flux_draws": {
+                name: np.asarray(flux_tree[name]["Fs"][0])
+                for name in dataset_names
+            },
+            "log_centers": centers[0],
+            "log_sigmas": sigmas[0],
+            "log_theta_star": centers[0] + sigmas[0] * scatter,
+        }
+
+
+class _ThetaStarTerm(_ThetaStarBase):
+    """JIT-vectorized theta-star/flux conditional quadrature (default mode)."""
+
+    mode = "quadrature"
+
+    def evaluate_batch(self, values, contexts):
+        import numpy as np
+        from scipy.special import ndtri
+
+        del values
+        if not contexts:
+            return []
+        dataset_names, conditional_names = self._batch_layout(contexts)
+        points = self._qmc(len(conditional_names) + 1)
+        nrows = len(contexts)
+        flux_tree = self._flux_draws(contexts, dataset_names, conditional_names, points)
+        centers, sigmas = self._relation_moments(flux_tree, nrows)
+        # Validity must be judged per row: the target at one point cannot
+        # depend on which other points share its evaluation batch.  (A wide
+        # flux conditional can produce negative flux draws, hence nan relation
+        # moments, for some rows only.)
+        valid = (
+            np.all(np.isfinite(centers), axis=1)
+            & np.all(np.isfinite(sigmas), axis=1)
+            & np.all(sigmas >= 0.0, axis=1)
+        )
         normal = ndtri(points[:, -1])[None, :]
-        theta_stars = np.exp(centers + sigmas * normal)
+        with np.errstate(invalid="ignore"):
+            theta_stars = np.exp(centers + sigmas * normal)
+        results = []
         for index, context in enumerate(contexts):
+            if not valid[index]:
+                results.append(float("-inf"))
+                continue
             context.artifacts["theta_star_samples"] = theta_stars[index]
             context.artifacts["theta_star_fluxes"] = {
                 name: {
@@ -219,7 +307,74 @@ class _ThetaStarTerm:
                 }
                 for name in dataset_names
             }
-        return [0.0] * nrows
+            results.append(0.0)
+        return results
+
+
+class _ThetaStarExplicitTerm(_ThetaStarBase):
+    """Relation density of an explicitly sampled ``log(theta*)`` coordinate.
+
+    With ``x = log(theta*)`` read from the model parameters, this term
+    contributes ``log E_{Fs ~ p(Fs|y,d)}[ Normal(x; c(Fs), sigma(Fs)) ]`` —
+    the flux-conditional average of the relation's lognormal expressed as a
+    density in ``x``.  Together with the Galactic term's pointwise
+    ``log_density(theta, context={'thS': exp(x)})`` this makes the joint
+    target's marginal over ``x`` exactly equal to the quadrature-mode target
+    (same integral, restructured), with no per-evaluation theta-star
+    marginalization and no artifacts plumbing.
+
+    The relation scatter must be strictly positive in this mode: a
+    zero-width lognormal is a delta function in the sampled coordinate, so
+    rows with ``sigma <= 0`` evaluate to ``-inf``.
+    """
+
+    mode = "explicit"
+    kind = "prior"
+
+    def __init__(self, fn, *, samples, seed, jit, param):
+        super().__init__(fn, samples=samples, seed=seed, jit=jit)
+        self.param = str(param)
+
+    def _coordinates(self, values):
+        try:
+            return [float(row[self.param]) for row in values]
+        except KeyError as exc:
+            raise RuntimeError(
+                f"explicit theta_star mode samples {self.param!r}; register it "
+                f"with model.param({self.param!r}, moasarc.Flat(lower, upper)) "
+                "or fix it with model.fixed()"
+            ) from exc
+
+    def evaluate_batch(self, values, contexts):
+        import numpy as np
+
+        if not contexts:
+            return []
+        dataset_names, conditional_names = self._batch_layout(contexts)
+        points = self._qmc(len(conditional_names) + 1)
+        nrows = len(contexts)
+        flux_tree = self._flux_draws(contexts, dataset_names, conditional_names, points)
+        coordinates = np.asarray(self._coordinates(values), dtype=float)
+        centers, sigmas = self._relation_moments(flux_tree, nrows)
+        valid = (
+            np.all(np.isfinite(centers), axis=1)
+            & np.all(np.isfinite(sigmas), axis=1)
+            & np.all(sigmas > 0.0, axis=1)
+            & np.isfinite(coordinates)
+        )
+        result = np.full(nrows, float("-inf"))
+        if np.any(valid):
+            center = centers[valid]
+            sigma = sigmas[valid]
+            z = (coordinates[valid, None] - center) / sigma
+            log_pdf = -0.5 * z * z - np.log(sigma) - 0.5 * math.log(2.0 * math.pi)
+            peak = np.max(log_pdf, axis=1)
+            with np.errstate(invalid="ignore"):
+                averaged = peak + np.log(
+                    np.mean(np.exp(log_pdf - peak[:, None]), axis=1)
+                )
+            result[valid] = np.where(np.isfinite(peak), averaged, float("-inf"))
+        return result.tolist()
 
 
 class _GalacticTerm:
@@ -249,8 +404,24 @@ class _GalacticTerm:
         )
         self.label = "galactic_prior"
         self.kind = "prior"
+        self.theta_star_param = None
         self._joint_compiled = None
         self._physical_compiled = None
+
+    def _theta_star_value(self, values):
+        """``exp`` of the explicit ``log(theta*)`` coordinate, ``inf`` on overflow."""
+        try:
+            log_theta_star = float(values[self.theta_star_param])
+        except KeyError as exc:
+            raise RuntimeError(
+                f"explicit theta_star mode samples {self.theta_star_param!r}; "
+                f"register it with model.param({self.theta_star_param!r}, "
+                "moasarc.Flat(lower, upper)) or fix it with model.fixed()"
+            ) from exc
+        try:
+            return math.exp(log_theta_star)
+        except OverflowError:
+            return float("inf")
 
     def _arguments(self, values, evaluation_context):
         missing = [name for name in self.names if name not in values]
@@ -261,12 +432,17 @@ class _GalacticTerm:
         magnitudes = _resolve_factory(
             self.magnitudes_factory, values, evaluation_context
         )
+        if self.theta_star_param is not None:
+            context = {} if context is None else dict(context)
+            context["thS"] = self._theta_star_value(values)
         return theta, context, magnitudes
 
     def evaluate(self, values, evaluation_context):
         if "theta_star_samples" in evaluation_context.artifacts:
             return self.evaluate_batch([values], [evaluation_context])[0]
         theta, context, magnitudes = self._arguments(values, evaluation_context)
+        if self.theta_star_param is not None and not math.isfinite(context["thS"]):
+            return float("-inf")
         valid = getattr(self.provider, "is_valid", None)
         if valid is not None and not bool(valid(theta, context=context)):
             return float("-inf")
@@ -278,6 +454,8 @@ class _GalacticTerm:
     def evaluate_batch(self, values, contexts):
         if contexts and all("theta_star_samples" in ctx.artifacts for ctx in contexts):
             return self._evaluate_theta_star_batch(values, contexts)
+        if self.theta_star_param is not None:
+            return self._evaluate_explicit_theta_star_batch(values, contexts)
         # gapmoe can batch the expensive hidden-variable integral when all rows
         # share fixed context/magnitudes.  Row-dependent factories retain exact
         # scalar semantics.
@@ -301,24 +479,23 @@ class _GalacticTerm:
         result = iter(float(value) for value in batch(valid_theta, **kwargs))
         return [next(result) if keep else float("-inf") for keep in valid_rows]
 
-    def _evaluate_theta_star_batch(self, values, contexts):
-        if callable(self.context_factory) or callable(self.magnitudes_factory):
-            raise TypeError(
-                "JIT theta_star integration requires fixed Galactic context and magnitudes"
-            )
-        import jax
-        import jax.numpy as jnp
-        import numpy as np
+    def _ensure_joint_compiled(self):
+        """JIT ``vmap`` of the provider's joint density over theta-star draws.
 
-        theta = jnp.asarray(
-            [[row[name] for name in self.names] for row in values]
-        )
-        theta_star = jnp.asarray(
-            np.stack([ctx.artifacts["theta_star_samples"] for ctx in contexts])
-        )
-        base_context = {} if self.context_factory is None else dict(self.context_factory)
-        magnitudes = self.magnitudes_factory
+        For a row with a single draw the log-mean-exp over draws reduces
+        exactly to that draw's ``log_density``, so the same compiled function
+        serves both the quadrature marginalization and the explicit
+        pointwise evaluation.
+        """
         if self._joint_compiled is None:
+            import jax
+            import jax.numpy as jnp
+
+            base_context = (
+                {} if self.context_factory is None else dict(self.context_factory)
+            )
+            magnitudes = self.magnitudes_factory
+
             def evaluate_one(row, theta_stars):
                 def candidate(theta_s):
                     current = dict(base_context)
@@ -335,7 +512,54 @@ class _GalacticTerm:
                 return peak + jnp.log(mean), weights
 
             self._joint_compiled = jax.jit(jax.vmap(evaluate_one))
-        totals, weights = self._joint_compiled(theta, theta_star)
+        return self._joint_compiled
+
+    def _evaluate_explicit_theta_star_batch(self, values, contexts):
+        """Pointwise ``log_density`` at ``thS = exp(values[theta_star_param])``."""
+        if callable(self.context_factory) or callable(self.magnitudes_factory):
+            return [self.evaluate(row, ctx) for row, ctx in zip(values, contexts)]
+        import jax.numpy as jnp
+        import numpy as np
+
+        theta_star = np.asarray(
+            [self._theta_star_value(row) for row in values], dtype=float
+        )
+        finite = np.isfinite(theta_star)
+        safe = np.where(finite, theta_star, 1.0)
+        theta = jnp.asarray([[row[name] for name in self.names] for row in values])
+        totals, _ = self._ensure_joint_compiled()(theta, jnp.asarray(safe)[:, None])
+        totals.block_until_ready()
+        totals = np.asarray(totals, dtype=float)
+        totals[~finite] = float("-inf")
+        valid = getattr(self.provider, "is_valid", None)
+        if valid is not None:
+            base_context = (
+                {} if self.context_factory is None else dict(self.context_factory)
+            )
+            for index, row in enumerate(values):
+                current = dict(base_context)
+                current["thS"] = float(safe[index])
+                if not bool(
+                    valid([row[name] for name in self.names], context=current)
+                ):
+                    totals[index] = float("-inf")
+        return totals.tolist()
+
+    def _evaluate_theta_star_batch(self, values, contexts):
+        if callable(self.context_factory) or callable(self.magnitudes_factory):
+            raise TypeError(
+                "JIT theta_star integration requires fixed Galactic context and magnitudes"
+            )
+        import jax.numpy as jnp
+        import numpy as np
+
+        theta = jnp.asarray(
+            [[row[name] for name in self.names] for row in values]
+        )
+        theta_star = jnp.asarray(
+            np.stack([ctx.artifacts["theta_star_samples"] for ctx in contexts])
+        )
+        totals, weights = self._ensure_joint_compiled()(theta, theta_star)
         totals.block_until_ready()
         weight_values = np.asarray(weights)
         valid = getattr(self.provider, "is_valid", None)
@@ -390,6 +614,8 @@ class _GalacticTerm:
                 ].items():
                     result[f"Fs_{name}"] = float(flux["Fs"][selected_index])
                     result[f"Fb_{name}"] = float(flux["Fb"][selected_index])
+            elif self.theta_star_param is not None:
+                result["thetaS"] = context["thS"]
             return result
         names = ("ML", "DL", "DS", "mu_N", "mu_E")
         return dict(zip(names, result))
@@ -412,10 +638,15 @@ class _GalacticTerm:
         magnitudes = self.magnitudes_factory
         theta_star = []
         selected_indices = []
-        has_theta_star = all(
+        explicit = self.theta_star_param is not None
+        has_theta_star = not explicit and all(
             "theta_star_samples" in context.artifacts for context in contexts
         )
-        if has_theta_star:
+        if explicit:
+            theta_star = jnp.asarray(
+                [self._theta_star_value(row) for row in values]
+            )
+        elif has_theta_star:
             for context in contexts:
                 samples = np.asarray(context.artifacts["theta_star_samples"])
                 weights = np.asarray(context.artifacts["theta_star_log_weights"])
@@ -427,8 +658,9 @@ class _GalacticTerm:
                 selected_indices.append(selected)
                 theta_star.append(samples[selected])
             theta_star = jnp.asarray(theta_star)
+        use_theta_star = explicit or has_theta_star
 
-        cache_key = bool(has_theta_star)
+        cache_key = bool(use_theta_star)
         if self._physical_compiled is None or self._physical_compiled[0] != cache_key:
             def evaluate(row, uniform, theta_s=None):
                 current = dict(base_context)
@@ -440,7 +672,7 @@ class _GalacticTerm:
                 _, physical = shared(row, **kwargs)
                 return physical
 
-            if has_theta_star:
+            if use_theta_star:
                 compiled = jax.jit(jax.vmap(evaluate))
             else:
                 compiled = jax.jit(jax.vmap(lambda row, uniform: evaluate(row, uniform)))
@@ -448,7 +680,7 @@ class _GalacticTerm:
         compiled = self._physical_compiled[1]
         result = (
             compiled(theta, uniforms, theta_star)
-            if has_theta_star
+            if use_theta_star
             else compiled(theta, uniforms)
         )
         leaves = jax.tree_util.tree_leaves(result)
@@ -463,9 +695,11 @@ class _GalacticTerm:
             {name: float(item[index]) for name, item in arrays.items()}
             for index in range(len(values))
         ]
-        if has_theta_star:
+        if use_theta_star:
             for row_index, (row, value) in enumerate(zip(rows, np.asarray(theta_star))):
                 row["thetaS"] = float(value)
+                if not has_theta_star:
+                    continue
                 fluxes = contexts[row_index].artifacts["theta_star_fluxes"]
                 selected = selected_indices[row_index]
                 for name, flux in fluxes.items():
@@ -701,7 +935,9 @@ class Model:
         names=None,
         priority=None,
     ):
-        if priority is None and self._theta_star_term is not None:
+        theta_star_term = self._theta_star_term
+        explicit_theta_star = getattr(theta_star_term, "mode", None) == "explicit"
+        if priority is None and theta_star_term is not None and not explicit_theta_star:
             priority = 200
         term = _GalacticTerm(
             provider,
@@ -710,29 +946,103 @@ class Model:
             magnitudes=magnitudes,
             priority=priority,
         )
+        if explicit_theta_star:
+            term.theta_star_param = theta_star_term.param
         self._terms.append(term)
         self._galactic_terms.append(term)
         return term
 
-    def theta_star(self, fn=None, *, samples=256, seed=0, jit=True):
-        """Marginalize a flux-derived theta-star relation with JAX.
+    def theta_star(
+        self,
+        fn=None,
+        *,
+        samples=256,
+        seed=0,
+        jit=True,
+        mode="quadrature",
+        param="log_thetaS",
+    ):
+        """Couple a flux-derived theta-star relation to the Galactic prior.
 
         The callable receives a flux pytree and returns
         ``(log(theta_star), log_sigma)`` using ``jax.numpy`` operations. Flux
         conditionals and theta-star scatter share one deterministic Sobol axis.
+
+        ``mode='quadrature'`` (default) marginalizes theta-star per
+        evaluation: source fluxes are drawn from the per-dataset linear-flux
+        conditionals, pushed through ``fn``, and the Galactic term averages
+        its joint density over the resulting lognormal theta-star draws.
+
+        ``mode='explicit'`` instead samples ``log(theta*)`` as an explicit
+        model parameter named ``param``.  Register that parameter yourself
+        with a zero-density prior — ``model.param(param, moasarc.Flat(lo,
+        hi))`` — so the coordinate contributes no prior or Jacobian factor of
+        its own; its density is supplied exactly once, by this term's
+        flux-conditional relation density ``log E_{Fs}[Normal(log theta*;
+        fn(Fs))]`` plus the Galactic term's pointwise density at ``thS =
+        exp(log theta*)``.  The joint target's marginal over ``log(theta*)``
+        equals the quadrature-mode target (same integral, restructured), the
+        per-evaluation Sobol pushforward and artifacts plumbing disappear
+        from the Galactic side, and the theta-star posterior is obtained
+        directly as particles.  The relation's ``log_sigma`` must be strictly
+        positive in this mode (a zero-width relation is a delta function in
+        the sampled coordinate); ``samples`` only controls the flux-conditional
+        average inside the relation density and, as in quadrature mode, is
+        irrelevant when the flux conditional is degenerate.
         """
         if fn is None:
             return lambda decorated: self.theta_star(
-                decorated, samples=samples, seed=seed, jit=jit
+                decorated, samples=samples, seed=seed, jit=jit, mode=mode, param=param
             )
         if self._theta_star_term is not None:
             raise RuntimeError("theta_star is already configured")
+        mode = str(mode)
+        if mode not in {"quadrature", "explicit"}:
+            raise ValueError("theta_star mode must be 'quadrature' or 'explicit'")
+        if mode == "explicit":
+            term = _ThetaStarExplicitTerm(
+                fn, samples=samples, seed=seed, jit=jit, param=param
+            )
+            self._theta_star_term = term
+            self._terms.append(term)
+            for galactic in self._galactic_terms:
+                galactic.theta_star_param = term.param
+            return fn
         term = _ThetaStarTerm(fn, samples=samples, seed=seed, jit=jit)
         self._theta_star_term = term
         self._terms.append(term)
         for galactic in self._galactic_terms:
             galactic.priority = max(galactic.priority, 200)
         return fn
+
+    def theta_star_pushforward(self, theta):
+        """Flux conditionals and theta-star pushforward draws at ``theta``.
+
+        Public hook for LAPS proposal construction (H2-2,
+        ``FluxConditionalBlock``): evaluates every term registered before the
+        theta-star term (populating the likelihood's flux artifacts) and
+        returns a dict with ``fluxes`` and ``conditionals`` (per-dataset
+        ``mean``/``scale``/``df``), the deterministic Sobol ``flux_draws``,
+        the per-draw relation moments ``log_centers``/``log_sigmas``, and the
+        implied ``log_theta_star`` pushforward draws.  Works identically in
+        both theta-star modes.
+        """
+        if self._theta_star_term is None:
+            raise RuntimeError(
+                "theta_star_pushforward requires model.theta_star(...)"
+            )
+        values, context, total = self._prepare(theta)
+        if not math.isfinite(total):
+            raise ValueError("cannot build a theta_star pushforward at an invalid position")
+        for term in sorted(self._terms, key=lambda item: item.priority):
+            if term is self._theta_star_term:
+                break
+            total += float(term.evaluate(values, context))
+            if not math.isfinite(total):
+                raise ValueError(
+                    "cannot build a theta_star pushforward at zero posterior density"
+                )
+        return self._theta_star_term.pushforward(context)
 
     @property
     def dataset_names(self):

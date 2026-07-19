@@ -60,6 +60,32 @@ class Normal(Prior):
         return self._log_norm - 0.5 * z * z
 
 
+class Flat(Prior):
+    """Improper coordinate prior contributing exactly zero log-density.
+
+    ``log_prob`` is identically ``0.0`` (an unnormalized Lebesgue measure on
+    the whole real line); ``bounds()`` merely seeds optimizers and
+    initializers.  Use this for sampling coordinates whose density is
+    supplied entirely by a model term — e.g. the explicit theta-star mode,
+    where ``log(theta*)`` receives its full density from the flux/theta-star
+    relation term and the pointwise Galactic density.  Registering such a
+    coordinate with any proper prior would double count.
+    """
+
+    def __init__(self, lower=-1.0e15, upper=1.0e15):
+        self.lower = float(lower)
+        self.upper = float(upper)
+        if not self.lower < self.upper:
+            raise ValueError("Flat upper bound must exceed lower bound")
+
+    def bounds(self):
+        return self.lower, self.upper
+
+    def log_prob(self, value):
+        del value
+        return 0.0
+
+
 class LogUniform(Prior):
     """Jeffreys density on a positive interval, sampled in log coordinates."""
 
@@ -84,4 +110,4 @@ class LogUniform(Prior):
         return self._log_norm - math.log(value)
 
 
-__all__ = ["Prior", "Uniform", "Normal", "LogUniform"]
+__all__ = ["Prior", "Uniform", "Normal", "LogUniform", "Flat"]

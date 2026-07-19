@@ -14,13 +14,14 @@ from .lightcurve import Dataset, LightCurveLikelihood
 from .model import EvaluationContext, Model, Reparameterization
 from .obs import Event, LightCurveData, Site, SkyCoord
 from .physics import LimbDarkening, Microlensing, Numerics
-from .priors import LogUniform, Normal, Prior, Uniform
+from .priors import Flat, LogUniform, Normal, Prior, Uniform
 from .transforms import Identity, Log
 
 __all__ = [
     "Dataset",
     "EvaluationContext",
     "Event",
+    "Flat",
     "Identity",
     "HDF5Backend",
     "JaxComponent",
