@@ -96,5 +96,154 @@ class StudentTMixture:
             out[mask] = self.center + diag_scale * z * np.sqrt(self.df / chi2)[:, None]
         return out
 
+    @classmethod
+    def from_samples(
+        cls,
+        samples,
+        *,
+        df=5.0,
+        scales=(1.0, 3.0),
+        sample_weights=None,
+        cover_inflation=10.0,
+        cover_weight=0.05,
+    ):
+        """Fit a multiscale :class:`StudentTMixture` to (weighted) samples.
 
-__all__ = ["StudentTMixture"]
+        Intended for tier-P blocks (plan 5.1/H1): ``samples`` are draws from a
+        conditional scientific prior (e.g. a Galactic-model distance draw),
+        not an optimizer mode, so there is no single ``center`` to hand the
+        main constructor -- it is estimated here by weighted moments, using
+        the same Student-t moment convention as
+        :func:`moasarc.laps.distillation.fit_weighted_student_t_mixture`:
+        ``center`` is the weighted mean, and the per-dimension ``base_scale``
+        is the weighted standard deviation about that center, corrected by
+        ``sqrt((df-2)/df)`` for ``df > 2`` so a single Student-t component
+        moment-matches the sample covariance.
+
+        ``sample_weights`` (optional, normalized internally; uniform by
+        default) lets ``samples`` come from an importance- or otherwise
+        already-weighted draw. ``scales``/``cover_weight`` are passed straight
+        through to the constructor (mixture weight over ``scales`` split
+        evenly, per plan 3.4); ``cover_inflation`` sets the mandatory cover
+        component's scale as ``cover_inflation * max(scales) * base_scale``,
+        guaranteeing full support (plan 2.4's "support hole" failure mode).
+
+        A degenerate (near-constant) input dimension is floored at
+        ``max(1e-12, 1e-6 * base_scale.max())`` so it can never produce an
+        exactly zero scale.
+        """
+        samples = np.asarray(samples, dtype=float)
+        if samples.ndim != 2:
+            raise ValueError("samples must be a 2-D (n_samples, dim) array")
+        n_samples, dim = samples.shape
+        if n_samples < 2:
+            raise ValueError("samples must contain at least 2 rows")
+        if not np.all(np.isfinite(samples)):
+            raise ValueError("samples must be finite")
+
+        if sample_weights is None:
+            weights = np.full(n_samples, 1.0 / n_samples)
+        else:
+            weights = np.asarray(sample_weights, dtype=float).reshape(-1)
+            if weights.shape != (n_samples,):
+                raise ValueError("sample_weights must have one entry per sample")
+            if not np.all(np.isfinite(weights)) or np.any(weights < 0.0):
+                raise ValueError("sample_weights must be finite and non-negative")
+            total = weights.sum()
+            if total <= 0.0:
+                raise ValueError("sample_weights must not be all zero")
+            weights = weights / total
+
+        scales_arr = np.asarray(scales, dtype=float).reshape(-1)
+        if scales_arr.size == 0:
+            raise ValueError("scales must be a non-empty sequence")
+
+        center = weights @ samples
+        variance = weights @ np.square(samples - center)
+        t_correction = (df - 2.0) / df if df > 2.0 else 1.0
+        base_scale = np.sqrt(np.maximum(variance * t_correction, 0.0))
+        floor = max(1.0e-12, 1.0e-6 * float(base_scale.max()))
+        base_scale = np.maximum(base_scale, floor)
+
+        cover_scale = cover_inflation * scales_arr.max() * base_scale
+
+        return cls(
+            center,
+            scales=scales,
+            df=df,
+            base_scale=base_scale,
+            cover_scale=cover_scale,
+            cover_weight=cover_weight,
+        )
+
+
+class ProductReference:
+    """``q0(u) = prod_b q_b(u[block_b])`` over a disjoint partition of coordinates.
+
+    Each entry of ``blocks`` is ``(indices, density)``: ``indices`` is a
+    sequence of integer coordinate positions in the full ``u`` vector and
+    ``density`` is any object satisfying the ``ReferenceDensity`` duck type
+    used throughout this module (``.dim`` / ``.sample(size, rng=None)`` /
+    ``.log_prob(u_batch) -> (n,)``) -- a :class:`StudentTMixture`, another
+    :class:`ProductReference`, or anything else with the same contract. This
+    is the hybrid-parameterization mechanism of plan 5.1: tier-D coordinates
+    get a mode-centered :class:`StudentTMixture`, tier-P coordinates get a
+    :meth:`StudentTMixture.from_samples`-fitted (or otherwise duck-typed)
+    prior block, and ``ProductReference`` composes them without touching
+    :mod:`pocomc_adapter` (which only ever calls ``.dim``/``.sample``/
+    ``.log_prob``).
+    """
+
+    def __init__(self, blocks):
+        blocks = list(blocks)
+        if not blocks:
+            raise ValueError("blocks must be a non-empty sequence")
+
+        index_arrays = []
+        densities = []
+        for indices, density in blocks:
+            idx = np.asarray(indices, dtype=int).reshape(-1)
+            if idx.size == 0:
+                raise ValueError("each block must have at least one coordinate index")
+            if int(density.dim) != idx.size:
+                raise ValueError(
+                    f"block density.dim={int(density.dim)} does not match "
+                    f"len(indices)={idx.size} for indices={idx.tolist()}"
+                )
+            index_arrays.append(idx)
+            densities.append(density)
+
+        total_dim = sum(idx.size for idx in index_arrays)
+        all_indices = np.concatenate(index_arrays)
+        unique, counts = np.unique(all_indices, return_counts=True)
+        duplicates = unique[counts > 1]
+        expected = np.arange(total_dim)
+        missing = np.setdiff1d(expected, unique)
+        out_of_range = np.setdiff1d(unique, expected)
+        if duplicates.size or missing.size or out_of_range.size:
+            raise ValueError(
+                f"blocks must exactly partition coordinates 0..{total_dim - 1} "
+                f"with no gaps or overlaps: duplicated={duplicates.tolist()}, "
+                f"missing={missing.tolist()}, out_of_range={out_of_range.tolist()}"
+            )
+
+        self.dim = int(total_dim)
+        self._blocks = list(zip(index_arrays, densities))
+
+    def sample(self, size, rng=None):
+        generator = np.random.default_rng(rng)
+        size = int(size)
+        out = np.empty((size, self.dim))
+        for idx, density in self._blocks:
+            out[:, idx] = density.sample(size, rng=generator)
+        return out
+
+    def log_prob(self, u):
+        u = np.atleast_2d(np.asarray(u, dtype=float))
+        total = np.zeros(u.shape[0])
+        for idx, density in self._blocks:
+            total = total + np.asarray(density.log_prob(u[:, idx]), dtype=float)
+        return total
+
+
+__all__ = ["StudentTMixture", "ProductReference"]

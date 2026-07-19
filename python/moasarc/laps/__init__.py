@@ -23,3 +23,7 @@ __all__ = [
     "run_distillation",
     "fit_weighted_student_t_mixture",
 ]
+
+from .reference import ProductReference
+
+__all__.append("ProductReference")
