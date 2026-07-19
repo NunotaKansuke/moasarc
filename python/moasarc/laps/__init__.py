@@ -45,3 +45,7 @@ __all__ += [
     "FixedAnchorConditional",
     "StructuredReference",
 ]
+
+from .orbit import orbit_block
+
+__all__.append("orbit_block")
