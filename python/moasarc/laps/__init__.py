@@ -27,3 +27,17 @@ __all__ = [
 from .reference import ProductReference
 
 __all__.append("ProductReference")
+
+from .structured import (
+    AnchorMixtureConditional,
+    BlockLayout,
+    FixedAnchorConditional,
+    StructuredReference,
+)
+
+__all__ += [
+    "AnchorMixtureConditional",
+    "BlockLayout",
+    "FixedAnchorConditional",
+    "StructuredReference",
+]
