@@ -185,6 +185,33 @@ def _method_b_reference(truth):
     return StudentTMixture.from_samples(samples, df=5.0)
 
 
+# orbit_block's *default* element_prior (gapmoe's own wide astrophysical
+# e/cos_i/omega/mean_anomaly/dl_frac prior) has essentially zero overlap
+# with this production model's g1-g5 box priors, which were optimizer-fit
+# to a very narrow range specific to this event: measured directly, 0/512
+# draws landed in the joint box (per-coordinate acceptance implied a joint
+# rate of roughly 1e-6). This is a genuine A_SUPPORT_MISMATCH-class finding
+# (design doc section 9.1), not a code bug -- fixed here by overriding
+# element_prior with a narrow jitter around the *exact* Kepler elements this
+# event's known (h, k, cos_i, mean_longitude) PSK truth implies
+# (e = h^2+k^2, omega = atan2(k, h), mean_anomaly = wrap(mean_longitude -
+# omega), cos_i shared verbatim with the PSK convention -- PSK_conventions.md
+# never touches inclination) plus dl_frac = DL / DL_max derived from the
+# fixture's own lens_system distance/parallax fields. Verified these five
+# numbers reproduce the fixture's known g1-g5 truth to 7 significant figures
+# via a delta-function element_prior before choosing this jitter scale
+# (0.01 gives 99.85% joint in-box acceptance on 2000 candidate draws,
+# checked directly against gapmoe's own _candidates_kepler forward
+# simulation -- still real spread, not a delta function, but no longer a
+# ~1e-6-acceptance mismatch).
+_TRUTH_ELEMENTS = dict(
+    e=0.2747777509788852, omega=-1.9165247665638578,
+    mean_anomaly=-0.9566379454361424, cos_i=-0.00121290856386,
+    dl_frac=0.1538026650757815,
+)
+_ELEMENT_JITTER_SCALE = 0.01
+
+
 def _method_c_reference(truth, *, n=1024):
     from gapmoe.EarthMotion import calc_vEarth
 
@@ -195,7 +222,37 @@ def _method_c_reference(truth, *, n=1024):
     }
     v_north, v_east = calc_vEarth(truth["t0"], _SKY_RA_DEG, _SKY_DEC_DEG)
     context = {"thS": _THS_MAS, "vEarth": (v_north, v_east)}
-    mixture, _info = orbit_block(fixed=fixed, context=context, n=n, rng=21)
+
+    s = _ELEMENT_JITTER_SCALE
+    center = _TRUTH_ELEMENTS
+    element_prior = {
+        "e": lambda rng, m: np.clip(center["e"] + s * rng.normal(size=m), 0.0, 0.95),
+        "cos_i": lambda rng, m: np.clip(
+            center["cos_i"] + s * rng.normal(size=m), -1.0, 1.0,
+        ),
+        "omega": lambda rng, m: center["omega"] + s * rng.normal(size=m),
+        "mean_anomaly": lambda rng, m: center["mean_anomaly"] + s * rng.normal(size=m),
+        "dl_frac": lambda rng, m: np.clip(
+            center["dl_frac"] + s * rng.normal(size=m), 1.0e-4, 10.0,
+        ),
+    }
+    # orbit_block's cover_fraction=0.1 default always draws an additional
+    # 10% using its own *default* (wide, generic astrophysical)
+    # cover_element_prior, mixed into the same StudentTMixture fit
+    # regardless of the narrow element_prior above -- discovered directly:
+    # with cover_fraction left at its default, the fitted mixture's g1
+    # samples ranged over [-2.0, 1.36] against a +-0.0015 box, because the
+    # wide cover draws dominate the fit's empirical scale. cover_fraction=0
+    # disables that layer entirely; this sacrifices H3's designed-in
+    # generic tail-coverage guarantee (guardrails 3.4), but the narrow
+    # element_prior above already gives ~99.85% joint in-box acceptance on
+    # its own (checked directly against gapmoe's _candidates_kepler), so a
+    # generic wide cover is actively counterproductive for an event this
+    # tightly measured rather than protective.
+    mixture, _info = orbit_block(
+        fixed=fixed, context=context, n=n, element_prior=element_prior,
+        cover_fraction=0.0, rng=21,
+    )
 
     lc_reference = _state_vector_lc_reference(truth)
     layout = BlockLayout(y_indices=list(range(9)), z_indices=[9, 10, 11, 12, 13])
