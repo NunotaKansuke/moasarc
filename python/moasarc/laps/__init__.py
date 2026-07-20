@@ -37,6 +37,7 @@ from .structured import (
     AnchorMixtureConditional,
     BlockLayout,
     FixedAnchorConditional,
+    ProductConditional,
     StructuredReference,
 )
 
@@ -44,6 +45,7 @@ __all__ += [
     "AnchorMixtureConditional",
     "BlockLayout",
     "FixedAnchorConditional",
+    "ProductConditional",
     "StructuredReference",
 ]
 
@@ -55,6 +57,15 @@ from .anchors import build_anchor_mixture, measure_anchor_dependence
 
 __all__ += ["build_anchor_mixture", "measure_anchor_dependence"]
 
-from .psk import add_psk_orbit_block, DEFAULT_PSK_TARGETS
+from .psk import add_psk_orbit_block, add_psk_orbital_prior, add_psk_a_bounds_prior, DEFAULT_PSK_TARGETS
 
-__all__ += ["add_psk_orbit_block", "DEFAULT_PSK_TARGETS"]
+__all__ += [
+    "add_psk_orbit_block",
+    "add_psk_orbital_prior",
+    "add_psk_a_bounds_prior",
+    "DEFAULT_PSK_TARGETS",
+]
+
+from .kepler_prior import KeplerPriorBlock
+
+__all__.append("KeplerPriorBlock")

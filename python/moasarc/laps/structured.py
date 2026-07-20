@@ -44,6 +44,7 @@ __all__ = [
     "BlockLayout",
     "FixedAnchorConditional",
     "AnchorMixtureConditional",
+    "ProductConditional",
     "StructuredReference",
 ]
 
@@ -240,6 +241,131 @@ class AnchorMixtureConditional:
             axis=1,
         )  # (n, n_anchors)
         return logsumexp(log_w + component_log_probs, axis=1)
+
+
+class ProductConditional:
+    """``r(z|y) = prod_b r_b(z[block_b]|y)`` over a disjoint partition of ``z``.
+
+    Generalizes :class:`~moasarc.laps.reference.ProductReference` (which
+    composes *unconditional* blocks) to a product of *conditional* blocks
+    that all share the same outer ``y`` -- the composition
+    :class:`StructuredReference` itself needs whenever the ``z``-side of
+    ``q0(u) = q_LC(y) * r(z|y)`` is not a single conditional block but
+    several independent-given-``y`` ones, e.g. ``q_Gal(g|y) * q_Kep(z)``
+    (plan section 6.1's three-factor ``q0 = q_LC(y) q_Gal(g|y)
+    q_Kep(h,k,c_i,lambda)``: nest this as the ``conditional`` of an outer
+    :class:`StructuredReference` whose ``y`` is the light-curve block, with
+    ``blocks=[(g_indices, q_gal), (kep_indices, q_kep)]`` here).
+
+    Each entry of ``blocks`` is ``(indices, conditional)``: ``indices`` are
+    integer positions within the *local* ``z`` vector this object owns (not
+    the outer ``u``'s full coordinate numbering -- exactly like
+    :class:`BlockLayout`'s ``z_indices`` are local to ``u``, these are local
+    to this object's own ``z``), and ``conditional`` is any object
+    satisfying this module's conditional-block protocol. Every sub-block
+    receives the *same* outer ``y`` unchanged (guardrails 3.2): a sub-block
+    that, like :class:`KeplerPriorBlock`, ignores ``y`` entirely simply does
+    so on its own -- this object never special-cases that.
+    """
+
+    def __init__(self, blocks, *, names=None):
+        blocks = list(blocks)
+        if not blocks:
+            raise ValueError("blocks must be a non-empty sequence")
+
+        index_arrays = []
+        conditionals = []
+        dim_y_values = set()
+        for indices, conditional in blocks:
+            idx = np.asarray(indices, dtype=int).reshape(-1)
+            if idx.size == 0:
+                raise ValueError("each block must have at least one coordinate index")
+            if int(conditional.dim) != idx.size:
+                raise ValueError(
+                    f"block conditional.dim={int(conditional.dim)} does not match "
+                    f"len(indices)={idx.size} for indices={idx.tolist()}"
+                )
+            conditional_dim_y = getattr(conditional, "dim_y", None)
+            if conditional_dim_y is not None:
+                dim_y_values.add(int(conditional_dim_y))
+            index_arrays.append(idx)
+            conditionals.append(conditional)
+
+        if len(dim_y_values) > 1:
+            raise ValueError(
+                f"blocks disagree on dim_y: {sorted(dim_y_values)}"
+            )
+
+        total_dim = sum(idx.size for idx in index_arrays)
+        all_indices = np.concatenate(index_arrays)
+        unique, counts = np.unique(all_indices, return_counts=True)
+        duplicates = unique[counts > 1]
+        expected = np.arange(total_dim)
+        missing = np.setdiff1d(expected, unique)
+        out_of_range = np.setdiff1d(unique, expected)
+        if duplicates.size or missing.size or out_of_range.size:
+            raise ValueError(
+                f"blocks must exactly partition coordinates 0..{total_dim - 1} "
+                f"with no gaps or overlaps: duplicated={duplicates.tolist()}, "
+                f"missing={missing.tolist()}, out_of_range={out_of_range.tolist()}"
+            )
+
+        if names is None:
+            names = [f"block{i}" for i in range(len(index_arrays))]
+        else:
+            names = list(names)
+            if len(names) != len(index_arrays):
+                raise ValueError(
+                    f"names must have one entry per block: got {len(names)} names "
+                    f"for {len(index_arrays)} blocks"
+                )
+            if len(set(names)) != len(names):
+                raise ValueError(f"names must be unique, got {names}")
+
+        self.dim = int(total_dim)
+        self.dim_y = next(iter(dim_y_values)) if len(dim_y_values) == 1 else None
+        self._blocks = list(zip(index_arrays, conditionals))
+        self.block_names = list(names)
+
+    def sample_conditioned(self, y, rng=None):
+        generator = np.random.default_rng(rng)
+        y = np.atleast_2d(np.asarray(y, dtype=float))
+        out = np.empty((y.shape[0], self.dim))
+        for idx, conditional in self._blocks:
+            out[:, idx] = conditional.sample_conditioned(y, rng=generator)
+        return out
+
+    def log_prob_conditioned(self, z, y):
+        z = np.atleast_2d(np.asarray(z, dtype=float))
+        y = np.atleast_2d(np.asarray(y, dtype=float))
+        if z.shape[0] != y.shape[0]:
+            raise ValueError(
+                f"z and y must have the same number of rows: {z.shape[0]} != {y.shape[0]}"
+            )
+        if z.shape[1] != self.dim:
+            raise ValueError(f"z has {z.shape[1]} columns but conditional dim is {self.dim}")
+        total = np.zeros(z.shape[0])
+        for idx, conditional in self._blocks:
+            total = total + np.asarray(
+                conditional.log_prob_conditioned(z[:, idx], y), dtype=float
+            )
+        return total
+
+    def block_arrays(self, z):
+        """Each sub-block's own ``z`` sub-array, keyed like :meth:`log_prob_blocks`."""
+        z = np.atleast_2d(np.asarray(z, dtype=float))
+        return {
+            name: z[:, idx] for name, (idx, _conditional) in zip(self.block_names, self._blocks)
+        }
+
+    def log_prob_blocks(self, z, y):
+        """Per-block log-density contributions; sums exactly to :meth:`log_prob_conditioned`."""
+        z = np.atleast_2d(np.asarray(z, dtype=float))
+        y = np.atleast_2d(np.asarray(y, dtype=float))
+        return {
+            name: np.asarray(conditional.log_prob_conditioned(z[:, idx], y), dtype=float)
+            for name, (idx, conditional) in zip(self.block_names, self._blocks)
+        }
 
 
 class StructuredReference:
