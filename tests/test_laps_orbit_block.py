@@ -43,6 +43,8 @@ from moasarc.laps import (
     run_laps_smc,
 )
 
+from _pocomc_seed import seed_everything
+
 _CONTEXT = {"thS": 0.5, "vEarth": (28.0, -3.0)}
 _Y_ANCHOR = {"t0": 8000.0, "u0": 0.1}
 _FIXED_NON_ORBIT = {
@@ -236,9 +238,11 @@ def test_conditional_prior_via_reference_invariance():
         n_total=512, n_evidence=0, progress=False,
         n_effective=192, n_active=96, precondition=False,
     )
+    seed_everything(5)
     result_a = run_laps_smc(
         model, _structured_reference(mixture_a), random_state=5, **settings
     )
+    seed_everything(6)
     result_b = run_laps_smc(
         model, _structured_reference(mixture_b), random_state=6, **settings
     )

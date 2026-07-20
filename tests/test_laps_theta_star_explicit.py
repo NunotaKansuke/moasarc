@@ -25,6 +25,8 @@ import pytest
 
 import moasarc
 
+from _pocomc_seed import seed_everything
+
 jnp = pytest.importorskip("jax.numpy")
 scipy_stats = pytest.importorskip("scipy.stats")
 
@@ -295,9 +297,11 @@ def test_v1_marginal_invariance_between_quadrature_and_explicit_modes():
         n_active=128,
         precondition=False,
     )
+    seed_everything(3)
     result_q = run_laps_smc(
         quadrature, quadrature_reference, random_state=3, **settings
     )
+    seed_everything(4)
     result_e = run_laps_smc(explicit, explicit_reference, random_state=4, **settings)
 
     def moments(result, column):

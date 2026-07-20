@@ -23,6 +23,8 @@ import pytest
 import moasarc
 from moasarc.laps import ProductReference, StudentTMixture, run_laps_smc
 
+from _pocomc_seed import seed_everything
+
 gapmoe = pytest.importorskip("gapmoe")
 pytest.importorskip("pocomc")
 
@@ -145,6 +147,7 @@ def test_gapmoe_distance_sample_explicit_ds_runs_laps_smc():
     )
     reference = ProductReference([([0], te_block), ([1], ds_block)])
 
+    seed_everything(9)
     result = run_laps_smc(
         model,
         reference,

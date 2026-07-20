@@ -16,6 +16,7 @@ import pytest
 import moasarc
 from moasarc.laps import StudentTMixture, run_distillation, run_laps_smc
 
+from _pocomc_seed import seed_everything
 
 gapmoe = pytest.importorskip("gapmoe")
 pytest.importorskip("lcbinint")
@@ -141,6 +142,7 @@ def test_laps_runs_with_high_order_light_curve_and_gapmoe_mapping():
         rho_train=0.5,
         seed=4,
     )
+    seed_everything(9)
     result = run_laps_smc(
         model,
         reference,

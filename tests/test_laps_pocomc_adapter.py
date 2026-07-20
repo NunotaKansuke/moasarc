@@ -4,6 +4,8 @@ import pytest
 import moasarc
 from moasarc.laps import ReferencePrior, StudentTMixture, build_bridge_factor, run_laps_smc
 
+from _pocomc_seed import seed_everything
+
 pytest.importorskip("pocomc")
 
 # Likelihood term: correlated Gaussian in physical (== u, Identity transforms)
@@ -145,6 +147,7 @@ def test_run_laps_smc_recovers_analytic_gaussian_posterior():
     model = _build_model()
     reference = _fit_reference(model)
 
+    seed_everything(42)
     result = run_laps_smc(
         model,
         reference,
@@ -189,6 +192,7 @@ def test_run_laps_smc_recovers_analytic_gaussian_posterior():
 def test_run_laps_smc_classifies_engine_terms_as_likelihood():
     model = _build_engine_model()
     reference = _fit_reference(model)
+    seed_everything(7)
     result = run_laps_smc(
         model,
         reference,
@@ -213,6 +217,7 @@ def test_run_laps_smc_classifies_engine_terms_as_likelihood():
 def test_run_laps_smc_separates_kinds_when_labels_collide():
     model = _build_colliding_label_model()
     reference = _fit_reference(model)
+    seed_everything(8)
     result = run_laps_smc(
         model,
         reference,

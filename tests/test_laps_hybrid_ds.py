@@ -39,6 +39,8 @@ from moasarc.laps import (
     run_laps_smc,
 )
 
+from _pocomc_seed import seed_everything
+
 pytest.importorskip("pocomc")
 
 # Likelihood pinning y = (y1, y2): same correlated-Gaussian pattern as
@@ -172,6 +174,7 @@ def smc_results():
     y_mode = _fit_y_mode()
     y_block = StudentTMixture(y_mode, scales=(1.0, 3.0), df=5.0)
 
+    seed_everything(42)
     marginal_result = run_laps_smc(
         _build_marginal_model(),
         y_block,
@@ -185,6 +188,7 @@ def smc_results():
             ([2], _fitted_ds_block(y_mode[0])),
         ]
     )
+    seed_everything(43)
     explicit_result = run_laps_smc(
         _build_explicit_model(),
         reference_explicit,

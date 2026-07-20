@@ -42,6 +42,8 @@ from moasarc.laps import (
     StudentTMixture,
 )
 
+from _pocomc_seed import seed_everything
+
 
 class _GaussianBlock:
     """Minimal duck-typed ReferenceDensity: diagonal Gaussian.
@@ -308,6 +310,7 @@ def h1_structured_result():
         y_block,
         FixedAnchorConditional(hd._fitted_ds_block(y_mode[0])),
     )
+    seed_everything(43)
     result = run_laps_smc(
         hd._build_explicit_model(),
         reference,

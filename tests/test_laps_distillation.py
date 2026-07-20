@@ -5,6 +5,8 @@ import moasarc
 from moasarc.laps import StudentTMixture
 from moasarc.laps.distillation import distill_step, run_distillation
 
+from _pocomc_seed import seed_everything
+
 # Likelihood: correlated Gaussian whose orientation (strong negative
 # correlation) disagrees with the axis-aligned isotropic priors, so the
 # posterior is deliberately a poor match for the isotropic initial
@@ -199,6 +201,7 @@ def test_distilled_reference_recovers_analytic_posterior_via_pocomc():
     # End-to-end integration: production run draws *fresh* particles from the
     # frozen distilled reference (plan 2.4).  Correctness must hold regardless
     # of distillation quality since lambda = 1 recovers the exact target.
+    seed_everything(42)
     result = run_laps_smc(
         model,
         final,

@@ -18,6 +18,7 @@ import pytest
 import moasarc
 from moasarc.laps.reference import flux_conditional_block
 
+from _pocomc_seed import seed_everything
 from test_laps_theta_star_explicit import _build_model, _dataset, _TRUE_SLOPE
 
 jnp = pytest.importorskip("jax.numpy")
@@ -118,9 +119,11 @@ def test_flux_conditional_block_end_to_end_matches_quadrature_v1():
         n_active=128,
         precondition=False,
     )
+    seed_everything(23)
     result_q = run_laps_smc(
         quadrature, quadrature_reference, random_state=23, **settings
     )
+    seed_everything(24)
     result_e = run_laps_smc(
         explicit, explicit_reference, random_state=24, **settings
     )
