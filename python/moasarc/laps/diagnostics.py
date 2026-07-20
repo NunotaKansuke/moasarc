@@ -23,12 +23,22 @@ simpler route over the quantile-based Zhang & Stephens 2009 estimator).
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.stats import genpareto
 
 from .ess import importance_ess
 
-__all__ = ["pareto_k_hat", "psis_diagnostic", "bridge_block_diagnostics"]
+__all__ = [
+    "pareto_k_hat",
+    "psis_diagnostic",
+    "bridge_block_diagnostics",
+    "projected_kepler_diagnostics",
+    "smc_run_diagnostics",
+    "run_diagnostics",
+    "classify_failure",
+]
 
 # Vehtari et al., "Pareto Smoothed Importance Sampling", 2024 (cited in the
 # plan's references): k_hat < 0.5 is good, [0.5, 0.7) is borderline, >= 0.7
@@ -319,3 +329,356 @@ def bridge_block_diagnostics(model, reference, *, n=2048, rng=None, alternatives
         "block_tail_pareto_k_hat": block_tail_pareto_k_hat,
         "block_swap": block_swap,
     }
+
+
+#: Below this, a := s*R_E/Xi has been inflated by more than this multiple of
+#: its own s*R_E scale -- a proxy for Xi (the projection factor) collapsing
+#: towards zero (plan section 9.1's PROJECTION_SINGULARITY class), without
+#: needing gapmoe's internal Xi/g_proj values (not part of
+#: OrbitalTransformResult's public field list): a >> s*R_E can only happen
+#: when Xi << 1, and OrbitalTransformResult.valid's own singularity guard
+#: (``_G_PROJ_SINGULARITY_EPS = 1e-8``) is deliberately much stricter than
+#: this, so this catches "getting close to trouble" well before ``valid``
+#: itself would flip false.
+_DEFAULT_PROJECTION_SINGULARITY_SCALE = 1.0e4
+
+
+def _weighted_summary(values, weights):
+    values = np.asarray(values, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    finite = np.isfinite(values)
+    if not np.any(finite):
+        return {
+            "mean": float("nan"), "std": float("nan"),
+            "min": float("nan"), "max": float("nan"),
+            "finite_fraction": 0.0,
+        }
+    w = weights[finite]
+    w_sum = w.sum()
+    w = w / w_sum if w_sum > 0.0 else np.full_like(w, 1.0 / w.size)
+    v = values[finite]
+    mean = float(np.sum(w * v))
+    variance = float(np.sum(w * (v - mean) ** 2))
+    return {
+        "mean": mean,
+        "std": math.sqrt(variance) if variance >= 0.0 else float("nan"),
+        "min": float(np.min(v)),
+        "max": float(np.max(v)),
+        "finite_fraction": float(finite.mean()),
+    }
+
+
+def projected_kepler_diagnostics(
+    param_names,
+    samples,
+    weights,
+    *,
+    context,
+    a_min=None,
+    a_max=None,
+    projection_singularity_scale: float = _DEFAULT_PROJECTION_SINGULARITY_SCALE,
+    strict: bool = False,
+    n_iter: int = 40,
+    consistency_tol=None,
+):
+    """PSK orbital-element run diagnostics (design doc section 9's ``projected_kepler:``
+    physical-summary entries).
+
+    Re-derives ``gapmoe.orbit.projected_kepler.forward`` for every posterior
+    draw from its own ``(log_s, h, k, cos_i, mean_longitude)`` columns (found
+    in ``samples`` by name via ``param_names``) rather than relying on any
+    ``expose_a``/``expose_hk`` passthrough target -- those are documented
+    (``psk.py``, ``tests/test_laps_psk_production_run.py``) to be
+    incompatible with a real magnification engine's native parameter merge,
+    so a diagnostics helper meant to run against *production* posteriors
+    must not depend on them. ``strict=False`` (the production-batch setting,
+    see ``forward``'s own docstring) so a single bad draw never raises.
+
+    Parameters
+    ----------
+    param_names : sequence of str
+        ``model.param_names``; used to locate the 5 PSK columns in ``samples``.
+    samples : (n, dim) array
+        Posterior draws (e.g. ``run_laps_smc(...)["samples"]``).
+    weights : (n,) array
+        Importance weights matching ``samples`` (e.g. ``result["weights"]``);
+        need not be pre-normalized.
+    context : gapmoe.orbit.projected_kepler.OrbitalContext
+        The same context used to build the model's PSK reparam block.
+    a_min, a_max : float, optional
+        Scientific ``a`` bounds (``.note/PSK_conventions.md`` section 4); if
+        given, ``a_below_min_fraction``/``a_above_max_fraction`` are computed,
+        else they are ``None``. These are *diagnostic-only*: this function
+        never rejects or reweights, it only reports.
+    projection_singularity_scale : float
+        See ``_DEFAULT_PROJECTION_SINGULARITY_SCALE`` above.
+    strict, n_iter, consistency_tol :
+        Forwarded to ``forward``.
+
+    Returns
+    -------
+    dict
+        ``{"invalid_fraction", "a_below_min_fraction", "a_above_max_fraction",
+        "near_projection_singularity_fraction", "e_summary", "a_summary",
+        "rs_summary", "gamma_summary"}``. All fractions/summaries are
+        importance-weighted by ``weights``.
+    """
+    from gapmoe.orbit.projected_kepler import ProjectedKeplerState, forward
+
+    param_names = list(param_names)
+    columns = {
+        name: param_names.index(name)
+        for name in ("log_s", "h", "k", "cos_i", "mean_longitude")
+    }
+    samples = np.asarray(samples, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+
+    state = ProjectedKeplerState(
+        log_s=samples[:, columns["log_s"]],
+        projected_pa=np.zeros(samples.shape[0]),
+        h=samples[:, columns["h"]],
+        k=samples[:, columns["k"]],
+        cos_i=samples[:, columns["cos_i"]],
+        mean_longitude=samples[:, columns["mean_longitude"]],
+    )
+    result = forward(
+        state, context, strict=strict, n_iter=n_iter, consistency_tol=consistency_tol,
+    )
+
+    def _weighted_fraction(mask):
+        mask = np.asarray(mask, dtype=bool)
+        return float(np.average(mask, weights=weights)) if mask.size else float("nan")
+
+    valid = np.asarray(result.valid, dtype=bool)
+    invalid_fraction = _weighted_fraction(~valid)
+
+    a = np.asarray(result.a, dtype=float)
+    a_below_min_fraction = _weighted_fraction(a < a_min) if a_min is not None else None
+    a_above_max_fraction = _weighted_fraction(a > a_max) if a_max is not None else None
+
+    s = np.exp(samples[:, columns["log_s"]])
+    scale = np.abs(s * context.einstein_radius_physical)
+    near_projection_singularity_fraction = _weighted_fraction(
+        np.abs(a) > projection_singularity_scale * scale
+    )
+
+    gamma_norm = np.sqrt(
+        np.asarray(result.gamma1, dtype=float) ** 2
+        + np.asarray(result.gamma2, dtype=float) ** 2
+        + np.asarray(result.gamma3, dtype=float) ** 2
+    )
+
+    return {
+        "invalid_fraction": invalid_fraction,
+        "a_below_min_fraction": a_below_min_fraction,
+        "a_above_max_fraction": a_above_max_fraction,
+        "near_projection_singularity_fraction": near_projection_singularity_fraction,
+        "e_summary": _weighted_summary(result.e, weights),
+        "a_summary": _weighted_summary(a, weights),
+        "rs_summary": _weighted_summary(result.rs, weights),
+        "gamma_summary": _weighted_summary(gamma_norm, weights),
+    }
+
+
+def smc_run_diagnostics(sampler):
+    """pocoMC sampler-level diagnostics: ``first_lambda`` and ``rejuvenation_acceptance``.
+
+    Both come from ``sampler.particles.compute_results()`` (pocoMC 1.2.6's
+    per-iteration history, keyed by ``iter``/``beta``/``accept``/...) rather
+    than anything ``run_laps_smc`` itself returns -- these are internal SMC
+    bookkeeping, not part of the physically-meaningful decomposition
+    ``run_laps_smc`` already rebuilds (plan section 4.2).
+
+    ``first_lambda`` is the first strictly-positive inverse-temperature
+    (``beta``) pocoMC's annealing schedule reaches after the initial
+    ``beta=0`` reference-only iteration -- a small value means the
+    reference/target mismatch is severe enough that even a tiny tempering
+    step was the most SMC could safely take (design doc's "lambda_1"). This
+    is best-effort against pocoMC's internal history API: if the expected
+    keys are missing (a pocoMC version mismatch), both fields come back as
+    ``None`` rather than raising, since a diagnostics helper failing must
+    never take down the run it is diagnosing.
+
+    Returns
+    -------
+    dict
+        ``{"first_lambda": float | None, "rejuvenation_acceptance": float | None}``.
+    """
+    try:
+        history = sampler.particles.compute_results()
+        beta = np.asarray(history["beta"], dtype=float)
+        accept = np.asarray(history["accept"], dtype=float)
+    except Exception:
+        return {"first_lambda": None, "rejuvenation_acceptance": None}
+
+    unique_betas = np.unique(beta)
+    positive_betas = unique_betas[unique_betas > 0.0]
+    first_lambda = float(positive_betas[0]) if positive_betas.size else None
+
+    finite_accept = accept[np.isfinite(accept)]
+    rejuvenation_acceptance = float(finite_accept[-1]) if finite_accept.size else None
+
+    return {"first_lambda": first_lambda, "rejuvenation_acceptance": rejuvenation_acceptance}
+
+
+def run_diagnostics(
+    model,
+    reference,
+    result,
+    *,
+    context,
+    a_min=None,
+    a_max=None,
+    block_n: int = 2048,
+    rng=None,
+):
+    """Assemble design-doc section 9's full ``projected_kepler:`` diagnostics dict.
+
+    Combines :func:`projected_kepler_diagnostics` (posterior-level orbital
+    summaries), :func:`smc_run_diagnostics` (pocoMC's own annealing
+    history), and, when ``reference`` supports the block-decomposition
+    protocol (``log_prob_blocks``/``block_arrays`` -- ``ProductReference``
+    and ``StructuredReference`` both do; a bare unconditional reference like
+    the P4-3 toy test's ``_UnconditionalKeplerReference`` does not, and gets
+    ``None`` for these two entries instead of an error), a fresh
+    :func:`bridge_block_diagnostics` call's ``block_tail_pareto_k_hat`` and
+    ``leave_one_block_out_ess`` (the doc's ``block_pareto_k``/``block_loo_ess``).
+
+    Parameters
+    ----------
+    model, reference :
+        The same objects passed to ``run_laps_smc``.
+    result : dict
+        ``run_laps_smc``'s return value (needs ``"samples"``, ``"weights"``,
+        ``"sampler"``).
+    context : gapmoe.orbit.projected_kepler.OrbitalContext
+        Forwarded to :func:`projected_kepler_diagnostics`.
+    a_min, a_max : float, optional
+        Forwarded to :func:`projected_kepler_diagnostics`.
+    block_n : int
+        Number of fresh reference draws for the ``bridge_block_diagnostics``
+        sub-call.
+    rng : optional
+        Forwarded to that sub-call.
+
+    Returns
+    -------
+    dict
+        ``{"projected_kepler": {...}}`` with keys ``invalid_fraction``,
+        ``a_below_min_fraction``, ``a_above_max_fraction``,
+        ``near_projection_singularity_fraction``, ``e_summary``,
+        ``a_summary``, ``rs_summary``, ``gamma_summary``, ``first_lambda``,
+        ``block_pareto_k``, ``block_loo_ess``, ``rejuvenation_acceptance`` --
+        exactly the design doc's YAML block (section 9).
+    """
+    orbital = projected_kepler_diagnostics(
+        model.param_names, result["samples"], result["weights"],
+        context=context, a_min=a_min, a_max=a_max,
+    )
+    smc = smc_run_diagnostics(result["sampler"])
+
+    has_blocks = hasattr(reference, "log_prob_blocks") and hasattr(reference, "block_arrays")
+    if has_blocks:
+        block_diag = bridge_block_diagnostics(model, reference, n=block_n, rng=rng)
+        block_pareto_k = block_diag["block_tail_pareto_k_hat"]
+        block_loo_ess = block_diag["leave_one_block_out_ess"]
+    else:
+        block_pareto_k = None
+        block_loo_ess = None
+
+    return {
+        "projected_kepler": {
+            **orbital,
+            "first_lambda": smc["first_lambda"],
+            "block_pareto_k": block_pareto_k,
+            "block_loo_ess": block_loo_ess,
+            "rejuvenation_acceptance": smc["rejuvenation_acceptance"],
+        }
+    }
+
+
+def classify_failure(
+    diagnostics,
+    *,
+    a_support_threshold: float = 0.3,
+    projection_singularity_threshold: float = 0.05,
+    strong_orbital_ess_fraction_threshold: float = 0.1,
+    n: int = None,
+    angle_convention_ok=None,
+):
+    """Label a :func:`run_diagnostics` dict against plan section 9.1's 4 failure classes.
+
+    ``ANGLE_CONVENTION_ERROR`` ("position-angle round trip"の失敗) is checked
+    first and, per the plan ("このfailureはsamplingを開始せず即時停止する"),
+    raises immediately rather than being returned as a label -- this
+    function cannot itself perform that round-trip check (it needs a real
+    parallax pipeline's ``phi_mu``/``alpha``/``chi`` machinery, not part of
+    this diagnostics module or exercised by any PSK-LAPS model in this
+    codebase yet), so callers that have such a check must pass its result in
+    as ``angle_convention_ok``; ``None`` (the default) means "not checked",
+    which never raises.
+
+    The remaining three are returned (possibly more than one) as a list of
+    labels, each a heuristic threshold on already-computed diagnostics (plan
+    section 9's guidance, not a theorem -- tune per event class):
+
+    - ``A_SUPPORT_MISMATCH``: ``a_below_min_fraction + a_above_max_fraction``
+      (whichever are not ``None``) exceeds ``a_support_threshold``.
+    - ``PROJECTION_SINGULARITY``: ``near_projection_singularity_fraction``
+      exceeds ``projection_singularity_threshold``.
+    - ``STRONG_ORBITAL_LIKELIHOOD``: the ``"kep"``-named block's
+      ``leave_one_block_out_ess`` (if present in ``block_loo_ess``), divided
+      by ``n``, falls below ``strong_orbital_ess_fraction_threshold`` --
+      i.e. the prior-only orbital reference is far enough from the
+      likelihood that removing its correction from the bridge weights would
+      still leave (or improve) a very low ESS, the "block is fighting the
+      likelihood" signature :func:`bridge_block_diagnostics` targets.
+      Requires both ``block_loo_ess`` and ``n`` (the same ``block_n`` used
+      to build it); returns without checking this class if either is
+      missing.
+
+    Parameters
+    ----------
+    diagnostics : dict
+        A ``run_diagnostics(...)["projected_kepler"]`` dict (or that inner
+        dict directly).
+    angle_convention_ok : bool, optional
+        Result of an external position-angle round-trip check; ``False``
+        raises ``RuntimeError`` immediately.
+
+    Returns
+    -------
+    list of str
+        Zero or more of ``"A_SUPPORT_MISMATCH"``, ``"PROJECTION_SINGULARITY"``,
+        ``"STRONG_ORBITAL_LIKELIHOOD"``.
+
+    Raises
+    ------
+    RuntimeError
+        If ``angle_convention_ok is False``.
+    """
+    if angle_convention_ok is False:
+        raise RuntimeError(
+            "ANGLE_CONVENTION_ERROR: position-angle round trip failed; "
+            "halting before sampling (plan section 9.1)"
+        )
+
+    diagnostics = diagnostics.get("projected_kepler", diagnostics)
+    labels = []
+
+    a_below = diagnostics.get("a_below_min_fraction")
+    a_above = diagnostics.get("a_above_max_fraction")
+    a_support_fraction = sum(value for value in (a_below, a_above) if value is not None)
+    if (a_below is not None or a_above is not None) and a_support_fraction > a_support_threshold:
+        labels.append("A_SUPPORT_MISMATCH")
+
+    near_singular = diagnostics.get("near_projection_singularity_fraction")
+    if near_singular is not None and near_singular > projection_singularity_threshold:
+        labels.append("PROJECTION_SINGULARITY")
+
+    block_loo_ess = diagnostics.get("block_loo_ess")
+    if block_loo_ess is not None and n is not None and "kep" in block_loo_ess:
+        if (block_loo_ess["kep"] / n) < strong_orbital_ess_fraction_threshold:
+            labels.append("STRONG_ORBITAL_LIKELIHOOD")
+
+    return labels
