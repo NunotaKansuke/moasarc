@@ -45,6 +45,10 @@ from .reference import flux_conditional_block
 
 __all__.append("flux_conditional_block")
 
+from .reference import IndependentPriorReference
+
+__all__.append("IndependentPriorReference")
+
 from .structured import (
     AnchorMixtureConditional,
     BlockLayout,

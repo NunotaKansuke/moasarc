@@ -6,9 +6,13 @@ reused independently of any particular sampling backend.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.special import logsumexp
 from scipy.stats import multivariate_t
+
+from ..priors import LogUniform, Uniform
 
 
 class StudentTMixture:
@@ -404,4 +408,88 @@ def flux_conditional_block(
     )
 
 
-__all__ = ["StudentTMixture", "ProductReference", "flux_conditional_block"]
+class IndependentPriorReference:
+    """A model's own independent per-coordinate prior, replayed as a reference (P5-1).
+
+    "Method A: standard pocoMC directly from the scientific prior" (plan
+    section P5) needs a ``ReferencePrior``-duck-typed object whose
+    ``log_prob`` is *exactly* the model's own prior-and-Jacobian term --
+    i.e. no LAPS fitting/anchoring at all, the textbook pocoMC baseline. For
+    a coordinate registered via ``model.param(name, prior)`` with no custom
+    ``transform``, ``moasarc.model.Model``'s optimizer-space density is
+    ``prior.log_prob(transform.inverse(u)) + transform.log_abs_det_jacobian(u)``
+    (``Model._decode``); this class reconstructs that quantity directly from
+    the same ``moasarc.priors.Prior`` objects the caller already registered,
+    without touching any ``Model`` internals.
+
+    Only :class:`~moasarc.priors.Uniform` and
+    :class:`~moasarc.priors.LogUniform` are supported (both this module's
+    and ``moasarc.priors``'): their *default* transforms are respectively
+    identity and log, and in both cases the optimizer-space density is
+    itself flat over a known interval --
+    ``Uniform(lower, upper)`` in ``u``-space for a ``Uniform`` prior
+    (identity transform, ``u == value``), and ``Uniform(log(lower),
+    log(upper))`` in ``u``-space for a ``LogUniform`` prior (log transform:
+    ``value = exp(u)``, and ``LogUniform.log_prob(value) +
+    log|d(exp(u))/du| = -log(log(upper/lower)) - u + u`` is constant --
+    exactly "sampled in log coordinates" being uniform in the sampled
+    coordinate). This covers every prior type the P5 production models
+    (``.note/PSK-LAPS_implementation_plan.md`` section P5) actually
+    register; anything else (``Normal``, ``Flat``, or a non-default
+    ``transform``) raises rather than silently mismatching the real model's
+    optimizer-space density.
+
+    Parameters
+    ----------
+    priors : mapping or sequence of (name, Prior)
+        One entry per model coordinate, in the same order as
+        ``model.param_names`` (only the order matters for ``sample``/
+        ``log_prob``'s column layout -- names are for error messages only).
+    """
+
+    def __init__(self, priors):
+        items = list(priors.items()) if hasattr(priors, "items") else list(priors)
+        if not items:
+            raise ValueError("IndependentPriorReference requires at least one prior")
+
+        names = []
+        lowers = []
+        uppers = []
+        for name, prior in items:
+            if isinstance(prior, LogUniform):
+                lower, upper = math.log(prior.lower), math.log(prior.upper)
+            elif isinstance(prior, Uniform):
+                lower, upper = prior.lower, prior.upper
+            else:
+                raise ValueError(
+                    f"IndependentPriorReference: unsupported prior {prior!r} for "
+                    f"coordinate {name!r} (only Uniform and LogUniform, with their "
+                    "default transforms, are supported)"
+                )
+            names.append(str(name))
+            lowers.append(float(lower))
+            uppers.append(float(upper))
+
+        self.dim = len(names)
+        self.names = names
+        self._lower = np.asarray(lowers, dtype=float)
+        self._upper = np.asarray(uppers, dtype=float)
+        self._log_prob_const = float(-np.sum(np.log(self._upper - self._lower)))
+
+    def sample(self, size, rng=None):
+        generator = np.random.default_rng(rng)
+        size = int(size)
+        return generator.uniform(self._lower, self._upper, size=(size, self.dim))
+
+    def log_prob(self, u):
+        u = np.atleast_2d(np.asarray(u, dtype=float))
+        inside = np.all((u >= self._lower) & (u <= self._upper), axis=1)
+        return np.where(inside, self._log_prob_const, -np.inf)
+
+
+__all__ = [
+    "StudentTMixture",
+    "ProductReference",
+    "flux_conditional_block",
+    "IndependentPriorReference",
+]
