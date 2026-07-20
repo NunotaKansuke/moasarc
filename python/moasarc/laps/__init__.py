@@ -54,3 +54,7 @@ __all__.append("orbit_block")
 from .anchors import build_anchor_mixture, measure_anchor_dependence
 
 __all__ += ["build_anchor_mixture", "measure_anchor_dependence"]
+
+from .psk import add_psk_orbit_block, DEFAULT_PSK_TARGETS
+
+__all__ += ["add_psk_orbit_block", "DEFAULT_PSK_TARGETS"]

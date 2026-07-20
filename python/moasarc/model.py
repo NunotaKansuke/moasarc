@@ -846,6 +846,11 @@ class Model:
             return self
         if name in self._fixed or any(item.name == name for item in self._parameters):
             raise ValueError(f"duplicate parameter {name!r}")
+        reparam_targets = {target for block in self._reparams for target in block.targets}
+        if name in reparam_targets:
+            raise ValueError(
+                f"parameter {name!r} is already reparameterized (target of model.reparam())"
+            )
         selected = transform or _default_transform(prior)
         self._parameters.append(_Parameter(name, prior, resolve_transform(selected)))
         self._invalidate()
@@ -868,6 +873,12 @@ class Model:
         overlap = sorted(set(targets) & occupied)
         if overlap:
             raise ValueError("parameter(s) already reparameterized: " + ", ".join(overlap))
+        plain = {item.name for item in self._parameters}
+        overlap = sorted(set(targets) & plain)
+        if overlap:
+            raise ValueError(
+                "parameter(s) already registered via model.param(): " + ", ".join(overlap)
+            )
         block = Reparameterization(self, targets)
         self._reparams.append(block)
         self._invalidate()

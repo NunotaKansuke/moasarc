@@ -43,6 +43,18 @@ def test_model_transforms_priors_and_reparameterization():
     assert model.log_prob(theta) == pytest.approx(expected)
 
 
+def test_reparam_and_param_reject_overlapping_names_in_either_order():
+    model = moasarc.Model()
+    model.param("g1", moasarc.Uniform(-1.0, 1.0))
+    with pytest.raises(ValueError):
+        model.reparam(("g1", "g2"))
+
+    other = moasarc.Model()
+    other.reparam(("g1", "g2"))
+    with pytest.raises(ValueError):
+        other.param("g1", moasarc.Uniform(-1.0, 1.0))
+
+
 def test_guards_run_before_expensive_components_and_batch_is_used():
     class BatchEngine:
         def __init__(self):
