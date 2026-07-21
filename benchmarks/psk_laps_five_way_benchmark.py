@@ -210,6 +210,19 @@ _TRUTH_ELEMENTS = dict(
     dl_frac=0.1538026650757815,
 )
 _ELEMENT_JITTER_SCALE = 0.01
+# The layer-1 cover draws (guardrails 3.4): 5x the main jitter scale, still
+# centered at the same truth-derived elements. gapmoe's own default cover
+# (a generic, very wide astrophysical prior) blows the fitted mixture's
+# scale out to +-2 against a +-0.0015 box (measured directly, see the
+# comment at the orbit_block() call below) -- but *disabling* the cover
+# layer entirely (the first fix) sacrifices H3's designed-in generic tail-
+# coverage guarantee and leaves the reference anchored with zero safety
+# margin, which is unrealistic for how H3 is meant to be used. This
+# moderate width is a middle ground: real extra spread beyond the tight
+# main jitter (measured 56.8% joint in-box acceptance for the cover draws
+# alone at n=2000, vs. the main prior's 99.85%), without the catastrophic
+# blowup of gapmoe's fully-generic default.
+_COVER_JITTER_SCALE = 0.05
 
 
 def _method_c_reference(truth, *, n=1024):
@@ -223,35 +236,41 @@ def _method_c_reference(truth, *, n=1024):
     v_north, v_east = calc_vEarth(truth["t0"], _SKY_RA_DEG, _SKY_DEC_DEG)
     context = {"thS": _THS_MAS, "vEarth": (v_north, v_east)}
 
-    s = _ELEMENT_JITTER_SCALE
-    center = _TRUTH_ELEMENTS
-    element_prior = {
-        "e": lambda rng, m: np.clip(center["e"] + s * rng.normal(size=m), 0.0, 0.95),
-        "cos_i": lambda rng, m: np.clip(
-            center["cos_i"] + s * rng.normal(size=m), -1.0, 1.0,
-        ),
-        "omega": lambda rng, m: center["omega"] + s * rng.normal(size=m),
-        "mean_anomaly": lambda rng, m: center["mean_anomaly"] + s * rng.normal(size=m),
-        "dl_frac": lambda rng, m: np.clip(
-            center["dl_frac"] + s * rng.normal(size=m), 1.0e-4, 10.0,
-        ),
-    }
+    def _element_prior_at(scale):
+        return {
+            "e": lambda rng, m: np.clip(
+                _TRUTH_ELEMENTS["e"] + scale * rng.normal(size=m), 0.0, 0.95,
+            ),
+            "cos_i": lambda rng, m: np.clip(
+                _TRUTH_ELEMENTS["cos_i"] + scale * rng.normal(size=m), -1.0, 1.0,
+            ),
+            "omega": lambda rng, m: _TRUTH_ELEMENTS["omega"] + scale * rng.normal(size=m),
+            "mean_anomaly": lambda rng, m: (
+                _TRUTH_ELEMENTS["mean_anomaly"] + scale * rng.normal(size=m)
+            ),
+            "dl_frac": lambda rng, m: np.clip(
+                _TRUTH_ELEMENTS["dl_frac"] + scale * rng.normal(size=m), 1.0e-4, 10.0,
+            ),
+        }
+
     # orbit_block's cover_fraction=0.1 default always draws an additional
     # 10% using its own *default* (wide, generic astrophysical)
-    # cover_element_prior, mixed into the same StudentTMixture fit
-    # regardless of the narrow element_prior above -- discovered directly:
-    # with cover_fraction left at its default, the fitted mixture's g1
-    # samples ranged over [-2.0, 1.36] against a +-0.0015 box, because the
-    # wide cover draws dominate the fit's empirical scale. cover_fraction=0
-    # disables that layer entirely; this sacrifices H3's designed-in
-    # generic tail-coverage guarantee (guardrails 3.4), but the narrow
-    # element_prior above already gives ~99.85% joint in-box acceptance on
-    # its own (checked directly against gapmoe's _candidates_kepler), so a
-    # generic wide cover is actively counterproductive for an event this
-    # tightly measured rather than protective.
+    # cover_element_prior, mixed into the same StudentTMixture fit --
+    # measured directly: with the true gapmoe default, the fitted mixture's
+    # g1 samples ranged over [-2.0, 1.36] against a +-0.0015 box, since the
+    # wide cover draws dominate the fit's empirical scale. Disabling the
+    # cover layer entirely would fix the crash but sacrifices H3's
+    # designed-in generic tail-coverage guarantee, leaving the reference
+    # anchored with zero safety margin -- unrealistic for how H3 is meant to
+    # be used. Passing a *moderate*-width cover_element_prior instead (5x
+    # the main jitter, still centered at the same truth-derived elements --
+    # see _COVER_JITTER_SCALE) keeps the cover layer meaningfully active
+    # while avoiding that blowup.
     mixture, _info = orbit_block(
-        fixed=fixed, context=context, n=n, element_prior=element_prior,
-        cover_fraction=0.0, rng=21,
+        fixed=fixed, context=context, n=n,
+        element_prior=_element_prior_at(_ELEMENT_JITTER_SCALE),
+        cover_element_prior=_element_prior_at(_COVER_JITTER_SCALE),
+        rng=21,
     )
 
     lc_reference = _state_vector_lc_reference(truth)
