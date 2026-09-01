@@ -11,9 +11,10 @@ dependencies = ["numpy>=1.21"]
 
 [project.optional-dependencies]
 jax = ["jax>=0.4", "scipy>=1.9"]
+optimizers = ["scipy>=1.9", "iminuit>=2.24"]
 io = ["h5py>=3.8"]
 vbm = ["VBMicrolensing>=5.5"]
-all = ["jax>=0.4", "scipy>=1.9", "h5py>=3.8", "VBMicrolensing>=5.5"]
+all = ["jax>=0.4", "scipy>=1.9", "iminuit>=2.24", "h5py>=3.8", "VBMicrolensing>=5.5"]
 
 [tool.scikit-build]
 cmake.build-type = "Release"

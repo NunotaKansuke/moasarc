@@ -43,6 +43,30 @@ def test_model_transforms_priors_and_reparameterization():
     assert model.log_prob(theta) == pytest.approx(expected)
 
 
+def test_predict_profiles_dataset_fluxes_without_a_plotting_dependency():
+    time = np.array([0.0, 1.0, 2.0])
+    magnification = np.array([1.0, 1.5, 2.0])
+    data = moasarc.LightCurveData(
+        time,
+        12.0 * magnification + 3.0,
+        np.full(3, 0.1),
+        name="F146",
+    )
+
+    def curve(times, _values):
+        return 1.0 + 0.5 * np.asarray(times)
+
+    model = moasarc.Model(light_curve=curve, data=data)
+    prediction = model.predict([], flux="profile")
+    fitted = prediction["F146"]
+
+    assert isinstance(fitted, moasarc.LightCurvePrediction)
+    assert fitted.source_flux == pytest.approx(12.0)
+    assert fitted.blend_flux == pytest.approx(3.0)
+    assert np.allclose(fitted.magnification, magnification)
+    assert np.allclose(fitted.flux, data.flux)
+
+
 def test_guards_run_before_expensive_components_and_batch_is_used():
     class BatchEngine:
         def __init__(self):
@@ -268,6 +292,77 @@ def test_theta_star_and_galactic_density_are_jointly_jitted():
     assert [row["ML"] for row in batch_physical] == pytest.approx([1.0, 2.0])
 
 
+def test_theta_star_joint_validity_receives_each_theta_star_node():
+    jnp = pytest.importorskip("jax.numpy")
+
+    class Galaxy:
+        names = ("tE",)
+
+        @staticmethod
+        def is_valid(theta, *, context=None):
+            return (theta[0] > 15.0) & (context["thS"] > 0.05)
+
+        @staticmethod
+        def log_density(theta, *, context=None):
+            return -0.5 * (theta[0] * context["thS"]) ** 2
+
+    time = np.linspace(-1.0, 1.0, 8)
+    data = moasarc.Dataset(
+        time, 100.0 * (1.0 + 0.2 * time) + 5.0, np.ones(8), "x"
+    )
+    model = moasarc.Model(light_curve=_linear_curve, data=data)
+    model.param("slope", moasarc.Uniform(-1.0, 1.0))
+    model.param("tE", moasarc.Uniform(1.0, 100.0))
+    model.likelihood("gaussian", flux="fit")
+
+    @model.theta_star(samples=8, seed=3)
+    def theta_star(fluxes):
+        return jnp.log(fluxes["x"]["Fs"] * 1.0e-3), jnp.asarray(0.0)
+
+    model.galactic_prior(Galaxy(), context={})
+    assert model.log_prob_batch([[0.2, 10.0]])[0] == float("-inf")
+    assert np.isfinite(model.log_prob_batch([[0.2, 20.0]])[0])
+
+
+def test_source_physical_prior_passes_multiband_flux_nodes_to_galaxy():
+    jnp = pytest.importorskip("jax.numpy")
+
+    class Galaxy:
+        names = ("tE",)
+
+        @staticmethod
+        def log_density(theta, *, context=None, magnitudes=None):
+            del theta, context, magnitudes
+            return -jnp.inf
+
+        @staticmethod
+        def log_joint_density(theta, *, context=None, magnitudes=None):
+            return -0.5 * (
+                theta[0] * context["thS"]
+                + magnitudes["F087mag"] - magnitudes["F146mag"]
+            ) ** 2
+
+    time = np.linspace(-1.0, 1.0, 8)
+    data = moasarc.Dataset(time, 100.0 * (1.0 + 0.2 * time) + 5.0, np.ones(8), "x")
+    model = moasarc.Model(light_curve=_linear_curve, data=data)
+    model.param("slope", moasarc.Uniform(-1.0, 1.0))
+    model.param("tE", moasarc.Uniform(1.0, 100.0))
+    model.likelihood("gaussian", flux="marginalize")
+
+    def relation(fluxes):
+        source = fluxes["x"]["Fs"]
+        return (
+            jnp.log(source * 1.0e-3),
+            jnp.asarray(0.0),
+            {"F087mag": 20.0 - 2.5 * jnp.log10(source), "F146mag": jnp.asarray(19.0)},
+        )
+
+    model.source_physical_prior(Galaxy(), relation, context={}, samples=8, seed=11)
+
+    values = model.log_prob_batch([[0.2, 10.0], [0.2, 20.0]])
+    assert np.isfinite(values).all()
+
+
 def test_jax_component_compiles_whole_walker_batch():
     jnp = pytest.importorskip("jax.numpy")
     component = moasarc.JaxComponent(
@@ -345,6 +440,78 @@ def test_model_runs_through_native_optimizer_and_sampler():
     )
     assert chain.get_chain().shape == (20, 12, 1)
     assert chain.param_names == ["x"]
+
+
+@pytest.mark.parametrize(
+    "optimizer",
+    [
+        lambda: moasarc.optimize.NelderMead([3.0], max_iterations=300, tolerance=1.0e-8),
+        lambda: moasarc.optimize.Powell([3.0], max_iterations=300, tolerance=1.0e-8),
+        lambda: moasarc.optimize.CMAES([3.0], sigma=0.3, max_iterations=200, tolerance=1.0e-5, seed=3),
+    ],
+)
+def test_local_optimizers_use_an_informed_optimizer_space_start(optimizer):
+    model = moasarc.Model()
+    model.param("x", moasarc.Uniform(-5.0, 5.0))
+
+    @model.likelihood
+    def gaussian(x):
+        return -0.5 * ((x - 1.25) / 0.5) ** 2
+
+    result = optimizer().maximize(model)
+    assert result.converged is True
+    assert result.position[0] == pytest.approx(1.25, abs=2.0e-3)
+
+
+def test_levenberg_marquardt_minimizes_profiled_light_curve_residuals():
+    time = np.linspace(-1.0, 1.0, 15)
+
+    def curved_curve(times, params):
+        return 1.0 + params["slope"] * np.asarray(times) + 0.5 * np.asarray(times)**2
+
+    flux = 120.0 * curved_curve(time, {"slope": 0.3}) + 7.0
+    model = moasarc.Model(
+        light_curve=curved_curve,
+        data=moasarc.Dataset(time, flux, np.ones_like(time), "survey"),
+    )
+    model.param("slope", moasarc.Uniform(-1.0, 1.0))
+    model.likelihood("gaussian", flux="fit")
+
+    result = moasarc.optimize.LevenbergMarquardt(
+        [0.1], max_iterations=100
+    ).maximize(model)
+    assert result.converged is True
+    assert result.position[0] == pytest.approx(0.3, abs=1.0e-7)
+
+
+def test_cmaes_learns_a_correlated_two_dimensional_basin():
+    model = moasarc.Model()
+    model.param("x", moasarc.Uniform(-5.0, 5.0))
+    model.param("y", moasarc.Uniform(-5.0, 5.0))
+
+    @model.likelihood
+    def correlated(x, y):
+        return -0.5 * ((x - 1.0) / 0.3) ** 2 - 0.5 * ((y - x - 0.5) / 0.05) ** 2
+
+    result = moasarc.optimize.CMAES(
+        [-2.0, -1.0], sigma=0.3, max_iterations=300, tolerance=1.0e-5, seed=9
+    ).maximize(model)
+    assert result.converged is True
+    assert result.position == pytest.approx([1.0, 1.5], abs=3.0e-3)
+
+
+def test_minuit_maximizes_a_model_when_iminuit_is_installed():
+    pytest.importorskip("iminuit")
+    model = moasarc.Model()
+    model.param("x", moasarc.Uniform(-5.0, 5.0))
+
+    @model.likelihood
+    def gaussian(x):
+        return -0.5 * ((x - 1.25) / 0.5) ** 2
+
+    result = moasarc.optimize.Minuit([3.0], max_calls=500).maximize(model)
+    assert result.converged is True
+    assert result.position[0] == pytest.approx(1.25, abs=1.0e-5)
 
 
 def test_sampler_rejects_an_initial_ensemble_with_no_finite_points():

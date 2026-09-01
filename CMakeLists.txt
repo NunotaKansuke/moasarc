@@ -9,6 +9,9 @@ include(CTest)
 include(CMakePackageConfigHelpers)
 option(MOASARC_BUILD_PYTHON "Build the Python extension" ON)
 option(MOASARC_ENABLE_VBM "Enable the native VBMicrolensing contour bridge" ON)
+option(MOASARC_ENABLE_LCBININT "Enable the native lcbinint VBM router" ON)
+set(LCBININT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lcbinint"
+    CACHE PATH "Path to a sibling lcbinint checkout")
 
 add_library(moasarc_core
     src/diagnostics.cpp
@@ -41,10 +44,30 @@ if(MOASARC_BUILD_PYTHON)
         ERROR_QUIET)
     if(MOASARC_PYBIND11_RESULT EQUAL 0)
         list(PREPEND CMAKE_PREFIX_PATH "${MOASARC_PYBIND11_CMAKE_DIR}")
+        set(pybind11_DIR "${MOASARC_PYBIND11_CMAKE_DIR}" CACHE PATH
+            "pybind11 CMake package directory" FORCE)
     endif()
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(moasarc_python python/bindings.cpp)
     target_link_libraries(moasarc_python PRIVATE moasarc_core)
+    if(MOASARC_ENABLE_LCBININT AND EXISTS "${LCBININT_SOURCE_DIR}/CMakeLists.txt")
+        set(LCBININT_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
+        set(LCBININT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        # The sibling project is a private implementation dependency here;
+        # do not register its standalone tests in moasarc's CTest suite.
+        set(MOASARC_BUILD_TESTING_SAVE ${BUILD_TESTING})
+        set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+        add_subdirectory("${LCBININT_SOURCE_DIR}" lcbinint_build EXCLUDE_FROM_ALL)
+        set(BUILD_TESTING ${MOASARC_BUILD_TESTING_SAVE} CACHE BOOL "" FORCE)
+        # lcbinint exposes its public light-curve library as
+        # ``lcbinint_lightcurve``.  Keep it hidden when vendored so its
+        # symbols do not leak through moasarc's extension.
+        set_target_properties(lcbinint_lightcurve PROPERTIES
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN YES)
+    else()
+        message(STATUS "lcbinint source not found; native router unavailable")
+    endif()
     if(MOASARC_ENABLE_VBM)
         execute_process(
             COMMAND ${Python3_EXECUTABLE} -c
@@ -73,6 +96,37 @@ if(MOASARC_BUILD_PYTHON)
             target_link_libraries(moasarc_python PRIVATE moasarc_vbm_runtime)
             target_compile_definitions(moasarc_python PRIVATE
                 MOASARC_HAS_VBM=1)
+            if(TARGET lcbinint_lightcurve)
+                add_library(moasarc_router_runtime SHARED src/lcbinint_router.cpp)
+                target_include_directories(moasarc_router_runtime PRIVATE
+                    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+                target_link_libraries(moasarc_router_runtime PRIVATE
+                    lcbinint_lightcurve moasarc_vbm_runtime)
+                set_target_properties(moasarc_router_runtime PROPERTIES
+                    OUTPUT_NAME "moasarc_lcbinint_router"
+                    CXX_VISIBILITY_PRESET hidden
+                    VISIBILITY_INLINES_HIDDEN YES)
+                target_include_directories(moasarc_python PRIVATE
+                    "${LCBININT_SOURCE_DIR}/include")
+                target_link_libraries(moasarc_python PRIVATE moasarc_router_runtime)
+                target_compile_definitions(moasarc_python PRIVATE MOASARC_HAS_LCBININT_ROUTER=1)
+                if(BUILD_TESTING)
+                    add_executable(moasarc_test_lcbinint_router tests/test_lcbinint_router.cpp)
+                    target_include_directories(moasarc_test_lcbinint_router PRIVATE
+                        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                        "${LCBININT_SOURCE_DIR}/include")
+                    target_link_libraries(moasarc_test_lcbinint_router PRIVATE
+                        moasarc_router_runtime moasarc_vbm_runtime lcbinint_lightcurve)
+                    add_test(NAME moasarc_lcbinint_router COMMAND moasarc_test_lcbinint_router)
+                endif()
+                add_custom_command(TARGET moasarc_python POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        $<TARGET_FILE:moasarc_router_runtime>
+                        "${CMAKE_CURRENT_BINARY_DIR}/moasarc/$<TARGET_FILE_NAME:moasarc_router_runtime>")
+                install(TARGETS moasarc_router_runtime LIBRARY DESTINATION moasarc)
+            endif()
             set_target_properties(moasarc_python PROPERTIES
                 BUILD_RPATH "$ORIGIN"
                 INSTALL_RPATH "$ORIGIN")

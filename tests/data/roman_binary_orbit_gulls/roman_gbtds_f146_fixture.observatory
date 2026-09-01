@@ -1,0 +1,28 @@
+# Roman GBTDS F146 reference configuration with a physical WFI field footprint.
+# The upstream 550,000-pixel synthetic footprint makes one injected event appear
+# in all six survey fields.  17,400 x 17,400 pixels at 0.11 arcsec/pixel gives
+# a 0.53-degree square, so this field-0 event receives its own 12.1-minute visits.
+NAME ROMAN_GBTDS_F146_FIXTURE
+LATITUDE 99.99
+LONGITUDE 99.99
+SPACE 1
+ORBIT 5
+ALTITUDE 99.99
+PRIMARY 2.4
+BLOCKAGE 0.3
+FILTER 1
+PIXELSIZE 0.11
+NPIX_X 17400
+NPIX_Y 17400
+READ_OHEAD 0.0
+NFIELDS 6
+REFERENCE_TEXP 85
+REFERENCE_NSTACK 1
+PHOTOMETRY -1
+EXTCOEFF 0
+SKY_BACKGROUND 999
+FIELDCENTRES ../../../../gulls/observatories/roman/roman_gbtds_reference.centres
+OBSERVATION_SEQUENCE ../../../../gulls/observatories/roman/roman_gbtds_f146_reference.sequence
+DETECTOR ../../../../gulls/observatories/roman/roman_wfi_f146_reference.detector
+THROUGHPUT ../../../../gulls/observatories/roman/roman_wfi_f146_sca01_20240301.throughput
+WEATHER_PROFILE roman_gbtds_2027_reference.weather

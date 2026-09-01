@@ -3,8 +3,8 @@
 `moasarc` is the user-facing, backend-neutral microlensing inference library.
 It owns observations, coordinates, physical-mode configuration, posterior
 composition, optimization, sampling, and persistence. For binary lenses its
-default native engine chooses lcbinint or VBMicrolensing independently at each
-source position; neither backend object appears in user analysis code.
+default native engine calibrates a dataset-owned route between lcbinint and
+VBMicrolensing; neither backend object appears in user analysis code.
 
 The stable integration boundary is `moasarc::Problem`:
 
@@ -69,6 +69,22 @@ result = moasarc.optimize.DifferentialEvolution().maximize(model)
 chain = moasarc.sample.EnsembleSampler(nwalkers=64).run(model, nsteps=1000)
 ```
 
+For an informed optimizer-space start—such as a canonical VBMicrolensing
+Kepler state—use a real local optimizer.  LM uses profiled photometric
+residuals; Nelder--Mead, Powell, and Minuit optimize the posterior directly:
+
+```python
+lm = moasarc.optimize.LevenbergMarquardt(truth_theta).maximize(model)
+powell = moasarc.optimize.Powell(truth_theta).maximize(model)
+simplex = moasarc.optimize.NelderMead(truth_theta).maximize(model)
+minuit = moasarc.optimize.Minuit(truth_theta).maximize(model)
+# CMA-ES is useful as an intermediate correlated global search.
+cmaes = moasarc.optimize.CMAES(truth_theta, sigma=0.2).maximize(model)
+```
+
+`CMAES` submits a full generation through `Model.log_prob_batch()`.  The
+SciPy-based methods and Minuit are optional: install `moasarc[optimizers]`.
+
 Numerical controls live in one flat moasarc object. `tol` and `reltol` mean
 absolute and relative magnification error targets for every built-in engine;
 the remaining controls tune lcbinint when it is selected.
@@ -84,14 +100,13 @@ model = moasarc.Model(event=event, physics=physics, numerics=numerics)
 ```
 
 The public choices are `engine="auto"`, `"lcbinint"`, and `"vbm"`.
-`auto` is the default when an event is supplied. On the first parameter
-position for each dataset/time grid it evaluates the calibrated finite-source
-rule once and freezes the resulting epoch mask. If VBM owns a majority of that
-first curve, later positions use VBM at those epochs and lcbinint at the
-initially dangerous epochs without re-running the selector. Otherwise the
-dataset locks to lcbinint. Limb-darkened and binary-source curves lock directly
-to lcbinint because end-to-end benchmarks favor it. A non-finite/error result
-from VBM is still retried by lcbinint deterministically.
+`auto` is the default when an event is supplied. For a static binary curve it
+evaluates the calibrated finite-source rule once and freezes the resulting
+epoch mask. Models with parallax or orbital motion remain on their fully
+configured lcbinint curve, because the dataset sky/site state must not be
+reduced to numerical options. Forced `vbm` obtains root-solve-free geometry
+from that same configured curve, then performs only the finite-source
+magnification in VBM.
 
 `lcbinint` and `vbm` force one magnification implementation for comparison and
 reproducibility. Triple lenses remain on lcbinint in `auto`; forced `vbm` is
@@ -100,8 +115,8 @@ currently binary-only. Inspect aggregate routing with
 `model.magnification_engine.for_dataset(data).info(times, params)`.
 `moasarc.available_engines()` reports what the current build provides.
 
-The frozen choice is dataset-local; datasets sharing a site or passband do not
-share a mask, and a different time grid triggers a new first-position pilot.
+For static `auto`, the frozen choice is dataset-local; datasets sharing a site
+or passband do not share a mask, and a different time grid triggers a new pilot.
 Sky coordinates, per-dataset ground/space sites, limb darkening, parallax,
 orbital motion, and xallarap are translated internally. lcbinint's native
 `magnification_batch()` and fused likelihood APIs retain one GIL-free compiled
@@ -164,6 +179,35 @@ Native backend batches can feed an eager JAX/gapmoe stage through DLPack:
 bridge = moasarc.NativeMagnificationJaxBridge(engine)
 jax_magnification = bridge.magnification_batch(times, parameter_rows)
 ```
+
+### Process-parallel walker evaluation
+
+`ProcessPoolProblem` implements the same `Problem`/`Model` protocol and
+splits `log_prob_batch()` across a persistent pool of worker processes, each
+building its own independent `Model` once:
+
+```python
+def build_model():
+    ...  # construct and return a moasarc.Model
+
+pool = moasarc.ProcessPoolProblem(build_model, n_workers=8).warmup()
+chain = moasarc.sample.EnsembleSampler(nwalkers=64, seed=0).run(pool, nsteps=2000)
+pool.shutdown()
+```
+
+The process start method is always `spawn`; `fork` is rejected because native
+lcbinint/VBMicrolensing/JAX state must not be inherited by a worker. For
+`engine="auto"`, the first batch supplies one shared calibration sequence so
+every worker freezes the same native routing mask and a fixed sampler seed is
+reproducible regardless of worker count.
+
+`build_model` must be a module-level function (or a `functools.partial`
+wrapping one) so it can be pickled to each worker; a lambda or local closure
+is rejected immediately at construction. `n_workers` defaults to half the
+machine's logical CPU count (never all of them, since this typically runs
+alongside other work) when omitted. Separate processes have separate
+address spaces, so this works today without requiring lcbinint's root
+solver or moasarc's own VBM bridge to be reentrant.
 
 ### Chains and persistence
 

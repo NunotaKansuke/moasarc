@@ -64,7 +64,7 @@ def test_single_numerics_object_owns_common_and_lcbinint_controls():
     assert options.inverse_ray_grid == "polar"
 
 
-def test_native_auto_engine_routes_each_epoch_and_fuses_likelihood():
+def test_native_auto_engine_routes_each_epoch_and_uses_composed_likelihood():
     pytest.importorskip("lcbinint")
     if "vbm" not in moasarc.available_engines():
         pytest.skip("native VBMicrolensing bridge is unavailable")
@@ -83,13 +83,16 @@ def test_native_auto_engine_routes_each_epoch_and_fuses_likelihood():
     model.likelihood("gaussian", flux="fit")
     assert np.isfinite(model.log_prob_batch([[], []])).all()
     engine = model.magnification_engine
-    info = engine.for_dataset(data).info(times, {
+    curve = engine.for_dataset(data)
+    curve.magnification(times, {
         "t0": 0.0, "tE": 1.0, "u0": 0.01, "alpha": 0.5,
         "s": 0.95, "q": 0.01, "rho": 0.01,
     })
-    used = np.asarray(info.used_external_contour)
-    assert used.any() and (~used).any()
-    assert np.array_equal(used, np.asarray(info.external_contour_recommended))
+    used = np.asarray(curve.diagnostics(len(times))["mask"])
+    # The pilot's per-epoch recommendations are collapsed by the router's
+    # majority vote into one stable dataset route.
+    assert used.all()
+    assert not hasattr(curve, "light_curve_log_likelihood_batch")
     diagnostics = engine.diagnostics()
     assert diagnostics["vbm_calls"] > 0
     assert diagnostics["vbm_failures"] == 0
@@ -117,14 +120,12 @@ def test_auto_engine_freezes_first_epoch_mask_and_locks_limb_darkening_to_lcbini
         event=moasarc.Event("sticky").add(uniform)
     )
     uniform_curve = uniform_model.magnification_engine.for_dataset(uniform)
-    first = np.asarray(
-        uniform_curve.info(times, parameters).used_external_contour
-    )
+    uniform_curve.magnification(times, parameters)
+    first = np.asarray(uniform_curve.diagnostics(len(times))["mask"])
     shifted = dict(parameters, u0=0.012, alpha=0.55)
-    second = np.asarray(
-        uniform_curve.info(times, shifted).used_external_contour
-    )
-    assert first.any() and (~first).any()
+    uniform_curve.magnification(times, shifted)
+    second = np.asarray(uniform_curve.diagnostics(len(times))["mask"])
+    assert first.all()
     np.testing.assert_array_equal(second, first)
 
     darkened = moasarc.LightCurveData(
@@ -138,10 +139,9 @@ def test_auto_engine_freezes_first_epoch_mask_and_locks_limb_darkening_to_lcbini
         event=moasarc.Event("darkened").add(darkened)
     )
     darkened_model.engine_diagnostics(reset=True)
-    darkened_info = darkened_model.magnification_engine.for_dataset(
-        darkened
-    ).info(times, parameters)
-    assert not np.asarray(darkened_info.used_external_contour).any()
+    darkened_curve = darkened_model.magnification_engine.for_dataset(darkened)
+    darkened_curve.magnification(times, parameters)
+    assert not np.asarray(darkened_curve.diagnostics(len(times))["mask"]).any()
     assert darkened_model.engine_diagnostics()["vbm_calls"] == 0
 
 
@@ -158,51 +158,6 @@ def test_auto_route_cache_is_owned_by_each_dataset():
     model = moasarc.Model(event=moasarc.Event("two").add(first).add(second))
     engine = model.magnification_engine
     assert engine.for_dataset(first) is not engine.for_dataset(second)
-
-
-def test_sticky_auto_fused_likelihood_uses_the_frozen_mask():
-    pytest.importorskip("lcbinint")
-    if "vbm" not in moasarc.available_engines():
-        pytest.skip("native VBMicrolensing bridge is unavailable")
-    times = np.linspace(-0.3, 0.3, 81)
-    data = moasarc.LightCurveData(
-        times, np.ones(len(times)), np.ones(len(times)), name="fused-sticky"
-    )
-    model = moasarc.Model(event=moasarc.Event("fused-sticky").add(data))
-    curve = model.magnification_engine.for_dataset(data)
-    rows = [
-        {
-            "t0": 0.0,
-            "tE": 1.0,
-            "u0": 0.008,
-            "alpha": 0.5,
-            "s": 0.95,
-            "q": 0.01,
-            "rho": 0.01,
-        },
-        {
-            "t0": 0.01,
-            "tE": 1.02,
-            "u0": 0.012,
-            "alpha": 0.55,
-            "s": 0.96,
-            "q": 0.012,
-            "rho": 0.009,
-        },
-    ]
-    magnifications = curve.magnification_batch(times, rows)
-    flux = 100.0 * magnifications[0] + 4.0
-    error = np.full(len(times), 0.2)
-    composed = moasarc._moasarc.native.light_curve_log_likelihood_batch(
-        magnifications, flux, error, "gaussian", "fit", 4.0, None, None
-    )
-    fused = curve.light_curve_log_likelihood_batch(
-        times, flux, error, rows, "gaussian", "fit"
-    )
-    for key in ("log_likelihood", "source_flux", "blend_flux"):
-        np.testing.assert_allclose(
-            fused[key], composed[key], rtol=2.0e-11, atol=1.0e-20
-        )
 
 
 def test_fixed_vbm_engine_matches_vbmicrolensing_light_curve():
@@ -228,8 +183,9 @@ def test_fixed_vbm_engine_matches_vbmicrolensing_light_curve():
         times.tolist(),
     )[0]
     np.testing.assert_allclose(actual, expected, rtol=1.0e-6, atol=1.0e-6)
-    info = model.magnification_engine.for_dataset(data).info(times, params)
-    assert info.finite_source_method_names == ["external_contour"] * len(times)
+    assert np.asarray(
+        model.magnification_engine.for_dataset(data).diagnostics(len(times))["mask"]
+    ).all()
 
 
 def test_fixed_vbm_batch_uses_common_curve_level_integrator_path():
@@ -287,17 +243,18 @@ def test_fixed_vbm_preserves_limb_darkening_profile(coefficients):
     if "vbm" not in moasarc.available_engines():
         pytest.skip("native VBMicrolensing bridge is unavailable")
     c, d = coefficients
+    times = np.linspace(-0.2, 0.2, 17)
     data = moasarc.LightCurveData(
-        [0.0],
-        [1.0],
-        [1.0],
+        times,
+        np.ones(len(times)),
+        np.ones(len(times)),
         name="ld",
         limb_darkening=moasarc.LimbDarkening(c, d),
     )
     model = moasarc.Model(
         engine="vbm",
         event=moasarc.Event("ld").add(data),
-        numerics=moasarc.Numerics(tol=1.0e-5, reltol=1.0e-3),
+        numerics=moasarc.Numerics(tol=1.0e-3),
     )
     parameters = {
         "t0": 0.0,
@@ -309,25 +266,21 @@ def test_fixed_vbm_preserves_limb_darkening_profile(coefficients):
         "rho": 0.01,
     }
     curve = model.magnification_engine.for_dataset(data)
-    actual = curve.magnification(data.time, parameters)[0]
-    info = curve.info(data.time, parameters)
+    actual = curve.magnification(data.time, parameters)
     solver = vbm_module.VBMicrolensing()
-    solver.Tol = 1.0e-5
-    solver.RelTol = 1.0e-3
+    solver.Tol = 1.0e-3
+    solver.RelTol = 0.0
     solver.a1 = c
     solver.a2 = d
     solver.SetLDprofile(solver.LDlinear if d == 0.0 else solver.LDsquareroot)
-    # lcbinint's VBM-compatible internal q is reciprocal, so the bridge
-    # canonicalizes q and reflects the source before calling VBM.
-    expected = solver.BinaryMagDark(
-        parameters["s"],
-        parameters["q"],
-        -info.source_x[0],
-        -info.source_y[0],
-        parameters["rho"],
-        1.0e-5,
-    )
-    assert actual == pytest.approx(expected, rel=1.0e-12)
+    expected = solver.BinaryLightCurve(
+        [np.log(parameters["s"]), np.log(parameters["q"]), parameters["u0"],
+         parameters["alpha"], np.log(parameters["rho"]),
+         np.log(parameters["tE"]), parameters["t0"]],
+        times.tolist(),
+    )[0]
+    np.testing.assert_allclose(actual, expected, rtol=1.0e-12, atol=1.0e-12)
+    assert np.asarray(curve.diagnostics(len(data.time))["mask"]).all()
 
 
 def test_moasarc_lcbinint_backend_receives_high_order_modes_and_dataset_sites():
@@ -371,7 +324,7 @@ def test_moasarc_lcbinint_backend_receives_high_order_modes_and_dataset_sites():
     assert np.isfinite(model.log_prob_batch([[8000.0, 0.1], [8000.05, 0.12]])).all()
 
 
-def test_auto_engine_routes_after_multisite_high_order_trajectory():
+def test_auto_engine_preserves_multisite_high_order_trajectory_on_lcbinint():
     pytest.importorskip("lcbinint")
     if "vbm" not in moasarc.available_engines():
         pytest.skip("native VBMicrolensing bridge is unavailable")
@@ -416,8 +369,9 @@ def test_auto_engine_routes_after_multisite_high_order_trajectory():
     engine = model.magnification_engine
     engine.diagnostics(reset=True)
     assert np.isfinite(model.log_prob_batch([[], []])).all()
-    assert engine.diagnostics()["vbm_calls"] > 0
+    assert engine.diagnostics()["vbm_calls"] == 0
     for dataset in event:
-        # Direct public LightCurveData input must preserve its site and LD.
-        info = engine.for_dataset(dataset).info(dataset.time, parameters)
-        assert np.asarray(info.used_external_contour).any()
+        curve = engine.for_dataset(dataset)
+        assert curve.parallax
+        assert curve.orbital_motion == "circular"
+        assert curve.site.kind == "ground"

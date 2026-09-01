@@ -11,7 +11,8 @@
 #include <memory>
 #include <stdexcept>
 
-#ifdef MOASARC_HAS_VBM
+#ifdef MOASARC_HAS_LCBININT_ROUTER
+#include "moasarc/lcbinint_router.hpp"
 #include "vbm_bridge.hpp"
 #endif
 
@@ -19,87 +20,14 @@ namespace py = pybind11;
 
 namespace {
 
-constexpr const char* kExternalContourCapsuleName =
-    "lcbinint.external_contour.v1";
+#ifdef MOASARC_HAS_LCBININT_ROUTER
+constexpr const char* kRouterCapsuleName = "moasarc.lcbinint_router.v1";
 
-struct ExternalContourCallbacks {
-    void* context = nullptr;
-    double (*binary_magnification)(
-        void*, double, double, double, double, double,
-        double, double, double, double) = nullptr;
-    bool (*binary_magnification_batch)(
-        void*, std::size_t, const double*, const double*, const double*,
-        const double*, const double*, const double*, const double*,
-        const double*, const double*, double*) = nullptr;
-};
-
-#ifdef MOASARC_HAS_VBM
-double vbm_binary_magnification(
-    void* opaque,
-    double separation,
-    double mass_ratio,
-    double source_x,
-    double source_y,
-    double source_radius,
-    double limb_darkening_c,
-    double limb_darkening_d,
-    double absolute_tolerance,
-    double relative_tolerance)
+moasarc_router_context* router_context(const py::capsule& capsule)
 {
-    return moasarc_vbm_binary_magnification(
-        static_cast<moasarc_vbm_context*>(opaque),
-        separation, mass_ratio, source_x, source_y, source_radius,
-        limb_darkening_c, limb_darkening_d, absolute_tolerance,
-        relative_tolerance);
-}
-
-bool vbm_binary_magnification_batch(
-    void* opaque,
-    std::size_t count,
-    const double* separation,
-    const double* mass_ratio,
-    const double* source_x,
-    const double* source_y,
-    const double* source_radius,
-    const double* limb_darkening_c,
-    const double* limb_darkening_d,
-    const double* absolute_tolerance,
-    const double* relative_tolerance,
-    double* output)
-{
-    return moasarc_vbm_binary_magnification_batch(
-        static_cast<moasarc_vbm_context*>(opaque), count, separation,
-        mass_ratio, source_x, source_y, source_radius, limb_darkening_c,
-        limb_darkening_d, absolute_tolerance, relative_tolerance, output);
-}
-
-struct VbmContourCapsule {
-    moasarc_vbm_context* context = nullptr;
-    ExternalContourCallbacks callbacks;
-
-    VbmContourCapsule()
-    {
-        context = moasarc_vbm_create();
-        if (context == nullptr) throw std::bad_alloc();
-        callbacks.context = context;
-        callbacks.binary_magnification = &vbm_binary_magnification;
-        callbacks.binary_magnification_batch = &vbm_binary_magnification_batch;
-    }
-
-    ~VbmContourCapsule()
-    {
-        moasarc_vbm_destroy(context);
-    }
-};
-
-VbmContourCapsule& vbm_capsule_context(const py::capsule& capsule)
-{
-    if (!PyCapsule_IsValid(capsule.ptr(), kExternalContourCapsuleName)) {
-        throw std::invalid_argument("invalid VBM contour engine capsule");
-    }
-    void* pointer = PyCapsule_GetContext(capsule.ptr());
-    if (pointer == nullptr) throw py::error_already_set();
-    return *static_cast<VbmContourCapsule*>(pointer);
+    if (!PyCapsule_IsValid(capsule.ptr(), kRouterCapsuleName))
+        throw std::invalid_argument("invalid lcbinint router capsule");
+    return static_cast<moasarc_router_context*>(PyCapsule_GetPointer(capsule.ptr(), kRouterCapsuleName));
 }
 #endif
 
@@ -268,41 +196,121 @@ PYBIND11_MODULE(_moasarc, module)
     auto sample = module.def_submodule("sample");
     auto native = module.def_submodule("native");
 
-#ifdef MOASARC_HAS_VBM
+#ifdef MOASARC_HAS_LCBININT_ROUTER
     native.attr("has_vbm") = true;
-    native.def("make_vbm_contour_engine", []() {
-        auto* owner = new VbmContourCapsule();
-        py::capsule capsule(
-            &owner->callbacks,
-            kExternalContourCapsuleName,
-            [](PyObject* object) {
-                auto* value = static_cast<VbmContourCapsule*>(
-                    PyCapsule_GetContext(object));
-                PyErr_Clear();
-                delete value;
-            });
-        if (PyCapsule_SetContext(capsule.ptr(), owner) != 0) {
-            delete owner;
-            throw py::error_already_set();
-        }
-        return capsule;
-    });
-    native.def("vbm_contour_stats", [](const py::capsule& capsule, bool reset) {
-        auto& owner = vbm_capsule_context(capsule);
-        py::dict result;
-        result["calls"] = moasarc_vbm_calls(owner.context);
-        result["failures"] = moasarc_vbm_failures(owner.context);
-        if (reset) {
-            moasarc_vbm_reset_stats(owner.context);
+    native.def("make_lcbinint_router", [](const lcbi_options& options, const std::string& mode) {
+        if (mode != "auto" && mode != "vbm")
+            throw std::invalid_argument("router mode must be auto or vbm");
+        auto* context = moasarc_router_create(&options, mode == "vbm");
+        if (context == nullptr) throw std::bad_alloc();
+        return py::capsule(context, kRouterCapsuleName, [](PyObject* object) {
+            auto* value = static_cast<moasarc_router_context*>(
+                PyCapsule_GetPointer(object, kRouterCapsuleName));
+            PyErr_Clear();
+            moasarc_router_destroy(value);
+        });
+    }, py::arg("options"), py::arg("mode"));
+    native.def("router_magnification_batch", [](const py::capsule& capsule,
+        py::array_t<double, py::array::c_style | py::array::forcecast> times,
+        const py::sequence& parameter_rows) {
+        if (times.ndim() != 1) throw std::invalid_argument("times must be one-dimensional");
+        std::vector<lcbi_params> parameters;
+        parameters.reserve(static_cast<std::size_t>(py::len(parameter_rows)));
+        for (const auto& row : parameter_rows) parameters.push_back(row.cast<lcbi_params>());
+        py::array_t<double> result({static_cast<py::ssize_t>(parameters.size()), times.shape(0)});
+        auto* context = router_context(capsule);
+        {
+            py::gil_scoped_release release;
+            if (!moasarc_router_magnification_batch(context, times.data(),
+                static_cast<std::size_t>(times.shape(0)), parameters.data(), parameters.size(), result.mutable_data()))
+                throw std::runtime_error("native lcbinint router evaluation failed");
         }
         return result;
-    }, py::arg("engine"), py::arg("reset") = false);
+    }, py::arg("router"), py::arg("times"), py::arg("parameter_rows"));
+    native.def("router_diagnostics", [](const py::capsule& capsule, std::size_t count, bool reset) {
+        auto* context = router_context(capsule);
+        py::dict result;
+        result["calls"] = moasarc_router_vbm_calls(context);
+        result["failures"] = moasarc_router_vbm_failures(context);
+        std::unique_ptr<bool[]> mask(count == 0 ? nullptr : new bool[count]);
+        if (count != 0 && moasarc_router_mask(context, count, mask.get())) {
+            py::array_t<bool> array(static_cast<py::ssize_t>(count));
+            for (std::size_t i = 0; i < count; ++i) *array.mutable_data(i) = mask[i];
+            result["mask"] = std::move(array);
+        } else result["mask"] = py::none();
+        if (reset) moasarc_router_reset_stats(context);
+        return result;
+    }, py::arg("router"), py::arg("count"), py::arg("reset") = false);
+#endif
+    // Native state machine for likelihood-callback parallel tempering.  Python
+    // supplies one vectorized chi2 batch per slice stage; all RNG, directions,
+    // bracket shrinking, accept/reject and replica swaps stay in C++.
+    native.def("tempered_directional_slice", [](py::function chi2_batch,
+        py::array_t<double, py::array::c_style | py::array::forcecast> center,
+        py::array_t<double, py::array::c_style | py::array::forcecast> factor,
+        py::array_t<double, py::array::c_style | py::array::forcecast> betas,
+        int sweeps, int burnin, int thin, int shrink_steps, std::uint64_t seed) {
+        const int d = static_cast<int>(center.size()), nt = static_cast<int>(betas.size());
+        if (center.ndim()!=1 || factor.ndim()!=2 || factor.shape(0)!=d || factor.shape(1)!=d ||
+            betas.ndim()!=1 || nt<2 || sweeps<1 || burnin<0 || thin<1 || shrink_steps<1)
+            throw std::invalid_argument("invalid tempered slice shapes or controls");
+        std::mt19937_64 rng(seed); std::normal_distribution<double> normal; std::uniform_real_distribution<double> unif(0.,1.);
+        std::vector<double> state(static_cast<std::size_t>(nt)*d), delta(nt,0.), slice(nt), left(nt,-1.), right(nt,1.);
+        for(int i=0;i<nt;++i) std::copy(center.data(),center.data()+d,state.data()+static_cast<std::size_t>(i)*d);
+        std::vector<double> direction(state.size()), proposal(state.size()); std::vector<char> active(nt);
+        std::vector<double> history, delta_history; long long calls=0,batches=0,swaps=0,swap_ok=0,accepted=0,proposed=0;
+        for(int sweep=0;sweep<sweeps;++sweep) {
+            for(int i=0;i<nt;++i) { double norm=0.; for(int j=0;j<d;++j){ direction[static_cast<std::size_t>(i)*d+j]=normal(rng); norm+=direction[static_cast<std::size_t>(i)*d+j]*direction[static_cast<std::size_t>(i)*d+j]; } norm=std::sqrt(norm); std::vector<double> unit(d); for(int j=0;j<d;++j) unit[j]=direction[static_cast<std::size_t>(i)*d+j]/norm; for(int j=0;j<d;++j){ direction[static_cast<std::size_t>(i)*d+j]=0.; for(int k=0;k<d;++k) direction[static_cast<std::size_t>(i)*d+j]+=unit[k]*factor.data()[static_cast<std::size_t>(j)*d+k]; } slice[i]=-.5*betas.data()[i]*delta[i]+std::log(unif(rng)); left[i]=-1.;right[i]=1.;active[i]=1; }
+            for(int stage=0;stage<shrink_steps;++stage) {
+                std::vector<double> u(nt); for(int i=0;i<nt;++i){u[i]=left[i]+(right[i]-left[i])*unif(rng); for(int j=0;j<d;++j) proposal[static_cast<std::size_t>(i)*d+j]=state[static_cast<std::size_t>(i)*d+j]+u[i]*direction[static_cast<std::size_t>(i)*d+j];}
+                py::array_t<double> rows({nt,d}); std::copy(proposal.begin(),proposal.end(),rows.mutable_data()); auto values=chi2_batch(rows).cast<py::array_t<double, py::array::c_style | py::array::forcecast>>(); if(values.size()!=nt) throw std::runtime_error("chi2 batch returned wrong size"); ++batches; calls+=nt;
+                for(int i=0;i<nt;++i) if(active[i]) { ++proposed; const double v=values.data()[i]; if(std::isfinite(v) && -.5*betas.data()[i]*v>=slice[i]) {std::copy(proposal.data()+static_cast<std::size_t>(i)*d,proposal.data()+static_cast<std::size_t>(i+1)*d,state.data()+static_cast<std::size_t>(i)*d);delta[i]=v;active[i]=0;++accepted;} else if(u[i]>0) right[i]=u[i]; else left[i]=u[i]; }
+            }
+            for(int i=sweep%2;i+1<nt;i+=2){++swaps; const double a=.5*(betas.data()[i]-betas.data()[i+1])*(delta[i]-delta[i+1]); if(std::log(unif(rng))<std::min(0.,a)){for(int j=0;j<d;++j)std::swap(state[static_cast<std::size_t>(i)*d+j],state[static_cast<std::size_t>(i+1)*d+j]);std::swap(delta[i],delta[i+1]);++swap_ok;}}
+            if(sweep>=burnin && (sweep-burnin)%thin==0){history.insert(history.end(),state.begin(),state.end());delta_history.insert(delta_history.end(),delta.begin(),delta.end());}
+        }
+        const int kept=static_cast<int>(delta_history.size()); py::dict out; py::array_t<double> xs({kept,nt,d}), ds({kept,nt}); std::copy(history.begin(),history.end(),xs.mutable_data());std::copy(delta_history.begin(),delta_history.end(),ds.mutable_data()); out["states"]=xs;out["delta_chi2"]=ds;out["likelihood_calls"]=calls;out["batches"]=batches;out["accepted"]=accepted;out["proposed"]=proposed;out["swaps_attempted"]=swaps;out["swaps_accepted"]=swap_ok;return out;
+    }, py::arg("chi2_batch"),py::arg("center"),py::arg("factor"),py::arg("betas"),py::arg("sweeps"),py::arg("burnin"),py::arg("thin"),py::arg("shrink_steps")=12,py::arg("seed")=0);
+#ifdef MOASARC_HAS_LCBININT_ROUTER
+    native.def("vbm_magnification_geometry", [](
+        py::array_t<double, py::array::c_style | py::array::forcecast> separation,
+        py::array_t<double, py::array::c_style | py::array::forcecast> mass_ratio,
+        py::array_t<double, py::array::c_style | py::array::forcecast> source_x,
+        py::array_t<double, py::array::c_style | py::array::forcecast> source_y,
+        py::array_t<double, py::array::c_style | py::array::forcecast> source_radius,
+        py::array_t<double, py::array::c_style | py::array::forcecast> limb_c,
+        py::array_t<double, py::array::c_style | py::array::forcecast> limb_d,
+        py::array_t<double, py::array::c_style | py::array::forcecast> atol,
+        py::array_t<double, py::array::c_style | py::array::forcecast> rtol) {
+        const py::ssize_t count = separation.size();
+        const auto one_dimensional = [count](const auto& value) {
+            return value.ndim() == 1 && value.size() == count;
+        };
+        if (!one_dimensional(separation) || !one_dimensional(mass_ratio) ||
+            !one_dimensional(source_x) || !one_dimensional(source_y) ||
+            !one_dimensional(source_radius) || !one_dimensional(limb_c) ||
+            !one_dimensional(limb_d) || !one_dimensional(atol) ||
+            !one_dimensional(rtol))
+            throw std::invalid_argument("geometry arrays must be aligned and one-dimensional");
+        py::array_t<double> output(count);
+        std::unique_ptr<moasarc_vbm_context, decltype(&moasarc_vbm_destroy)> context(
+            moasarc_vbm_create(), &moasarc_vbm_destroy);
+        bool ok = false;
+        {
+            py::gil_scoped_release release;
+            ok = count == 0 || moasarc_vbm_binary_magnification_batch(
+                context.get(), static_cast<std::size_t>(count), separation.data(),
+                mass_ratio.data(), source_x.data(), source_y.data(),
+                source_radius.data(), limb_c.data(), limb_d.data(), atol.data(),
+                rtol.data(), output.mutable_data());
+        }
+        if (!ok) throw std::runtime_error("native VBM geometry evaluation failed");
+        return output;
+    }, py::arg("separation"), py::arg("mass_ratio"), py::arg("source_x"),
+       py::arg("source_y"), py::arg("source_radius"), py::arg("limb_c"),
+       py::arg("limb_d"), py::arg("atol"), py::arg("rtol"));
 #else
     native.attr("has_vbm") = false;
-    native.def("make_vbm_contour_engine", []() -> py::object {
-        throw std::runtime_error(
-            "moasarc was built without the optional VBMicrolensing bridge");
-    });
 #endif
 
     native.def("light_curve_log_likelihood_batch", [](
@@ -378,10 +386,12 @@ PYBIND11_MODULE(_moasarc, module)
 
     py::class_<moasarc::optimize::DifferentialEvolution>(
         optimize, "DifferentialEvolution")
-        .def(py::init<int, int, double, double, unsigned int>(),
+        .def(py::init<int, int, double, double, unsigned int, std::vector<double>, double, double, int>(),
              py::arg("population_size") = 64, py::arg("max_iterations") = 2000,
              py::arg("mutation") = 0.8, py::arg("crossover") = 0.9,
-             py::arg("seed") = 0)
+             py::arg("seed") = 0, py::arg("initial") = std::vector<double>{},
+             py::arg("initial_radius") = 1.0, py::arg("tolerance") = 1.0e-6,
+             py::arg("stagnation_iterations") = 25)
         .def("maximize", [](const moasarc::optimize::DifferentialEvolution& optimizer,
                              py::object problem) {
             PythonProblem adapter(std::move(problem));

@@ -22,6 +22,42 @@ class Prior:
         raise NotImplementedError
 
 
+class Flat(Prior):
+    """Improper flat prior on the real line.
+
+    This is appropriate for samplers whose posterior is made proper by other
+    terms.  It deliberately has no finite optimisation bounds; bounded global
+    optimisers should therefore receive explicit bounds from their caller.
+    """
+
+    def bounds(self):
+        return -math.inf, math.inf
+
+    def log_prob(self, value):
+        value = float(value)
+        return 0.0 if math.isfinite(value) else float("-inf")
+
+
+class LogFlat(Prior):
+    """Improper log-uniform prior on positive values, without box support.
+
+    With the default log optimiser transform its ``-log(value)`` density and
+    transform Jacobian cancel.  This retains the usual scale-invariant
+    parameterization while removing artificial lower and upper cutoffs.
+    """
+
+    optimizer_transform = "log"
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value) or value <= 0.0:
+            return float("-inf")
+        return -math.log(value)
+
+
 class Uniform(Prior):
     """Uniform density on the closed interval ``[lower, upper]``."""
 
@@ -84,4 +120,4 @@ class LogUniform(Prior):
         return self._log_norm - math.log(value)
 
 
-__all__ = ["Prior", "Uniform", "Normal", "LogUniform"]
+__all__ = ["Prior", "Flat", "LogFlat", "Uniform", "Normal", "LogUniform"]

@@ -37,6 +37,22 @@ class EvaluationContext:
         return self.artifacts.get("flux_mode")
 
 
+@dataclass(frozen=True)
+class LightCurvePrediction:
+    """One dataset's model evaluation at its observed epochs.
+
+    ``flux`` is ``source_flux * magnification + blend_flux``.  The source and
+    blend values are either profiled from the data or read from sampled model
+    parameters, according to :meth:`Model.predict`'s ``flux`` argument.
+    """
+
+    time: Any
+    magnification: Any
+    flux: Any
+    source_flux: float
+    blend_flux: float
+
+
 @dataclass
 class _Parameter:
     name: str
@@ -166,6 +182,7 @@ class _ThetaStarTerm:
         points = self._qmc(len(conditional_names) + 1)
         nrows = len(contexts)
         flux_tree = {}
+        node_valid = np.ones((nrows, self.samples), dtype=bool)
         for name in dataset_names:
             source = np.asarray(
                 [ctx.fluxes[name]["Fs"] for ctx in contexts], dtype=float
@@ -191,8 +208,27 @@ class _ThetaStarTerm:
                 "Fs": source,
                 "Fb": np.broadcast_to(blend, (nrows, self.samples)),
             }
+            node_valid &= np.isfinite(source) & (source > 0.0)
+        # A magnitude-calibrated source relation is undefined for non-positive
+        # source flux.  Evaluate it on a harmless positive placeholder, then
+        # give those nodes exactly zero posterior weight below.  Sparse colour
+        # bands must not invalidate every other valid flux-QMC node.
+        relation_flux_tree = {
+            name: {
+                "Fs": np.where(values["Fs"] > 0.0, values["Fs"], 1.0),
+                "Fb": values["Fb"],
+            }
+            for name, values in flux_tree.items()
+        }
         try:
-            centers, sigmas = self._compile()(flux_tree)
+            result = self._compile()(relation_flux_tree)
+            if not isinstance(result, tuple) or len(result) not in {2, 3}:
+                raise ValueError(
+                    "theta_star must return (log_center, sigma_log_theta) or "
+                    "(log_center, sigma_log_theta, magnitudes)"
+                )
+            centers, sigmas = result[:2]
+            magnitude_tree = result[2] if len(result) == 3 else None
             centers = np.asarray(centers, dtype=float)
             sigmas = np.asarray(sigmas, dtype=float)
         except Exception as exc:
@@ -203,13 +239,37 @@ class _ThetaStarTerm:
                 ) from exc
             raise
         if centers.shape != (nrows, self.samples) or sigmas.shape != centers.shape:
-            raise ValueError("theta_star must return scalar (log_center, log_sigma)")
-        if np.any(~np.isfinite(centers)) or np.any(~np.isfinite(sigmas)) or np.any(sigmas < 0.0):
-            return [float("-inf")] * nrows
+            raise ValueError(
+                "theta_star must return scalar (log_center, sigma_log_theta)"
+            )
+        invalid_theta = ~np.isfinite(centers) | ~np.isfinite(sigmas) | (sigmas < 0.0)
+        node_valid &= ~invalid_theta
+        centers = np.where(np.isfinite(centers), centers, 0.0)
+        sigmas = np.where(np.isfinite(sigmas) & (sigmas >= 0.0), sigmas, 0.0)
         normal = ndtri(points[:, -1])[None, :]
         theta_stars = np.exp(centers + sigmas * normal)
+        if magnitude_tree is not None:
+            if not isinstance(magnitude_tree, Mapping) or not magnitude_tree:
+                raise ValueError("theta_star magnitudes must be a non-empty band mapping")
+            magnitude_tree = {
+                str(name): np.asarray(value, dtype=float)
+                for name, value in magnitude_tree.items()
+            }
+            invalid_shape = [
+                name for name, value in magnitude_tree.items()
+                if value.shape != (nrows, self.samples)
+            ]
+            if invalid_shape:
+                raise ValueError(
+                    "theta_star magnitudes must be walker × QMC arrays: "
+                    + ", ".join(invalid_shape)
+                )
+            for name, value in magnitude_tree.items():
+                node_valid &= np.isfinite(value)
+                magnitude_tree[name] = np.where(np.isfinite(value), value, 0.0)
         for index, context in enumerate(contexts):
             context.artifacts["theta_star_samples"] = theta_stars[index]
+            context.artifacts["source_node_valid"] = node_valid[index]
             context.artifacts["theta_star_fluxes"] = {
                 name: {
                     "Fs": np.asarray(flux_tree[name]["Fs"])[index],
@@ -217,6 +277,10 @@ class _ThetaStarTerm:
                 }
                 for name in dataset_names
             }
+            if magnitude_tree is not None:
+                context.artifacts["source_magnitude_samples"] = {
+                    name: value[index] for name, value in magnitude_tree.items()
+                }
         return [0.0] * nrows
 
 
@@ -230,6 +294,7 @@ class _GalacticTerm:
         names=None,
         context=None,
         magnitudes=None,
+        joint=False,
         priority=None,
     ):
         self.provider = provider
@@ -240,6 +305,9 @@ class _GalacticTerm:
             raise TypeError("Galactic provider must expose log_density()")
         self.context_factory = context
         self.magnitudes_factory = magnitudes
+        self.joint = bool(joint)
+        if self.joint and not hasattr(provider, "log_joint_density"):
+            raise TypeError("joint Galactic provider must expose log_joint_density()")
         self.priority = int(
             200
             if priority is None and (callable(context) or callable(magnitudes))
@@ -270,7 +338,12 @@ class _GalacticTerm:
         kwargs = {"context": context}
         if magnitudes is not None:
             kwargs["magnitudes"] = magnitudes
-        return float(self.provider.log_density(theta, **kwargs))
+        target = (
+            self.provider.log_joint_density
+            if self.joint
+            else self.provider.log_density
+        )
+        return float(target(theta, **kwargs))
 
     def evaluate_batch(self, values, contexts):
         if contexts and all("theta_star_samples" in ctx.artifacts for ctx in contexts):
@@ -295,6 +368,8 @@ class _GalacticTerm:
         kwargs = {"context": context}
         if magnitudes is not None:
             kwargs["magnitudes"] = magnitudes
+        if self.joint:
+            kwargs["joint"] = True
         result = iter(float(value) for value in batch(valid_theta, **kwargs))
         return [next(result) if keep else float("-inf") for keep in valid_rows]
 
@@ -313,34 +388,72 @@ class _GalacticTerm:
         theta_star = jnp.asarray(
             np.stack([ctx.artifacts["theta_star_samples"] for ctx in contexts])
         )
+        node_valid = jnp.asarray(np.stack([
+            ctx.artifacts.get("source_node_valid", np.ones_like(ctx.artifacts["theta_star_samples"], dtype=bool))
+            for ctx in contexts
+        ]))
         base_context = {} if self.context_factory is None else dict(self.context_factory)
         magnitudes = self.magnitudes_factory
+        has_dynamic_magnitudes = all(
+            "source_magnitude_samples" in context.artifacts for context in contexts
+        )
+        if has_dynamic_magnitudes and magnitudes is not None:
+            raise ValueError(
+                "dynamic source magnitudes from theta_star cannot be combined "
+                "with galactic_prior(magnitudes=...)"
+            )
+        magnitude_samples = None
+        if has_dynamic_magnitudes:
+            bands = tuple(contexts[0].artifacts["source_magnitude_samples"])
+            if any(
+                tuple(context.artifacts["source_magnitude_samples"]) != bands
+                for context in contexts
+            ):
+                raise ValueError("theta_star batch requires consistent source-magnitude bands")
+            magnitude_samples = {
+                band: jnp.asarray(np.stack([
+                    context.artifacts["source_magnitude_samples"][band]
+                    for context in contexts
+                ]))
+                for band in bands
+            }
+        valid = getattr(self.provider, "is_valid", None)
         if self._joint_compiled is None:
-            def evaluate_one(row, theta_stars):
-                def candidate(theta_s):
+            def evaluate_one(row, theta_stars, source_magnitudes, node_valid):
+                def candidate(theta_s, current_magnitudes):
                     current = dict(base_context)
                     current["thS"] = theta_s
                     kwargs = {"context": current}
-                    if magnitudes is not None:
+                    if source_magnitudes is not None:
+                        kwargs["magnitudes"] = current_magnitudes
+                    elif magnitudes is not None:
                         kwargs["magnitudes"] = magnitudes
-                    return self.provider.log_density(row, **kwargs)
+                    target = (
+                        self.provider.log_joint_density
+                        if self.joint
+                        else self.provider.log_density
+                    )
+                    result = target(row, **kwargs)
+                    if valid is not None:
+                        result = jnp.where(
+                            valid(row, context=current), result, -jnp.inf
+                        )
+                    return result
 
-                weights = jax.vmap(candidate)(theta_stars)
+                if source_magnitudes is None:
+                    weights = jax.vmap(lambda theta_s: candidate(theta_s, None))(theta_stars)
+                else:
+                    weights = jax.vmap(candidate)(theta_stars, source_magnitudes)
+                weights = jnp.where(node_valid, weights, -jnp.inf)
                 finite = jnp.isfinite(weights)
                 peak = jnp.max(jnp.where(finite, weights, -jnp.inf))
                 mean = jnp.mean(jnp.where(finite, jnp.exp(weights - peak), 0.0))
                 return peak + jnp.log(mean), weights
 
             self._joint_compiled = jax.jit(jax.vmap(evaluate_one))
-        totals, weights = self._joint_compiled(theta, theta_star)
+        totals, weights = self._joint_compiled(theta, theta_star, magnitude_samples, node_valid)
         totals.block_until_ready()
         weight_values = np.asarray(weights)
-        valid = getattr(self.provider, "is_valid", None)
-        if valid is not None:
-            base_context = {} if self.context_factory is None else dict(self.context_factory)
-            for index, row in enumerate(values):
-                if not bool(valid([row[name] for name in self.names], context=base_context)):
-                    totals = totals.at[index].set(-jnp.inf)
         for index, context in enumerate(contexts):
             context.artifacts["theta_star_log_weights"] = weight_values[index]
         return np.asarray(totals, dtype=float).tolist()
@@ -372,11 +485,21 @@ class _GalacticTerm:
             selected_index = index
             context = {} if context is None else dict(context)
             context["thS"] = float(theta_samples[index])
+            if "source_magnitude_samples" in evaluation_context.artifacts:
+                magnitudes = {
+                    name: float(samples[index])
+                    for name, samples in evaluation_context.artifacts[
+                        "source_magnitude_samples"
+                    ].items()
+                }
         kwargs = {"context": context}
         if magnitudes is not None:
             kwargs["magnitudes"] = magnitudes
-        if rng is not None and getattr(self.provider, "sample_physical", None) is not None:
-            kwargs["rng"] = rng
+        if getattr(self.provider, "sample_physical", None) is not None:
+            if self.joint:
+                kwargs["joint"] = True
+            if rng is not None:
+                kwargs["rng"] = rng
         result = sample(theta, **kwargs)
         if isinstance(result, Mapping):
             result = dict(result)
@@ -409,6 +532,7 @@ class _GalacticTerm:
         magnitudes = self.magnitudes_factory
         theta_star = []
         selected_indices = []
+        selected_magnitudes = None
         has_theta_star = all(
             "theta_star_samples" in context.artifacts for context in contexts
         )
@@ -424,30 +548,56 @@ class _GalacticTerm:
                 selected_indices.append(selected)
                 theta_star.append(samples[selected])
             theta_star = jnp.asarray(theta_star)
+            if all(
+                "source_magnitude_samples" in context.artifacts
+                for context in contexts
+            ):
+                bands = tuple(contexts[0].artifacts["source_magnitude_samples"])
+                selected_magnitudes = {
+                    band: jnp.asarray([
+                        context.artifacts["source_magnitude_samples"][band][selected]
+                        for context, selected in zip(contexts, selected_indices)
+                    ])
+                    for band in bands
+                }
 
-        cache_key = bool(has_theta_star)
+        cache_key = (bool(has_theta_star), selected_magnitudes is not None, self.joint)
         if self._physical_compiled is None or self._physical_compiled[0] != cache_key:
-            def evaluate(row, uniform, theta_s=None):
+            def evaluate(row, uniform, theta_s=None, source_magnitudes=None):
                 current = dict(base_context)
                 if theta_s is not None:
                     current["thS"] = theta_s
                 kwargs = {"uniforms": uniform, "context": current}
-                if magnitudes is not None:
-                    kwargs["magnitudes"] = magnitudes
+                if self.joint:
+                    kwargs["joint"] = True
+                current_magnitudes = (
+                    source_magnitudes
+                    if source_magnitudes is not None
+                    else magnitudes
+                )
+                if current_magnitudes is not None:
+                    kwargs["magnitudes"] = current_magnitudes
                 _, physical = shared(row, **kwargs)
                 return physical
 
-            if has_theta_star:
+            if has_theta_star and selected_magnitudes is not None:
                 compiled = jax.jit(jax.vmap(evaluate))
+            elif has_theta_star:
+                compiled = jax.jit(
+                    jax.vmap(lambda row, uniform, theta_s: evaluate(
+                        row, uniform, theta_s, None
+                    ))
+                )
             else:
                 compiled = jax.jit(jax.vmap(lambda row, uniform: evaluate(row, uniform)))
             self._physical_compiled = (cache_key, compiled)
         compiled = self._physical_compiled[1]
-        result = (
-            compiled(theta, uniforms, theta_star)
-            if has_theta_star
-            else compiled(theta, uniforms)
-        )
+        if has_theta_star and selected_magnitudes is not None:
+            result = compiled(theta, uniforms, theta_star, selected_magnitudes)
+        elif has_theta_star:
+            result = compiled(theta, uniforms, theta_star)
+        else:
+            result = compiled(theta, uniforms)
         leaves = jax.tree_util.tree_leaves(result)
         if leaves:
             leaves[0].block_until_ready()
@@ -595,6 +745,10 @@ class Model:
             return {}
         return diagnostics(reset=reset)
 
+    def _requires_process_calibration(self):
+        """Whether worker-local state must share a deterministic pilot row."""
+        return getattr(self._pending_light_curve, "mode", None) == "auto"
+
     def param(self, name, prior, *, transform=None):
         name = str(name)
         if prior is None:
@@ -689,6 +843,7 @@ class Model:
         context=None,
         magnitudes=None,
         names=None,
+        joint=False,
         priority=None,
     ):
         if priority is None and self._theta_star_term is not None:
@@ -698,6 +853,7 @@ class Model:
             names=names,
             context=context,
             magnitudes=magnitudes,
+            joint=joint,
             priority=priority,
         )
         self._terms.append(term)
@@ -708,8 +864,11 @@ class Model:
         """Marginalize a flux-derived theta-star relation with JAX.
 
         The callable receives a flux pytree and returns
-        ``(log(theta_star), log_sigma)`` using ``jax.numpy`` operations. Flux
-        conditionals and theta-star scatter share one deterministic Sobol axis.
+        ``(log(theta_star), sigma_log_theta)`` using ``jax.numpy`` operations. It
+        may additionally return a mapping of calibrated apparent magnitudes;
+        each band array then has the same walker × Sobol-node shape and is
+        jointly passed to a Galactic prior. Flux conditionals and theta-star
+        scatter share one deterministic Sobol axis.
         """
         if fn is None:
             return lambda decorated: self.theta_star(
@@ -723,6 +882,39 @@ class Model:
         for galactic in self._galactic_terms:
             galactic.priority = max(galactic.priority, 200)
         return fn
+
+    def source_physical_prior(
+        self,
+        provider,
+        relation,
+        *,
+        context=None,
+        names=None,
+        samples=256,
+        seed=0,
+        jit=True,
+        priority=None,
+    ):
+        """Register one joint flux, source-photometry, theta-star and Galactic integral.
+
+        ``relation(fluxes)`` returns
+        ``(log_theta_star, sigma_log_theta, magnitudes)``. Because these
+        magnitudes are latent flux variables, the provider's joint
+        source-photometry density is included. Use :meth:`galactic_prior`
+        directly when magnitudes are fixed conditioning data instead.
+        The magnitude mapping is evaluated at every flux/Sobol node, so its
+        colours cannot drift from the theta-star draw used by ``provider``.
+        """
+        if self._theta_star_term is not None:
+            raise RuntimeError("source_physical_prior cannot follow theta_star")
+        self.theta_star(relation, samples=samples, seed=seed, jit=jit)
+        return self.galactic_prior(
+            provider,
+            context=context,
+            names=names,
+            joint=True,
+            priority=priority,
+        )
 
     @property
     def dataset_names(self):
@@ -885,6 +1077,75 @@ class Model:
                 return context.fluxes
         return {}
 
+    def predict(self, theta, *, flux="profile"):
+        """Evaluate per-dataset magnification and model flux at observed epochs.
+
+        Parameters
+        ----------
+        theta
+            Optimizer-space parameter vector, as accepted by :meth:`log_prob`.
+        flux
+            ``"profile"`` (or ``"fit"``) profiles source and blend fluxes for
+            each dataset. ``"sample"`` uses ``Fs_<dataset>`` and
+            ``Fb_<dataset>`` from the physical parameter mapping.
+
+        Returns
+        -------
+        dict[str, LightCurvePrediction]
+            Predictions keyed by dataset name.  This deliberately has no
+            plotting dependency, so sampling workflows can serialize or plot
+            the result with their own tools.
+        """
+        mode = str(flux).lower()
+        if mode == "fit":
+            mode = "profile"
+        if mode not in {"profile", "sample"}:
+            raise ValueError("flux must be 'profile'/'fit' or 'sample'")
+        if self._pending_light_curve is None or self._pending_data is None:
+            raise RuntimeError("predict() requires Model(event/data=..., engine/light_curve=...)")
+
+        from .lightcurve import LightCurveLikelihood, datasets_from
+        import numpy as np
+
+        values, _, total = self._prepare(theta)
+        if not math.isfinite(total):
+            raise ValueError("cannot predict at an invalid optimizer position")
+
+        result = {}
+        for dataset in datasets_from(self._pending_data):
+            selector = getattr(self._pending_light_curve, "for_dataset", None)
+            engine = selector(dataset) if selector is not None else self._pending_light_curve
+            magnification_fn = getattr(engine, "magnification", engine)
+            try:
+                magnification = magnification_fn(dataset.time, values)
+            except TypeError:
+                magnification = magnification_fn(dataset.time, **values)
+            magnification = np.asarray(magnification, dtype=float)
+            if magnification.shape != dataset.time.shape or np.any(~np.isfinite(magnification)):
+                raise ValueError(f"invalid magnification prediction for dataset {dataset.name!r}")
+
+            if mode == "profile":
+                stats = LightCurveLikelihood._linear_stats(dataset, magnification)
+                if stats is None:
+                    raise ValueError(f"cannot profile fluxes for dataset {dataset.name!r}")
+                source_flux, blend_flux = stats[:2]
+            else:
+                try:
+                    source_flux = float(values[f"Fs_{dataset.name}"])
+                    blend_flux = float(values[f"Fb_{dataset.name}"])
+                except KeyError as exc:
+                    raise KeyError(
+                        f"flux='sample' requires Fs_{dataset.name} and Fb_{dataset.name}"
+                    ) from exc
+            result[dataset.name] = LightCurvePrediction(
+                time=dataset.time.copy(),
+                magnification=magnification,
+                flux=source_flux * magnification + blend_flux,
+                source_flux=float(source_flux),
+                blend_flux=float(blend_flux),
+            )
+        return result
+
     def sample_physical(self, theta, *, rng=None):
         values, context, total = self._prepare(theta)
         if not math.isfinite(total):
@@ -1006,4 +1267,4 @@ def _resolve_factory(factory, values, context):
     return factory(dict(values))
 
 
-__all__ = ["EvaluationContext", "Model", "Reparameterization"]
+__all__ = ["EvaluationContext", "LightCurvePrediction", "Model", "Reparameterization"]

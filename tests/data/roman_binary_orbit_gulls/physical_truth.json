@@ -1,0 +1,56 @@
+{
+  "description": "Physical truth for the direct Roman planetary binary-lens fixture. Source photometry and atmosphere are taken from GULLS catalogue star 1162; the lens parameters are deliberately defined by the microlensing closure relations below, rather than by the catalogue lens used only for the crowded field.",
+  "vbm_binary_light_curve_kepler": {
+    "description": "Canonical VBMicrolensing BinaryLightCurveKepler state at t0. Logarithms are natural; alpha is radians; w1/w2/w3 are per day. The GULLS state uses days relative to simulation_zero_jd; when using VBM/lcbinint parallax and roman_l2_ephemeris.csv, use vbm_fit_t0_jd with the photometry JD column.",
+    "simulation_zero_jd": 2461447.0,
+    "vbm_fit_t0_jd": 2461653.741143614,
+    "parameter_order": ["log_s", "log_q", "u0", "alpha_rad", "log_rho", "log_tE_days", "t0_day", "piEN", "piEE", "w1_per_day", "w2_per_day", "w3_per_day", "sz_over_s", "a_over_r"],
+    "values": [0.05666264896885072, -6.907755278982137, 0.025, 1.2217304763960306, -7.080711848083999, 4.0943445622221, 206.741143614, 0.12, -0.08, 0.000650721185, 0.002696387923, -0.000569269887, 0.358884285686, 0.978309581698]
+  },
+  "source": {
+    "catalogue_id": 1162,
+    "distance_kpc": 8.9893,
+    "radius_rsun": 0.487794,
+    "teff_k": 4117.6763,
+    "logg_cgs": 4.7527395,
+    "feh_dex": 0.0,
+    "theta_star_mas": 0.000252352244
+  },
+  "lens_system": {
+    "total_mass_msun": 0.255418190,
+    "host_mass_msun": 0.255163027,
+    "distance_kpc": 6.472073741,
+    "pi_rel_mas": 0.0432666153,
+    "theta_e_mas": 0.3,
+    "pi_e": 0.144222051,
+    "pi_e_n": 0.12,
+    "pi_e_e": -0.08,
+    "mu_rel_masyr": 1.82625,
+    "t_e_days": 60.0,
+    "physical_einstein_radius_au": 1.941622122
+  },
+  "planet": {
+    "mass_ratio": 0.001,
+    "mass_mearth": 84.955521,
+    "semimajor_axis_au": 2.135784335,
+    "period_years": 6.176041189,
+    "eccentricity": 0.15,
+    "inclination_deg": 25.0,
+    "longitude_ascending_node_deg": 30.0,
+    "argument_periapsis_deg": 20.0,
+    "mean_anomaly_deg_at_t0": 90.0,
+    "separation_theta_e_at_t0": 1.058298732,
+    "vbm_kepler": {
+      "alpha0_deg": 70.0,
+      "w1_per_day": 0.000650721185,
+      "w2_per_day": 0.002696387923,
+      "w3_per_day": -0.000569269887,
+      "sz_over_s": 0.358884285686,
+      "a_over_r": 0.978309581698
+    }
+  },
+  "finite_source": {
+    "rho": 0.000841174147,
+    "relation": "rho = theta_star / theta_e"
+  }
+}

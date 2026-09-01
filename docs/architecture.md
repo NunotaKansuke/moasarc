@@ -96,8 +96,8 @@ magnification_batch(times, parameter_mappings) -> array[nposition, ntime]
 and `light_curve_log_likelihood_batch()`. The latter retains only one reusable
 epoch row and fuses magnification, flux solving, and likelihood.
 
-For a uniform binary finite source, `auto` runs lcbinint's calibrated
-per-position rule only on the first parameter position for a dataset/time grid.
+For a static binary finite source, `auto` runs the moasarc native router's
+calibrated rule only on the first parameter position for a dataset/time grid.
 The rule selects VBM when `Apoint < 1000`, excluding the poorly conditioned
 boundary `0.95 < dcaustic/rho < 1.05`. If at least half the first curve selects
 VBM, that epoch mask is frozen: subsequent rows use forced VBM on selected
@@ -105,22 +105,26 @@ epochs and lcbinint on the initially dangerous epochs. Otherwise the entire
 dataset locks to lcbinint. This deliberately trades rare mask changes across
 parameter space for lower optimizer/sampler hot-loop overhead.
 
-Limb-darkened, point-source, binary-source, and triple-lens curves lock to
-lcbinint in `auto`. Selected uniform points call a symbol-hidden native VBM
-runtime through lcbinint's ABI-stable contour callback. The callback is
-mutex-protected because VBM owns reusable solver scratch. Invalid external
-results still fall back to lcbinint at the same point.
+Point-source, binary-source, triple-lens, parallax, and orbital-motion curves
+remain on their configured lcbinint object in `auto`. Selected static-binary
+points are evaluated by a symbol-hidden native VBM runtime
+owned by moasarc; the router obtains only the trajectory-resolved geometry
+from lcbinint's public C ABI. The VBM context is mutex-protected because it
+owns reusable solver scratch. Invalid results still fall back to lcbinint at
+the same point.
 
 The engine boundary is deliberately below light-curve physics.  The shared
 layer constructs trajectories (including parallax, orbital motion, and
 xallarap), applies source-specific geometry, and composes binary-source flux
-ratios.  It then presents each integrator with contiguous canonical arrays of
+ratios. Forced `engine="vbm"` asks the configured lcbinint `LightCurve` for
+root-solve-free geometry, preserving its sky and ground/space site, then
+presents VBM with contiguous canonical arrays of
 `(s, q, x, y, rho, limb-darkening, tolerance)`.  A fixed `engine="vbm"` curve
-uses VBM's curve-level callback for a whole parameter-row; `engine="lcbinint"`
+uses VBM for a whole parameter-row; `engine="lcbinint"`
 uses the native contour implementation.  Thus choosing an engine changes the
 finite-source integration method, not the source model, high-order effects,
-flux model, or sampler path.  Sticky `auto` retains its cached mixed epoch
-mask and uses scalar fallback only where that mask requires it.
+flux model, or sampler path. Static sticky `auto` retains its cached mixed
+epoch mask and uses scalar fallback only where that mask requires it.
 
 Trajectory construction remains entirely on the lcbinint side before routing.
 Therefore parallax, terrestrial/space sites, orbital motion, xallarap, and
@@ -152,10 +156,10 @@ directly. New samplers should depend on `Problem`, never on `Model` internals.
 Implemented hot paths:
 
 - flux solving and Gaussian/Student-t likelihood run in a GIL-free C++ batch;
-- lcbinint exposes a GIL-free native `magnification_batch`; sticky auto
-  calibrates once, then performs only cached-mask dispatch in later rows;
-- lcbinint + moasarc automatically select a fused GIL-free likelihood path,
-  avoiding the intermediate `[position, time]` magnification matrix;
+- the moasarc native router calibrates once, then performs only cached-mask
+  dispatch in later rows;
+- `engine="lcbinint"` can select its fused GIL-free likelihood path; router
+  modes use moasarc's GIL-free likelihood kernel after magnification;
 - parameter rows are evaluated serially because the complete lcbinint root
   stack still contains shared scratch; this preserves scalar semantics under
   every `OMP_NUM_THREADS` setting. VBM calls are also serialized by its context
@@ -168,7 +172,23 @@ Implemented hot paths:
   then fuses walker and quadrature axes around gapmoe with `jax.jit`/`jax.vmap`;
 - `JaxProblem` offers a zero-dictionary, fully compiled posterior boundary;
 - tau/ESS use a native radix-2 FFT;
-- gapmoe conditional physical draws use compiled chunks and persist in HDF5.
+- gapmoe conditional physical draws use compiled chunks and persist in HDF5;
+- `ProcessPoolProblem` (`python/moasarc/parallel.py`) splits `log_prob_batch`
+  across a persistent pool of worker processes, each building an independent
+  `Model` (own engine, own VBM/lcbinint state) via a picklable factory
+  function. This is deliberately process-based rather than thread-based:
+  the note above about lcbinint's shared root-solver scratch (and moasarc's
+  own VBM bridge sharing one mutable `VBMicrolensing` solver instance per
+  engine) means concurrent *threads* in one process are not safe today.
+  Separate processes have separate address spaces, so no such reentrancy
+  proof is needed for `ProcessPoolProblem` to be correct. It requires no
+  changes to `Problem`/the C++ sampler — any object implementing
+  `log_prob_batch()` composes directly with `EnsembleSampler`/
+  `DifferentialEvolution`.
+  Its start method is fixed to `spawn`. When an `auto` engine is present, the
+  first batch is shared as a canonical calibration sequence: each worker
+  evaluates it before its own first task, so all router contexts freeze an
+  identical mask and parallel sampling remains independent of chunk routing.
 
 On the development CPU, `benchmarks/benchmark_hotpaths.py` currently measures
 the C++ 64 × 1000 flux-likelihood kernel at roughly 0.17 ms, about 10× faster

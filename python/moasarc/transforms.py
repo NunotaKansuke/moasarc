@@ -29,7 +29,15 @@ class Log:
 
     @staticmethod
     def forward(value):
-        return math.log(float(value))
+        value = float(value)
+        # Improper positive-domain priors legitimately expose (0, inf) as
+        # optimiser bounds.  Preserve those endpoints instead of asking
+        # math.log(0) to raise.
+        if value == 0.0:
+            return -math.inf
+        if value == math.inf:
+            return math.inf
+        return math.log(value)
 
     @staticmethod
     def inverse(value):

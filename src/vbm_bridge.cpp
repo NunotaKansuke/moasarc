@@ -32,9 +32,8 @@ double binary_magnification_unlocked(
     solver.RelTol = relative_tolerance;
     solver.a1 = limb_darkening_c;
     solver.a2 = limb_darkening_d;
-    const bool uniform = limb_darkening_c == 0.0 && limb_darkening_d == 0.0;
     solver.SetLDprofile(
-        uniform || limb_darkening_d == 0.0
+        limb_darkening_d == 0.0
             ? VBMicrolensing::LDlinear
             : VBMicrolensing::LDsquareroot);
 
@@ -45,11 +44,7 @@ double binary_magnification_unlocked(
     const double y = reciprocal ? -source_y : source_y;
     return source_radius <= 0.0
         ? solver.BinaryMag0(std::abs(separation), q, x, y)
-        : uniform
-        ? solver.BinaryMag2(std::abs(separation), q, x, y, source_radius)
-        : solver.BinaryMagDark(
-            std::abs(separation), q, x, y, source_radius,
-            absolute_tolerance);
+        : solver.BinaryMag2(std::abs(separation), q, x, y, source_radius);
 }
 
 } // namespace
