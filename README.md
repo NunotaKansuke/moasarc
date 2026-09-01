@@ -9,19 +9,19 @@ The project is being rebuilt around one rule: sampler parameterization is a
 property of the model implementation, not an arbitrary callback in user code.
 
 ```python
-import jax.numpy as jnp
 import moasarc
 
-model = moasarc.Model()
+data = moasarc.LightCurveData(time, flux, flux_err, name="KMTA")
+model = moasarc.Model(data=data, engine="auto")
 model.param("t0", moasarc.Normal(9488.0, 20.0))
 model.param("tE", moasarc.LogUniform(1.0, 1000.0))
 model.param("u0", moasarc.Normal(0.0, 1.0))
-
-@model.likelihood
-def likelihood(t0, tE, u0):
-    # Any pure JAX log-likelihood can be used while the differentiable
-    # microlensing components are migrated into the new core.
-    return -0.5 * ((t0 - 9488.2) / 0.1) ** 2
+model.param("alpha", moasarc.Uniform(-3.1416, 3.1416))
+model.param("s", moasarc.LogUniform(0.1, 10.0))
+model.param("q", moasarc.LogUniform(1e-5, 1.0))
+model.param("rho", moasarc.LogUniform(1e-5, 0.1))
+model.param("flux_all", moasarc.Normal(1.0, 10.0))
+model.likelihood("gaussian", flux="sample")
 
 result = model.nuts(
     num_warmup=1000,
@@ -31,6 +31,26 @@ result = model.nuts(
 
 physical_samples = result.samples
 ```
+
+## Magnification engines
+
+The public model always uses physical VBM coordinates
+`t0, tE, u0, alpha, s, q, rho`. Backend details stay behind `Engine`:
+
+| selection | behavior |
+| --- | --- |
+| `engine="auto"` | uniform source uses `vbm`; limb-darkened source uses `lcbinint` |
+| `engine="vbm"` | force autodiff-vbm; rejects non-zero limb darkening |
+| `engine="lcbinint"` | force lcbinint for uniform or limb-darkened sources |
+
+For an `Event`, automatic selection is made independently for each dataset and
+then frozen before target compilation. Inspect it with
+`model.engine_diagnostics()`. `Numerics(finite_source="finite")` is the smooth
+HMC default for vbm; `"adaptive"` and `"point"` are explicit alternatives.
+
+`flux="sample"` uses `Fs_<dataset>` and `Fb_<dataset>`. `flux="fit"` performs a
+weighted linear solve at each evaluation, while `flux="marginalize"`
+integrates those two coefficients under a flat improper prior.
 
 ## Parameterization
 
@@ -65,11 +85,12 @@ longitude/latitude tangent transform is derived from `Event.sky`.
 
 ## Current migration stage
 
-The new branch currently contains the HMC compiler, automatic scalar support
-charts, MB21333-compatible parallax charts, gradient checks, NumPyro execution,
-diagnostics, and divergence-triggered retries.  Differentiable finite-source
-magnification, the circular-LOM `q` chart, source-magnified SHO-GP, and GAPMOE
-integration are the next migration slices.
+The new branch contains the HMC compiler, automatic scalar support charts,
+MB21333-compatible parallax charts, gradient checks, NumPyro execution,
+diagnostics, divergence-triggered retries, finite-source magnification, and
+Gaussian multi-dataset photometry. The current engine adapters intentionally
+start with static binary-lens/single-source curves. Annual parallax,
+circular-LOM, source-magnified common SHO-GP, and GAPMOE are the next slices.
 
 The complete pre-refresh implementation is preserved on the
 `legacy-pre-hmc-refresh` branch.

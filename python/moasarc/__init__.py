@@ -1,8 +1,10 @@
 """HMC-first microlensing model construction."""
 
 from . import obs
+from .engines import Engine, magnification
 from .hmc import HMCAttempt, HMCResult, NUTS, NUTSConfig
 from .model import EvaluationContext, LightCurvePrediction, Model
+from .lightcurve import LightCurveLikelihood
 from .obs import Event, LightCurveData, Site, SkyCoord
 from .parameterization import (
     ConditionalParallaxModel,
@@ -18,11 +20,13 @@ __all__ = [
     "ConditionalParallaxModel",
     "EvaluationContext",
     "Event",
+    "Engine",
     "Flat",
     "GradientCheck",
     "HMCAttempt",
     "HMCResult",
     "LightCurveData",
+    "LightCurveLikelihood",
     "LightCurvePrediction",
     "LimbDarkening",
     "LogFlat",
@@ -40,4 +44,5 @@ __all__ = [
     "SkyCoord",
     "Uniform",
     "obs",
+    "magnification",
 ]

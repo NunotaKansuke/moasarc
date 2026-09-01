@@ -46,7 +46,7 @@ def _call_named(fn, values):
     return fn(**kwargs)
 
 
-def _jax_term_callable(term):
+def _term_callable(term):
     fn = getattr(term, "fn", None)
     if fn is not None:
         return lambda values: _call_named(fn, values)
@@ -63,7 +63,9 @@ def _jax_term_callable(term):
         method = getattr(component, name, None)
         if method is not None:
             return lambda values, method=method: method(values)
-    if getattr(component, "jax_compatible", False):
+    if getattr(component, "hmc_compatible", False) or getattr(
+        component, "jax_compatible", False
+    ):
         method = next(
             (
                 getattr(component, name, None)
@@ -137,8 +139,21 @@ class CompiledTarget:
         self._parameters = parameters
         self._fixed = dict(model._fixed)
         self._guards = tuple(model._guards)
+        available = {parameter.name for parameter in parameters} | set(self._fixed)
+        for term in model._terms:
+            required = getattr(
+                getattr(term, "component", None), "required_parameters", ()
+            )
+            missing = [name for name in required if name not in available]
+            if missing:
+                raise ValueError(
+                    "the light-curve likelihood requires model parameters: "
+                    + ", ".join(missing)
+                    + ". For sampled fluxes, model.param('flux_all', prior) "
+                    "declares every dataset pair."
+                )
         self._terms = tuple(
-            (int(term.priority), getattr(term, "label", type(term).__name__), _jax_term_callable(term))
+            (int(term.priority), getattr(term, "label", type(term).__name__), _term_callable(term))
             for term in sorted(model._terms, key=lambda item: item.priority)
         )
 

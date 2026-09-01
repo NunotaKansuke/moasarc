@@ -43,6 +43,8 @@ class Numerics:
 
     tol: Optional[float] = None
     reltol: Optional[float] = None
+    grad_tol: Optional[float] = None
+    finite_source: str = "finite"
     source_bins: Optional[int | str] = None
     caustic_bins: Optional[int] = None
     grid_ratio: Optional[float] = None
@@ -55,12 +57,16 @@ class Numerics:
     max_source_bins: Optional[int] = None
 
     def __post_init__(self):
-        for name in ("tol", "reltol"):
+        for name in ("tol", "reltol", "grad_tol"):
             value = getattr(self, name)
             if value is not None and (
                 not math.isfinite(float(value)) or float(value) < 0.0
             ):
                 raise ValueError(f"{name} must be finite and non-negative")
+        if self.finite_source not in {"finite", "adaptive", "point"}:
+            raise ValueError(
+                "finite_source must be 'finite', 'adaptive', or 'point'"
+            )
         for name in ("source_bins", "caustic_bins", "polar_source_bins", "max_source_bins"):
             value = getattr(self, name)
             if value is None:

@@ -64,6 +64,7 @@ class Model:
         physics=None,
         numerics=None,
     ):
+        from .engines import Engine
         from .obs import Event
         from .physics import Microlensing, Numerics
 
@@ -85,12 +86,13 @@ class Model:
 
         self.event = supplied if isinstance(supplied, Event) else None
         self.data = supplied
-        self.physics = physics
-        self.numerics = numerics
-        self.engine_name = engine if isinstance(engine, str) else None
+        self.physics = physics or Microlensing()
+        self.numerics = numerics or Numerics()
+        self.engine = engine if isinstance(engine, Engine) else Engine(engine or "auto")
+        self.engine_name = self.engine.name
         self._pending_light_curve = (
             light_curve if light_curve is not None
-            else (None if isinstance(engine, str) else engine)
+            else (None if engine is None or isinstance(engine, (str, Engine)) else engine)
         )
         self._parameters: list[_Parameter] = []
         self._fixed: dict[str, Any] = {}
@@ -101,10 +103,11 @@ class Model:
 
     @property
     def magnification_engine(self):
-        return self._pending_light_curve
+        return self._pending_light_curve or self.engine
 
     def engine_diagnostics(self, *, reset=False):
-        diagnostics = getattr(self._pending_light_curve, "diagnostics", None)
+        component = self._pending_light_curve
+        diagnostics = getattr(component, "diagnostics", None)
         return {} if diagnostics is None else diagnostics(reset=reset)
 
     @property
@@ -172,18 +175,27 @@ class Model:
         if arg is None:
             return lambda decorated: self.likelihood(decorated, priority=priority)
         if isinstance(arg, str):
-            if self._pending_light_curve is None:
-                raise RuntimeError(
-                    "named light-curve likelihoods require a differentiable "
-                    "magnification component; this backend is not configured yet"
+            if self.data is None:
+                raise RuntimeError("named light-curve likelihoods require model data")
+            if self._pending_light_curve is not None:
+                factory = getattr(self._pending_light_curve, "likelihood", None)
+                if factory is None:
+                    raise TypeError(
+                        "the configured light_curve does not provide likelihood()"
+                    )
+                built = factory(distribution=arg, data=self.data, **options)
+            else:
+                from .lightcurve import LightCurveLikelihood
+
+                built = LightCurveLikelihood(
+                    self.data,
+                    engine=self.engine,
+                    physics=self.physics,
+                    numerics=self.numerics,
+                    distribution=arg,
+                    **options,
                 )
-            component = getattr(self._pending_light_curve, "likelihood", None)
-            if component is None:
-                raise TypeError(
-                    "the configured magnification component does not provide "
-                    "a differentiable likelihood() factory"
-                )
-            built = component(distribution=arg, data=self.data, **options)
+                self._pending_light_curve = built
             self._terms.append(
                 _ObjectTerm(built, priority=priority, label="light_curve_likelihood")
             )

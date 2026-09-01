@@ -27,8 +27,8 @@ and coefficients with every result.
 ## Model layer
 
 `Model` owns physical parameter declarations, fixed values, guards, and ordered
-JAX terms.  A callable term receives named physical values.  Component objects
-must expose one of `jax_evaluate`, `jax_log_likelihood`, or `jax_log_density`.
+HMC terms. A callable term receives named physical values. Built-in components
+expose a clean `log_density(values)` contract.
 
 Priors are densities in physical space.  Each built-in prior supplies a
 `jax_log_prob` implementation.  The HMC compiler adds the sampler-to-physical
@@ -68,6 +68,19 @@ Every attempt remains attached to `HMCResult`; the selected production attempt
 contains physical samples, sampler coordinates, extra fields, parameter
 diagnostics, and parameterization metadata.
 
+## Magnification and photometry
+
+`Engine` freezes backend selection before the target is traced. Automatic
+selection is dataset-local: uniform sources use autodiff-vbm and non-zero limb
+darkening uses lcbinint. Both adapters consume the same physical VBM coordinate
+convention, and backend-specific option objects never enter the public model.
+
+`LightCurveLikelihood` evaluates all datasets and supplies normalized Gaussian
+log densities. Source and blend fluxes can be sampled, profiled by a weighted
+linear solve, or analytically marginalized. The default vbm route forces a
+fixed finite-source mask so a parameter-dependent point/finite branch cannot
+introduce a discontinuity into an HMC trajectory.
+
 ## Migration boundaries
 
 The pre-refresh C++ `Problem`, DE/ensemble samplers, lcbinint router, LAPS/SMC
@@ -76,8 +89,8 @@ experiments, process pool, and Roman fixtures live on
 
 The next production components are:
 
-1. Differentiable magnification protocol and autodiff-vbm adapter.
-2. JAX light-curve likelihoods and source-magnified common SHO-GP.
+1. Annual-parallax and circular-orbit engine adapters.
+2. Source-magnified common SHO-GP.
 3. Built-in circular-LOM `q` chart at a fixed reference epoch.
 4. GAPMOE source-grid smoothing and physical-prior component.
 5. Checkpoints and an immutable scientific-run manifest.
