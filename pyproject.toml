@@ -1,20 +1,28 @@
 [build-system]
-requires = ["scikit-build-core>=0.5", "pybind11>=2.10"]
-build-backend = "scikit_build_core.build"
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "moasarc"
-version = "0.1.0"
-description = "Backend-agnostic Bayesian optimization and ensemble sampling"
-requires-python = ">=3.9"
-dependencies = ["numpy>=1.21"]
+version = "0.2.0a0"
+description = "HMC-first microlensing model construction"
+requires-python = ">=3.10"
+dependencies = [
+    "jax>=0.4.30",
+    "numpy>=1.24",
+    "numpyro>=0.15",
+]
 
 [project.optional-dependencies]
-jax = ["jax>=0.4", "scipy>=1.9"]
-optimizers = ["scipy>=1.9", "iminuit>=2.24"]
-io = ["h5py>=3.8"]
-vbm = ["VBMicrolensing>=5.5"]
-all = ["jax>=0.4", "scipy>=1.9", "iminuit>=2.24", "h5py>=3.8", "VBMicrolensing>=5.5"]
+diagnostics = ["arviz>=0.18"]
+test = ["pytest>=8"]
+all = ["arviz>=0.18", "pytest>=8"]
 
-[tool.scikit-build]
-cmake.build-type = "Release"
+[tool.setuptools]
+package-dir = {"" = "python"}
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

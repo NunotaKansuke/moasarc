@@ -1,0 +1,671 @@
+"""Built-in HMC parameterizations.
+
+Users describe physical parameters and priors.  moasarc owns the sampler
+coordinates: scalar support transforms are selected from the prior and
+coupled microlensing charts are selected by :class:`ParameterizationConfig`.
+There is intentionally no public arbitrary-reparameterization callback.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from .priors import Flat, LogFlat, LogUniform, Normal, Uniform
+
+
+_PARALLAX_NAMES = ("piEN", "piEE")
+
+
+@dataclass(frozen=True)
+class ParameterizationConfig:
+    """Small set of supported sampler-chart choices.
+
+    ``parallax='auto'`` starts from a direct pilot and permits the NUTS runner
+    to fit and select an ``lb_conditional`` chart when the pilot has a
+    ring-like parallax posterior.  ``orbit`` is reserved for the built-in
+    circular-LOM chart family; scalar parameters remain automatic.
+    """
+
+    parallax: str = "auto"
+    orbit: str = "auto"
+    conditional_harmonics: int = 5
+
+    def __post_init__(self):
+        if self.parallax not in {"auto", "direct", "lb_logpolar", "lb_conditional"}:
+            raise ValueError(
+                "parallax must be 'auto', 'direct', 'lb_logpolar', or "
+                "'lb_conditional'"
+            )
+        if self.orbit not in {"auto", "linear", "q"}:
+            raise ValueError("orbit must be 'auto', 'linear', or 'q'")
+        if not 1 <= int(self.conditional_harmonics) <= 12:
+            raise ValueError("conditional_harmonics must be between 1 and 12")
+
+
+@dataclass(frozen=True)
+class ConditionalParallaxModel:
+    """Event-local transport model for the Galactic parallax ring."""
+
+    basis_lb_from_ne: np.ndarray
+    cut: float
+    mean_coefficients: np.ndarray
+    log_scale_coefficients: np.ndarray
+    harmonics: int
+
+    def __post_init__(self):
+        basis = np.asarray(self.basis_lb_from_ne, dtype=float)
+        mean = np.asarray(self.mean_coefficients, dtype=float)
+        scale = np.asarray(self.log_scale_coefficients, dtype=float)
+        expected = 1 + 2 * int(self.harmonics)
+        if basis.shape != (2, 2) or not np.all(np.isfinite(basis)):
+            raise ValueError("basis_lb_from_ne must be a finite 2x2 matrix")
+        if mean.shape != (expected,) or scale.shape != (expected,):
+            raise ValueError("conditional Fourier coefficient shape mismatch")
+        if not np.all(np.isfinite(mean)) or not np.all(np.isfinite(scale)):
+            raise ValueError("conditional Fourier coefficients must be finite")
+        if not np.isfinite(self.cut):
+            raise ValueError("conditional angular cut must be finite")
+        object.__setattr__(self, "basis_lb_from_ne", basis)
+        object.__setattr__(self, "mean_coefficients", mean)
+        object.__setattr__(self, "log_scale_coefficients", scale)
+
+    def metadata(self):
+        return {
+            "kind": "lb_conditional",
+            "basis_lb_from_ne": self.basis_lb_from_ne.tolist(),
+            "cut": float(self.cut),
+            "harmonics": int(self.harmonics),
+            "mean_coefficients": self.mean_coefficients.tolist(),
+            "log_scale_coefficients": self.log_scale_coefficients.tolist(),
+        }
+
+
+class _Block:
+    names: tuple[str, ...]
+    coordinate_names: tuple[str, ...]
+
+    @property
+    def dimension(self):
+        return len(self.coordinate_names)
+
+    def decode(self, coordinates):
+        raise NotImplementedError
+
+    def encode(self, values: Mapping[str, float]):
+        raise NotImplementedError
+
+    def metadata(self):
+        return {"kind": type(self).__name__, "physical": list(self.names)}
+
+
+class _IdentityBlock(_Block):
+    def __init__(self, name):
+        self.names = (name,)
+        self.coordinate_names = (f"z_{name}",)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        return {self.names[0]: coordinates[0]}, jnp.asarray(0.0)
+
+    def encode(self, values):
+        return np.asarray([float(values[self.names[0]])])
+
+
+class _AffineBlock(_Block):
+    def __init__(self, name, center, scale):
+        self.names = (name,)
+        self.coordinate_names = (f"z_{name}",)
+        self.center = float(center)
+        self.scale = float(scale)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        value = self.center + self.scale * coordinates[0]
+        return {self.names[0]: value}, jnp.log(abs(self.scale))
+
+    def encode(self, values):
+        return np.asarray([(float(values[self.names[0]]) - self.center) / self.scale])
+
+    def metadata(self):
+        result = super().metadata()
+        result.update(center=self.center, scale=self.scale)
+        return result
+
+
+class _LogBlock(_Block):
+    def __init__(self, name, center=0.0, scale=1.0):
+        self.names = (name,)
+        self.coordinate_names = (f"z_log_{name}",)
+        self.center = float(center)
+        self.scale = float(scale)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        log_value = self.center + self.scale * coordinates[0]
+        value = jnp.exp(log_value)
+        return {self.names[0]: value}, log_value + jnp.log(abs(self.scale))
+
+    def encode(self, values):
+        value = float(values[self.names[0]])
+        if value <= 0.0:
+            raise ValueError(f"{self.names[0]} must be positive")
+        return np.asarray([(math.log(value) - self.center) / self.scale])
+
+    def metadata(self):
+        result = super().metadata()
+        result.update(center=self.center, scale=self.scale)
+        return result
+
+
+class _IntervalBlock(_Block):
+    def __init__(self, name, lower, upper):
+        self.names = (name,)
+        self.coordinate_names = (f"z_bounded_{name}",)
+        self.lower = float(lower)
+        self.upper = float(upper)
+
+    def decode(self, coordinates):
+        import jax
+        import jax.numpy as jnp
+
+        z = coordinates[0]
+        span = self.upper - self.lower
+        probability = jax.nn.sigmoid(z)
+        value = self.lower + span * probability
+        logdet = (
+            math.log(span)
+            + jax.nn.log_sigmoid(z)
+            + jax.nn.log_sigmoid(-z)
+        )
+        return {self.names[0]: value}, jnp.asarray(logdet)
+
+    def encode(self, values):
+        value = float(values[self.names[0]])
+        probability = (value - self.lower) / (self.upper - self.lower)
+        probability = float(np.clip(probability, 1e-12, 1.0 - 1e-12))
+        return np.asarray([math.log(probability) - math.log1p(-probability)])
+
+    def metadata(self):
+        result = super().metadata()
+        result.update(lower=self.lower, upper=self.upper)
+        return result
+
+
+class _LogIntervalBlock(_Block):
+    def __init__(self, name, lower, upper):
+        self.names = (name,)
+        self.coordinate_names = (f"z_log_bounded_{name}",)
+        self.log_lower = math.log(float(lower))
+        self.log_upper = math.log(float(upper))
+
+    def decode(self, coordinates):
+        import jax
+        import jax.numpy as jnp
+
+        z = coordinates[0]
+        span = self.log_upper - self.log_lower
+        probability = jax.nn.sigmoid(z)
+        log_value = self.log_lower + span * probability
+        value = jnp.exp(log_value)
+        logdet = (
+            log_value
+            + math.log(span)
+            + jax.nn.log_sigmoid(z)
+            + jax.nn.log_sigmoid(-z)
+        )
+        return {self.names[0]: value}, logdet
+
+    def encode(self, values):
+        value = float(values[self.names[0]])
+        if value <= 0.0:
+            raise ValueError(f"{self.names[0]} must be positive")
+        probability = (math.log(value) - self.log_lower) / (
+            self.log_upper - self.log_lower
+        )
+        probability = float(np.clip(probability, 1e-12, 1.0 - 1e-12))
+        return np.asarray([math.log(probability) - math.log1p(-probability)])
+
+    def metadata(self):
+        result = super().metadata()
+        result.update(lower=math.exp(self.log_lower), upper=math.exp(self.log_upper))
+        return result
+
+
+class _LBLogPolarBlock(_Block):
+    def __init__(self, basis_lb_from_ne, initial):
+        basis = np.asarray(basis_lb_from_ne, dtype=float)
+        if basis.shape != (2, 2):
+            raise ValueError("Galactic tangent basis must be 2x2")
+        self.names = _PARALLAX_NAMES
+        self.coordinate_names = ("z_log_piE", "z_piE_phi_lb")
+        self.basis = basis
+        pi_lb = basis @ np.asarray(initial, dtype=float)
+        radius = max(float(np.hypot(*pi_lb)), 1e-6)
+        phi = float(np.arctan2(pi_lb[1], pi_lb[0]))
+        self.eta_center = math.log(radius)
+        self.xi_center = radius * phi
+        self.eta_scale = 0.5
+        self.xi_scale = max(0.03, 0.25 * radius)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        eta = self.eta_center + self.eta_scale * coordinates[0]
+        xi = self.xi_center + self.xi_scale * coordinates[1]
+        radius = jnp.exp(eta)
+        phi = xi / radius
+        pi_lb = radius * jnp.stack((jnp.cos(phi), jnp.sin(phi)))
+        pi_ne = jnp.asarray(self.basis.T) @ pi_lb
+        logdet = eta + math.log(abs(self.eta_scale * self.xi_scale))
+        return {"piEN": pi_ne[0], "piEE": pi_ne[1]}, logdet
+
+    def encode(self, values):
+        pi_lb = self.basis @ np.asarray(
+            [values["piEN"], values["piEE"]], dtype=float
+        )
+        radius = float(np.hypot(*pi_lb))
+        if radius <= 0.0:
+            raise ValueError("lb_logpolar requires nonzero parallax")
+        eta = math.log(radius)
+        xi = radius * math.atan2(pi_lb[1], pi_lb[0])
+        return np.asarray([
+            (eta - self.eta_center) / self.eta_scale,
+            (xi - self.xi_center) / self.xi_scale,
+        ])
+
+    def metadata(self):
+        result = super().metadata()
+        result.update(
+            kind="lb_logpolar",
+            basis_lb_from_ne=self.basis.tolist(),
+            eta_center=self.eta_center,
+            xi_center=self.xi_center,
+            eta_scale=self.eta_scale,
+            xi_scale=self.xi_scale,
+        )
+        return result
+
+
+def _fourier_jax(phi, coefficients, harmonics):
+    import jax.numpy as jnp
+
+    value = coefficients[0]
+    for order in range(1, harmonics + 1):
+        value = (
+            value
+            + coefficients[2 * order - 1] * jnp.cos(order * phi)
+            + coefficients[2 * order] * jnp.sin(order * phi)
+        )
+    return value
+
+
+def _fourier_numpy(phi, coefficients, harmonics):
+    value = float(coefficients[0])
+    for order in range(1, harmonics + 1):
+        value += float(coefficients[2 * order - 1]) * math.cos(order * phi)
+        value += float(coefficients[2 * order]) * math.sin(order * phi)
+    return value
+
+
+class _LBConditionalBlock(_Block):
+    def __init__(self, model: ConditionalParallaxModel):
+        self.names = _PARALLAX_NAMES
+        self.coordinate_names = ("pi_conditional_z", "pi_phi_lb_logit")
+        self.model = model
+
+    def decode(self, coordinates):
+        import jax
+        import jax.numpy as jnp
+
+        z_radius, angle_logit = coordinates
+        probability = jax.nn.sigmoid(angle_logit)
+        phi = self.model.cut + 2.0 * jnp.pi * probability
+        mean_coeff = jnp.asarray(self.model.mean_coefficients)
+        scale_coeff = jnp.asarray(self.model.log_scale_coefficients)
+        center = _fourier_jax(phi, mean_coeff, self.model.harmonics)
+        log_scale = _fourier_jax(phi, scale_coeff, self.model.harmonics)
+        log_radius = center + jnp.exp(log_scale) * z_radius
+        radius = jnp.exp(log_radius)
+        pi_lb = radius * jnp.stack((jnp.cos(phi), jnp.sin(phi)))
+        pi_ne = jnp.asarray(self.model.basis_lb_from_ne.T) @ pi_lb
+        log_angle_jac = (
+            jnp.log(2.0 * jnp.pi)
+            + jax.nn.log_sigmoid(angle_logit)
+            + jax.nn.log_sigmoid(-angle_logit)
+        )
+        logdet = 2.0 * log_radius + log_scale + log_angle_jac
+        return {"piEN": pi_ne[0], "piEE": pi_ne[1]}, logdet
+
+    def encode(self, values):
+        pi_lb = self.model.basis_lb_from_ne @ np.asarray(
+            [values["piEN"], values["piEE"]], dtype=float
+        )
+        radius = float(np.hypot(*pi_lb))
+        if radius <= 0.0:
+            raise ValueError("lb_conditional requires nonzero parallax")
+        phi = math.atan2(pi_lb[1], pi_lb[0])
+        fraction = float(np.remainder(phi - self.model.cut, 2.0 * np.pi)) / (
+            2.0 * np.pi
+        )
+        fraction = float(np.clip(fraction, 1e-12, 1.0 - 1e-12))
+        angle_logit = math.log(fraction) - math.log1p(-fraction)
+        center = _fourier_numpy(
+            phi, self.model.mean_coefficients, self.model.harmonics
+        )
+        log_scale = _fourier_numpy(
+            phi, self.model.log_scale_coefficients, self.model.harmonics
+        )
+        z_radius = (math.log(radius) - center) / math.exp(log_scale)
+        return np.asarray([z_radius, angle_logit])
+
+    def metadata(self):
+        return self.model.metadata()
+
+
+class ParameterizationPlan:
+    """Concrete built-in mapping from sampler coordinates to physical values."""
+
+    def __init__(self, parameters, blocks, initial_values, config):
+        self.parameters = tuple(parameters)
+        self.blocks = tuple(blocks)
+        self.config = config
+        self._initial_values = dict(initial_values)
+        self.coordinate_names = tuple(
+            name for block in self.blocks for name in block.coordinate_names
+        )
+        self.physical_names = tuple(parameter.name for parameter in self.parameters)
+        if len(self.coordinate_names) != len(self.physical_names):
+            raise RuntimeError("parameterization changed target dimension")
+
+    @property
+    def dimension(self):
+        return len(self.coordinate_names)
+
+    def decode(self, position):
+        import jax.numpy as jnp
+
+        position = jnp.asarray(position)
+        if position.shape != (self.dimension,):
+            raise ValueError(
+                f"sampler position has shape {position.shape}; expected "
+                f"({self.dimension},)"
+            )
+        values = {}
+        logdet = jnp.asarray(0.0, dtype=position.dtype)
+        offset = 0
+        for block in self.blocks:
+            decoded, block_logdet = block.decode(
+                position[offset:offset + block.dimension]
+            )
+            values.update(decoded)
+            logdet = logdet + block_logdet
+            offset += block.dimension
+        return values, logdet
+
+    def encode(self, values: Mapping[str, float]):
+        merged = dict(self._initial_values)
+        merged.update(values)
+        return np.concatenate([block.encode(merged) for block in self.blocks])
+
+    @property
+    def initial_position(self):
+        return self.encode({})
+
+    def metadata(self):
+        return {
+            "coordinate_names": list(self.coordinate_names),
+            "physical_names": list(self.physical_names),
+            "parallax": self.config.parallax,
+            "orbit": self.config.orbit,
+            "blocks": [block.metadata() for block in self.blocks],
+        }
+
+
+def _prior_initial(prior):
+    if isinstance(prior, Normal):
+        return prior.mean
+    if isinstance(prior, LogUniform):
+        return math.sqrt(prior.lower * prior.upper)
+    if isinstance(prior, Uniform):
+        return 0.5 * (prior.lower + prior.upper)
+    if isinstance(prior, LogFlat):
+        return 1.0
+    if isinstance(prior, Flat):
+        return 0.0
+    initial = getattr(prior, "initial", None)
+    if initial is not None:
+        return float(initial() if callable(initial) else initial)
+    lower, upper = map(float, prior.bounds())
+    if math.isfinite(lower) and math.isfinite(upper):
+        if getattr(prior, "optimizer_transform", "identity") == "log":
+            return math.sqrt(lower * upper)
+        return 0.5 * (lower + upper)
+    if lower > 0.0:
+        return max(1.0, lower * 2.0)
+    return 0.0
+
+
+def _scalar_block(parameter):
+    prior = parameter.prior
+    name = parameter.name
+    if isinstance(prior, Normal):
+        return _AffineBlock(name, prior.mean, prior.sigma)
+    if isinstance(prior, LogUniform):
+        return _LogIntervalBlock(name, prior.lower, prior.upper)
+    if isinstance(prior, Uniform):
+        return _IntervalBlock(name, prior.lower, prior.upper)
+    if isinstance(prior, LogFlat):
+        return _LogBlock(name)
+    if isinstance(prior, Flat):
+        return _IdentityBlock(name)
+
+    lower, upper = map(float, prior.bounds())
+    is_log = getattr(prior, "optimizer_transform", "identity") == "log"
+    if math.isfinite(lower) and math.isfinite(upper):
+        if is_log:
+            if lower <= 0.0:
+                raise ValueError(f"log-domain prior for {name!r} has nonpositive bounds")
+            return _LogIntervalBlock(name, lower, upper)
+        return _IntervalBlock(name, lower, upper)
+    if is_log:
+        return _LogBlock(name)
+    return _IdentityBlock(name)
+
+
+def build_parameterization(
+    parameters: Sequence[Any],
+    *,
+    config: ParameterizationConfig,
+    sky=None,
+    conditional_model: ConditionalParallaxModel | None = None,
+    initial_values: Mapping[str, float] | None = None,
+):
+    """Build the concrete plan selected by moasarc's supported options."""
+
+    parameters = tuple(parameters)
+    if config.orbit == "q":
+        raise NotImplementedError(
+            "the built-in circular-LOM q chart is the next migration slice; "
+            "use orbit='auto' or 'linear' for the current HMC core"
+        )
+    names = [parameter.name for parameter in parameters]
+    initial = {parameter.name: _prior_initial(parameter.prior) for parameter in parameters}
+    if initial_values:
+        initial.update({name: float(value) for name, value in initial_values.items()})
+
+    parallax = config.parallax
+    if parallax == "auto":
+        parallax = "lb_conditional" if conditional_model is not None else "direct"
+    if parallax != "direct" and not all(name in names for name in _PARALLAX_NAMES):
+        raise ValueError(f"parallax chart {parallax!r} requires piEN and piEE parameters")
+
+    basis = None
+    if parallax in {"lb_logpolar", "lb_conditional"}:
+        if conditional_model is not None:
+            basis = conditional_model.basis_lb_from_ne
+        elif sky is not None:
+            basis = galactic_tangent_basis(sky.ra_deg, sky.dec_deg)
+        else:
+            raise ValueError(f"parallax chart {parallax!r} requires Event.sky")
+
+    blocks = []
+    skipped = set()
+    for parameter in parameters:
+        if parameter.name in skipped:
+            continue
+        if parameter.name == "piEN" and parallax != "direct":
+            if parallax == "lb_logpolar":
+                block = _LBLogPolarBlock(
+                    basis, [initial["piEN"], initial["piEE"]]
+                )
+            else:
+                if conditional_model is None:
+                    raise ValueError(
+                        "lb_conditional requires a fitted conditional parallax model"
+                    )
+                block = _LBConditionalBlock(conditional_model)
+            blocks.append(block)
+            skipped.add("piEE")
+            continue
+        blocks.append(_scalar_block(parameter))
+
+    concrete = ParameterizationConfig(
+        parallax=parallax,
+        orbit=config.orbit,
+        conditional_harmonics=config.conditional_harmonics,
+    )
+    return ParameterizationPlan(parameters, blocks, initial, concrete)
+
+
+def _fourier_design(phi, harmonics):
+    columns = [np.ones_like(phi)]
+    for order in range(1, harmonics + 1):
+        columns.extend((np.cos(order * phi), np.sin(order * phi)))
+    return np.column_stack(columns)
+
+
+def fit_conditional_parallax(
+    pi_en,
+    pi_ee,
+    *,
+    basis_lb_from_ne,
+    harmonics=5,
+):
+    """Fit the event-local ``m(phi), s(phi)`` transport from pilot draws."""
+
+    basis = np.asarray(basis_lb_from_ne, dtype=float)
+    ne = np.column_stack((np.ravel(pi_en), np.ravel(pi_ee)))
+    lb = ne @ basis.T
+    radius = np.hypot(lb[:, 0], lb[:, 1])
+    valid = np.all(np.isfinite(lb), axis=1) & np.isfinite(radius) & (radius > 0.0)
+    if np.count_nonzero(valid) < max(100, 12 * (1 + 2 * harmonics)):
+        raise ValueError("too few finite parallax pilot draws for conditional fit")
+    lb = lb[valid]
+    radius = radius[valid]
+    phi = np.mod(np.arctan2(lb[:, 1], lb[:, 0]), 2.0 * np.pi)
+    log_radius = np.log(radius)
+
+    histogram, edges = np.histogram(phi, bins=max(36, 8 * harmonics))
+    cut_index = int(np.argmin(histogram))
+    cut = float(0.5 * (edges[cut_index] + edges[cut_index + 1]))
+
+    design = _fourier_design(phi, harmonics)
+    mean_coefficients, *_ = np.linalg.lstsq(design, log_radius, rcond=None)
+    residual = log_radius - design @ mean_coefficients
+
+    n_bins = max(24, 6 * harmonics)
+    bin_edges = np.linspace(0.0, 2.0 * np.pi, n_bins + 1)
+    centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+    global_scale = max(1.4826 * np.median(np.abs(residual - np.median(residual))), 0.05)
+    scales = np.full(n_bins, global_scale)
+    for index in range(n_bins):
+        selected = (phi >= bin_edges[index]) & (phi < bin_edges[index + 1])
+        if np.count_nonzero(selected) >= 8:
+            local = residual[selected]
+            robust = 1.4826 * np.median(np.abs(local - np.median(local)))
+            if np.isfinite(robust) and robust > 1e-3:
+                scales[index] = robust
+    scales = np.clip(scales, 0.02, max(2.0, 5.0 * global_scale))
+    scale_design = _fourier_design(centers, harmonics)
+    log_scale_coefficients, *_ = np.linalg.lstsq(
+        scale_design, np.log(scales), rcond=None
+    )
+    return ConditionalParallaxModel(
+        basis_lb_from_ne=basis,
+        cut=cut,
+        mean_coefficients=mean_coefficients,
+        log_scale_coefficients=log_scale_coefficients,
+        harmonics=int(harmonics),
+    )
+
+
+def parallax_is_ring_like(pi_en, pi_ee):
+    """Conservative pilot diagnostic used by ``parallax='auto'``."""
+
+    radius = np.hypot(np.ravel(pi_en), np.ravel(pi_ee))
+    radius = radius[np.isfinite(radius)]
+    if radius.size < 100:
+        return False
+    median = float(np.median(radius))
+    if median <= 0.0 or float(np.quantile(radius, 0.05)) <= 0.08 * median:
+        return False
+    angle = np.mod(np.arctan2(np.ravel(pi_ee), np.ravel(pi_en)), 2.0 * np.pi)
+    angle = angle[np.isfinite(angle)]
+    occupied, _ = np.histogram(angle, bins=16)
+    return np.count_nonzero(occupied) >= 8
+
+
+def galactic_tangent_basis(ra_deg, dec_deg):
+    """Return rows mapping ICRS north/east tangent vectors to Galactic l/b."""
+
+    ra = math.radians(float(ra_deg))
+    dec = math.radians(float(dec_deg))
+    direction = np.asarray([
+        math.cos(dec) * math.cos(ra),
+        math.cos(dec) * math.sin(ra),
+        math.sin(dec),
+    ])
+    north = np.asarray([
+        -math.sin(dec) * math.cos(ra),
+        -math.sin(dec) * math.sin(ra),
+        math.cos(dec),
+    ])
+    east = np.asarray([-math.sin(ra), math.cos(ra), 0.0])
+    icrs_to_galactic = np.asarray([
+        [-0.0548755604162154, -0.8734370902348850, -0.4838350155487132],
+        [0.4941094278755837, -0.4448296299600112, 0.7469822444972180],
+        [-0.8676661490190047, -0.1980763734312015, 0.4559837761750669],
+    ])
+    galactic_direction = icrs_to_galactic @ direction
+    longitude = math.atan2(galactic_direction[1], galactic_direction[0])
+    latitude = math.asin(float(np.clip(galactic_direction[2], -1.0, 1.0)))
+    increasing_l = np.asarray([-math.sin(longitude), math.cos(longitude), 0.0])
+    increasing_b = np.asarray([
+        -math.sin(latitude) * math.cos(longitude),
+        -math.sin(latitude) * math.sin(longitude),
+        math.cos(latitude),
+    ])
+    north_galactic = icrs_to_galactic @ north
+    east_galactic = icrs_to_galactic @ east
+    return np.asarray([
+        [increasing_l @ north_galactic, increasing_l @ east_galactic],
+        [increasing_b @ north_galactic, increasing_b @ east_galactic],
+    ])
+
+
+__all__ = [
+    "ConditionalParallaxModel",
+    "ParameterizationConfig",
+    "ParameterizationPlan",
+    "build_parameterization",
+    "fit_conditional_parallax",
+    "galactic_tangent_basis",
+    "parallax_is_ring_like",
+]

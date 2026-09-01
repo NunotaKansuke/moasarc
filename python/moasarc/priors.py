@@ -21,6 +21,14 @@ class Prior:
     def log_prob(self, value):
         raise NotImplementedError
 
+    def jax_log_prob(self, value):
+        """JAX-compatible physical-space log density.
+
+        HMC targets require this method to remain differentiable for traced
+        scalar inputs.  Custom priors may implement the same small protocol.
+        """
+        raise NotImplementedError
+
 
 class Flat(Prior):
     """Improper flat prior on the real line.
@@ -36,6 +44,11 @@ class Flat(Prior):
     def log_prob(self, value):
         value = float(value)
         return 0.0 if math.isfinite(value) else float("-inf")
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        return jnp.where(jnp.isfinite(value), 0.0, -jnp.inf)
 
 
 class LogFlat(Prior):
@@ -57,6 +70,14 @@ class LogFlat(Prior):
             return float("-inf")
         return -math.log(value)
 
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        safe = jnp.where(value > 0.0, value, 1.0)
+        density = -jnp.log(safe)
+        valid = jnp.isfinite(value) & (value > 0.0)
+        return jnp.where(valid, density, -jnp.inf)
+
 
 class Uniform(Prior):
     """Uniform density on the closed interval ``[lower, upper]``."""
@@ -77,6 +98,12 @@ class Uniform(Prior):
             return float("-inf")
         return self._log_norm
 
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        valid = jnp.isfinite(value) & (value >= self.lower) & (value <= self.upper)
+        return jnp.where(valid, self._log_norm, -jnp.inf)
+
 
 class Normal(Prior):
     """Normal density, with finite optimizer bounds at ``mean ± 10 sigma``."""
@@ -94,6 +121,13 @@ class Normal(Prior):
     def log_prob(self, value):
         z = (float(value) - self.mean) / self.sigma
         return self._log_norm - 0.5 * z * z
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        z = (value - self.mean) / self.sigma
+        density = self._log_norm - 0.5 * z * z
+        return jnp.where(jnp.isfinite(value), density, -jnp.inf)
 
 
 class LogUniform(Prior):
@@ -118,6 +152,18 @@ class LogUniform(Prior):
         if value < self.lower or value > self.upper:
             return float("-inf")
         return self._log_norm - math.log(value)
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        safe = jnp.where(value > 0.0, value, 1.0)
+        density = self._log_norm - jnp.log(safe)
+        valid = (
+            jnp.isfinite(value)
+            & (value >= self.lower)
+            & (value <= self.upper)
+        )
+        return jnp.where(valid, density, -jnp.inf)
 
 
 __all__ = ["Prior", "Flat", "LogFlat", "Uniform", "Normal", "LogUniform"]
