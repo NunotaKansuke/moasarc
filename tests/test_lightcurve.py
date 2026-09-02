@@ -48,7 +48,7 @@ def test_real_engines_share_physical_convention_and_have_gradients():
         assert jnp.isfinite(gradient)
 
 
-def test_mixed_event_selects_per_dataset_and_compiles_sampled_fluxes():
+def test_joint_gaussian_selects_engines_and_uses_base_flux_ratios():
     times = np.linspace(-0.12, 0.12, 4)
     uniform = moasarc.LightCurveData(
         times, np.ones(4), np.full(4, 0.03), name="I"
@@ -64,20 +64,23 @@ def test_mixed_event_selects_per_dataset_and_compiles_sampled_fluxes():
         for name, value in PARAMETERS.items():
             if name != "t0":
                 model.fixed(name, value)
-        component = model.likelihood("gaussian", flux="sample")
+        component = model.likelihood("gaussian", base="I")
     except ModuleNotFoundError as error:
         pytest.skip(str(error))
 
     assert component.selected_engines == {"I": "vbm", "V": "lcbinint"}
-    with pytest.raises(ValueError, match="flux_all"):
-        model.compile()
+    assert {"Fs_I", "Fb_I", "Fs_V", "Fb_V"}.issubset(model.param_names)
+    target = model.compile()
+    assert "z_log_Fs_I" in target.coordinate_names
+    assert "z_log_ratio_Fs_V_to_Fs_I" in target.coordinate_names
+    position = target.encode({"Fs_I": 2.0, "Fs_V": 3.0})
+    decoded = target.decode(position)
+    assert decoded["Fs_I"] == pytest.approx(2.0)
+    assert decoded["Fs_V"] == pytest.approx(3.0)
+    assert target.check_gradients().finite
 
-    model.param("flux_all", moasarc.Normal(1.0, 0.5))
-    assert model.compile().check_gradients().finite
 
-
-@pytest.mark.parametrize("flux", ("fit", "marginalize"))
-def test_profiled_flux_modes_are_differentiable(flux):
+def test_profile_likelihood_is_differentiable_without_flux_parameters():
     times = np.linspace(-0.12, 0.12, 5)
     magnification = np.asarray(_real_magnification("vbm", times, PARAMETERS))
     data = moasarc.LightCurveData(
@@ -88,5 +91,32 @@ def test_profiled_flux_modes_are_differentiable(flux):
     for name, value in PARAMETERS.items():
         if name != "t0":
             model.fixed(name, value)
-    model.likelihood("gaussian", flux=flux)
+    component = model.likelihood("profile")
+    assert component.required_flux_parameters == ()
+    assert not any(name.startswith(("Fs_", "Fb_")) for name in model.param_names)
     assert model.compile().check_gradients().finite
+
+    joint = moasarc.Model(
+        data=data,
+        engine="vbm",
+        numerics=moasarc.Numerics(tol=1.0e-4, reltol=1.0e-4),
+    )
+    for name, value in PARAMETERS.items():
+        joint.fixed(name, value)
+    joint.likelihood("gaussian")
+    target = joint.compile()
+    initial = target.decode(target.initial_position)
+    assert initial["Fs_I"] == pytest.approx(1.7, rel=1.0e-5)
+    assert initial["Fb_I"] == pytest.approx(0.2, abs=1.0e-5)
+
+
+def test_old_flux_switch_is_removed_and_future_likelihoods_are_explicit():
+    times = np.linspace(-0.1, 0.1, 3)
+    data = moasarc.LightCurveData(times, np.ones(3), np.ones(3), name="I")
+    model = moasarc.Model(data=data)
+    with pytest.raises(TypeError, match="flux= was removed"):
+        model.likelihood("gaussian", flux="fit")
+    with pytest.raises(NotImplementedError, match="student_t"):
+        model.likelihood("student_t", nu=4.0)
+    with pytest.raises(NotImplementedError, match="kernel='sho'"):
+        model.likelihood("gp", kernel="sho")

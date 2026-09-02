@@ -164,6 +164,68 @@ class _LogBlock(_Block):
         return result
 
 
+class _SourceFluxRatioBlock(_Block):
+    """Positive source fluxes represented by an anchor and log ratios."""
+
+    def __init__(self, names, base_name, initial):
+        self.names = tuple(names)
+        if base_name not in self.names:
+            raise ValueError(f"base source flux {base_name!r} is not declared")
+        self.base_name = base_name
+        self.other_names = tuple(name for name in self.names if name != base_name)
+        base = float(initial[base_name])
+        if not math.isfinite(base) or base <= 0.0:
+            raise ValueError(f"initial {base_name} must be finite and positive")
+        self.log_base_center = math.log(base)
+        self.log_ratio_centers = {
+            name: math.log(float(initial[name]) / base)
+            for name in self.other_names
+        }
+        self.coordinate_names = (
+            f"z_log_{base_name}",
+            *(f"z_log_ratio_{name}_to_{base_name}" for name in self.other_names),
+        )
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        log_base = self.log_base_center + coordinates[0]
+        values = {self.base_name: jnp.exp(log_base)}
+        log_values = [log_base]
+        for index, name in enumerate(self.other_names, start=1):
+            log_value = (
+                log_base + self.log_ratio_centers[name] + coordinates[index]
+            )
+            values[name] = jnp.exp(log_value)
+            log_values.append(log_value)
+        # det d(Fs_0, ..., Fs_n)/d(log Fs_0, log ratios) = product Fs_i.
+        return values, jnp.sum(jnp.stack(log_values))
+
+    def encode(self, values):
+        base = float(values[self.base_name])
+        if not math.isfinite(base) or base <= 0.0:
+            raise ValueError(f"{self.base_name} must be finite and positive")
+        log_base = math.log(base)
+        coordinates = [log_base - self.log_base_center]
+        for name in self.other_names:
+            value = float(values[name])
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+            coordinates.append(
+                math.log(value / base) - self.log_ratio_centers[name]
+            )
+        return np.asarray(coordinates)
+
+    def metadata(self):
+        return {
+            "kind": "source_flux_ratios",
+            "physical": list(self.names),
+            "base": self.base_name,
+            "log_base_center": self.log_base_center,
+            "log_ratio_centers": dict(self.log_ratio_centers),
+        }
+
+
 class _IntervalBlock(_Block):
     def __init__(self, name, lower, upper):
         self.names = (name,)
@@ -486,6 +548,7 @@ def build_parameterization(
     sky=None,
     conditional_model: ConditionalParallaxModel | None = None,
     initial_values: Mapping[str, float] | None = None,
+    source_flux_chart: Mapping[str, Any] | None = None,
 ):
     """Build the concrete plan selected by moasarc's supported options."""
 
@@ -517,8 +580,41 @@ def build_parameterization(
 
     blocks = []
     skipped = set()
+    source_flux_names = ()
+    source_flux_base = None
+    if source_flux_chart is not None:
+        source_flux_names = tuple(source_flux_chart["names"])
+        source_flux_base = str(source_flux_chart["base"])
+        missing = [name for name in source_flux_names if name not in names]
+        if missing:
+            raise ValueError(
+                "source-flux chart requires sampled parameters: "
+                + ", ".join(missing)
+            )
+        parameter_by_name = {parameter.name: parameter for parameter in parameters}
+        for name in source_flux_names:
+            lower, upper = map(float, parameter_by_name[name].prior.bounds())
+            if lower < 0.0 or math.isfinite(upper):
+                raise ValueError(
+                    f"source flux {name!r} needs a positive, unbounded prior "
+                    "for the base-ratio HMC chart; use moasarc.LogFlat()"
+                )
+            if getattr(
+                parameter_by_name[name].prior, "optimizer_transform", "identity"
+            ) != "log":
+                raise ValueError(
+                    f"source flux {name!r} must use a log-domain prior"
+                )
     for parameter in parameters:
         if parameter.name in skipped:
+            continue
+        if parameter.name in source_flux_names:
+            blocks.append(
+                _SourceFluxRatioBlock(
+                    source_flux_names, source_flux_base, initial
+                )
+            )
+            skipped.update(source_flux_names)
             continue
         if parameter.name == "piEN" and parallax != "direct":
             if parallax == "lb_logpolar":

@@ -11,6 +11,7 @@ import numpy as np
 from .parameterization import (
     ConditionalParallaxModel,
     ParameterizationConfig,
+    _prior_initial,
     build_parameterization,
 )
 from .priors import Prior
@@ -128,13 +129,29 @@ class CompiledTarget:
 
         event = getattr(model, "event", None)
         sky = getattr(event, "sky", None)
+        effective_initial = {
+            parameter.name: _prior_initial(parameter.prior)
+            for parameter in parameters
+        }
+        initialization_values = {**model._fixed, **effective_initial}
+        for term in sorted(model._terms, key=lambda item: item.priority):
+            method = getattr(
+                getattr(term, "component", None), "suggest_initial_values", None
+            )
+            if method is not None:
+                suggested = method(initialization_values)
+                effective_initial.update(suggested)
+                initialization_values.update(suggested)
+        if initial_values:
+            effective_initial.update(initial_values)
         self.model = model
         self.parameterization = build_parameterization(
             parameters,
             config=parameterization,
             sky=sky,
             conditional_model=conditional_parallax,
-            initial_values=initial_values,
+            initial_values=effective_initial,
+            source_flux_chart=getattr(model, "_source_flux_chart", None),
         )
         self._parameters = parameters
         self._fixed = dict(model._fixed)
@@ -149,8 +166,8 @@ class CompiledTarget:
                 raise ValueError(
                     "the light-curve likelihood requires model parameters: "
                     + ", ".join(missing)
-                    + ". For sampled fluxes, model.param('flux_all', prior) "
-                    "declares every dataset pair."
+                    + ". Named joint likelihoods declare flux parameters "
+                    "automatically; direct components require explicit priors."
                 )
         self._terms = tuple(
             (int(term.priority), getattr(term, "label", type(term).__name__), _term_callable(term))

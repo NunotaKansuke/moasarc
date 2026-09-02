@@ -75,11 +75,21 @@ selection is dataset-local: uniform sources use autodiff-vbm and non-zero limb
 darkening uses lcbinint. Both adapters consume the same physical VBM coordinate
 convention, and backend-specific option objects never enter the public model.
 
-`LightCurveLikelihood` evaluates all datasets and supplies normalized Gaussian
-log densities. Source and blend fluxes can be sampled, profiled by a weighted
-linear solve, or analytically marginalized. The default vbm route forces a
-fixed finite-source mask so a parameter-dependent point/finite branch cannot
-introduce a discontinuity into an HMC trajectory.
+`model.likelihood("profile")` defines the lightweight Gaussian profile target:
+source and blend fluxes are solved together by weighted linear least squares at
+each evaluation and are not posterior dimensions.
+
+`model.likelihood("gaussian", base=...)` defines the physical joint target. It
+samples every source and blend flux. The parameterization compiler replaces
+independent source-flux coordinates with one log base flux plus log ratios to
+the base, while retaining individual physical `Fs` priors and adding the exact
+Jacobian. The distinction is part of the likelihood family; there is no
+independent flux-mode switch or analytic-marginalization public path.
+
+The default vbm route forces a fixed finite-source mask so a
+parameter-dependent point/finite branch cannot introduce a discontinuity into
+an HMC trajectory. `student_t` and `gp` are reserved joint families; GP kernel
+selection is an option of the GP likelihood rather than an engine concern.
 
 ## Migration boundaries
 

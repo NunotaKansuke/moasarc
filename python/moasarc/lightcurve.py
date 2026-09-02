@@ -40,12 +40,7 @@ class _DatasetTerm:
 
 
 class LightCurveLikelihood:
-    """Gaussian likelihood over one or more photometric datasets.
-
-    Fluxes can be sampled explicitly (``sample``), solved by weighted least
-    squares at every model evaluation (``fit``), or analytically integrated
-    under an improper flat prior (``marginalize``).
-    """
+    """Profile or joint Gaussian likelihood for photometric datasets."""
 
     hmc_compatible = True
 
@@ -56,19 +51,33 @@ class LightCurveLikelihood:
         engine="auto",
         physics=None,
         numerics=None,
-        distribution="gaussian",
-        flux="sample",
+        likelihood="gaussian",
+        base=None,
     ):
-        if distribution != "gaussian":
-            raise NotImplementedError("only distribution='gaussian' is implemented")
-        if flux not in {"sample", "fit", "marginalize"}:
-            raise ValueError("flux must be 'sample', 'fit', or 'marginalize'")
+        if likelihood not in {"profile", "gaussian"}:
+            raise ValueError("likelihood must be 'profile' or 'gaussian'")
         self.data = _datasets(data)
+        names = tuple(dataset.name for dataset in self.data)
+        if likelihood == "profile":
+            if base is not None:
+                raise TypeError("base is only used by joint likelihoods")
+        else:
+            if base is None:
+                if len(names) != 1:
+                    raise ValueError(
+                        "joint Gaussian likelihoods require base='<dataset>'"
+                    )
+                base = names[0]
+            if base not in names:
+                raise ValueError(
+                    f"base dataset {base!r} is not present; choose one of "
+                    + ", ".join(names)
+                )
         self.engine = engine if isinstance(engine, Engine) else Engine(engine)
         self.physics = physics or Microlensing()
         self.numerics = numerics or Numerics()
-        self.distribution = distribution
-        self.flux = flux
+        self.likelihood = likelihood
+        self.base = base
         terms = []
         for dataset in self.data:
             profile = dataset.limb_darkening or LimbDarkening.none()
@@ -90,7 +99,7 @@ class LightCurveLikelihood:
 
     @property
     def required_flux_parameters(self):
-        if self.flux != "sample":
+        if self.likelihood == "profile":
             return ()
         return tuple(
             name
@@ -107,9 +116,34 @@ class LightCurveLikelihood:
         del reset
         return {
             "engines": self.selected_engines,
-            "distribution": self.distribution,
-            "flux": self.flux,
+            "likelihood": self.likelihood,
+            "base": self.base,
+            "flux": "profile" if self.likelihood == "profile" else "joint",
         }
+
+    def suggest_initial_values(self, values):
+        """Use one profile solve to initialize a joint Gaussian target."""
+
+        if self.likelihood != "gaussian":
+            return {}
+        suggestions = {}
+        for term in self._terms:
+            data = term.data
+            magnification = np.asarray(
+                term.curve.magnification(data.time, values), dtype=float
+            )
+            design = np.column_stack((magnification, np.ones_like(magnification)))
+            normal = design.T @ (data.weight[:, None] * design)
+            rhs = design.T @ (data.weight * data.flux)
+            try:
+                source, blend = np.linalg.solve(normal, rhs)
+            except np.linalg.LinAlgError:
+                continue
+            if np.isfinite(source) and source > 0.0:
+                suggestions[f"Fs_{data.name}"] = float(source)
+            if np.isfinite(blend):
+                suggestions[f"Fb_{data.name}"] = float(blend)
+        return suggestions
 
     @staticmethod
     def _fitted_flux(magnification, flux, weight):
@@ -119,7 +153,7 @@ class LightCurveLikelihood:
         normal = design.T @ (weight[:, None] * design)
         rhs = design.T @ (weight * flux)
         coefficients = jnp.linalg.solve(normal, rhs)
-        return coefficients[0], coefficients[1], normal
+        return coefficients[0], coefficients[1]
 
     def _prediction(self, term, values):
         import jax.numpy as jnp
@@ -130,29 +164,24 @@ class LightCurveLikelihood:
         error = jnp.asarray(data.effective_flux_err, dtype=jnp.float64)
         weight = 1.0 / error**2
         mag = term.curve.magnification(time, values)
-        if self.flux == "sample":
+        if self.likelihood == "gaussian":
             source = values[f"Fs_{data.name}"]
             blend = values[f"Fb_{data.name}"]
-            normal = None
         else:
-            source, blend, normal = self._fitted_flux(mag, observed, weight)
+            source, blend = self._fitted_flux(mag, observed, weight)
         predicted = source * mag + blend
-        return LightCurvePrediction(time, mag, predicted, source, blend), observed, error, normal
+        return LightCurvePrediction(time, mag, predicted, source, blend), observed, error
 
     def log_density(self, values):
         import jax.numpy as jnp
 
         total = jnp.asarray(0.0, dtype=jnp.float64)
         for term in self._terms:
-            prediction, observed, error, normal = self._prediction(term, values)
+            prediction, observed, error = self._prediction(term, values)
             residual = (observed - prediction.flux) / error
             total = total - 0.5 * jnp.sum(
                 residual**2 + jnp.log(2.0 * math.pi * error**2)
             )
-            if self.flux == "marginalize":
-                sign, logdet = jnp.linalg.slogdet(normal)
-                total = total + math.log(2.0 * math.pi) - 0.5 * logdet
-                total = jnp.where(sign > 0.0, total, -jnp.inf)
         return total
 
     def predictions(self, values):

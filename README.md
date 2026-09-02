@@ -20,8 +20,7 @@ model.param("alpha", moasarc.Uniform(-3.1416, 3.1416))
 model.param("s", moasarc.LogUniform(0.1, 10.0))
 model.param("q", moasarc.LogUniform(1e-5, 1.0))
 model.param("rho", moasarc.LogUniform(1e-5, 0.1))
-model.param("flux_all", moasarc.Normal(1.0, 10.0))
-model.likelihood("gaussian", flux="sample")
+model.likelihood("gaussian")  # the sole dataset is the flux base
 
 result = model.nuts(
     num_warmup=1000,
@@ -48,9 +47,35 @@ then frozen before target compilation. Inspect it with
 `model.engine_diagnostics()`. `Numerics(finite_source="finite")` is the smooth
 HMC default for vbm; `"adaptive"` and `"point"` are explicit alternatives.
 
-`flux="sample"` uses `Fs_<dataset>` and `Fb_<dataset>`. `flux="fit"` performs a
-weighted linear solve at each evaluation, while `flux="marginalize"`
-integrates those two coefficients under a flat improper prior.
+## Likelihoods
+
+Flux treatment follows the likelihood family rather than a separate switch:
+
+```python
+# Fast Gaussian profile target. Fs/Fb are solved linearly at each evaluation.
+model.likelihood("profile")
+
+# Joint Gaussian posterior. All Fs/Fb are sampled.
+model.likelihood("gaussian", base="MOA")
+```
+
+For a joint multi-dataset model, the base dataset is explicit. moasarc declares
+`Fs_<dataset>` and `Fb_<dataset>` automatically with `LogFlat` and `Flat`
+defaults. User-supplied `source_prior=` and `blend_prior=` values or per-dataset
+mappings can replace those defaults.
+
+The physical samples contain every `Fs_<dataset>`. Internally, HMC uses
+`log(Fs_base)` and `log(Fs_i/Fs_base)` with the exact Jacobian. Blend fluxes are
+sampled jointly as ordinary physical parameters. The removed `flux=` option
+and `flux_all` shortcut are rejected explicitly.
+
+`student_t` and `gp` are reserved joint-posterior families. Their numerical
+implementations are not migrated yet and currently fail explicitly. GP kernel
+selection already belongs at the stable entry point:
+
+```python
+model.likelihood("gp", kernel="sho")
+```
 
 ## Parameterization
 
@@ -63,6 +88,11 @@ Scalar coordinates are automatic:
 | `LogUniform` | log-domain bounded logit coordinate |
 | `LogFlat` | unconstrained log coordinate |
 | `Flat` | identity coordinate |
+
+Joint source fluxes form one coupled block: the base source flux is sampled in
+log space and every other source flux is represented by its log ratio to that
+base. Physical priors and output samples remain attached to the individual
+`Fs_<dataset>` values.
 
 Coupled parallax charts are selected through a small supported option set:
 

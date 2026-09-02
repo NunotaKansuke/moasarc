@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 
 @dataclass
@@ -98,6 +98,7 @@ class Model:
         self._fixed: dict[str, Any] = {}
         self._guards = []
         self._terms = []
+        self._source_flux_chart = None
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
         self._reparams = []
 
@@ -133,12 +134,10 @@ class Model:
                 "parameterization; declare the physical parameter only"
             )
         if name == "flux_all":
-            if not self.dataset_names:
-                raise RuntimeError("flux_all requires configured datasets")
-            for dataset_name in self.dataset_names:
-                self.param(f"Fs_{dataset_name}", prior)
-                self.param(f"Fb_{dataset_name}", prior)
-            return self
+            raise AttributeError(
+                "flux_all was removed: model.likelihood('gaussian', base=...) "
+                "declares joint source and blend fluxes"
+            )
         if name in self._fixed or any(item.name == name for item in self._parameters):
             raise ValueError(f"duplicate parameter {name!r}")
         if not hasattr(prior, "bounds") or not hasattr(prior, "jax_log_prob"):
@@ -177,22 +176,109 @@ class Model:
         if isinstance(arg, str):
             if self.data is None:
                 raise RuntimeError("named light-curve likelihoods require model data")
+            name = arg.lower().replace("-", "_")
+            if "flux" in options:
+                raise TypeError(
+                    "flux= was removed; use likelihood='profile' for linear "
+                    "profiling or likelihood='gaussian' for joint sampling"
+                )
+            if name == "student_t":
+                raise NotImplementedError(
+                    "student_t is reserved for the joint-flux likelihood; "
+                    "its HMC implementation has not been migrated yet"
+                )
+            if name == "gp":
+                kernel = options.pop("kernel", "sho")
+                if not isinstance(kernel, str) or not kernel.strip():
+                    raise TypeError("gp kernel must be a non-empty string")
+                raise NotImplementedError(
+                    f"gp likelihood with kernel={kernel!r} is reserved but its "
+                    "HMC implementation has not been migrated yet"
+                )
+            if name not in {"profile", "gaussian"}:
+                raise ValueError(
+                    "likelihood must be 'profile', 'gaussian', 'student_t', or 'gp'"
+                )
             if self._pending_light_curve is not None:
                 factory = getattr(self._pending_light_curve, "likelihood", None)
-                if factory is None:
-                    raise TypeError(
-                        "the configured light_curve does not provide likelihood()"
-                    )
-                built = factory(distribution=arg, data=self.data, **options)
+                if not callable(factory):
+                    raise RuntimeError("the model already has a light-curve likelihood")
+                built = factory(likelihood=name, data=self.data, **options)
             else:
                 from .lightcurve import LightCurveLikelihood
+                from .priors import Flat, LogFlat
+
+                source_prior = options.pop("source_prior", None)
+                blend_prior = options.pop("blend_prior", None)
+                base = options.get("base")
+                if name == "profile":
+                    if source_prior is not None or blend_prior is not None:
+                        raise TypeError(
+                            "profile likelihoods do not declare flux priors"
+                        )
+                    flux_parameters = {
+                        f"{prefix}_{dataset}"
+                        for dataset in self.dataset_names
+                        for prefix in ("Fs", "Fb")
+                    }
+                    declared = flux_parameters & (
+                        set(self.param_names) | set(self._fixed)
+                    )
+                    if declared:
+                        raise ValueError(
+                            "profile likelihoods must not declare flux parameters: "
+                            + ", ".join(sorted(declared))
+                        )
+                else:
+                    if base is None and len(self.dataset_names) == 1:
+                        base = self.dataset_names[0]
+                        options["base"] = base
+                    if base is None:
+                        raise ValueError(
+                            "joint Gaussian likelihoods require base='<dataset>'"
+                        )
+                    if base not in self.dataset_names:
+                        raise ValueError(
+                            f"base dataset {base!r} is not present; choose one of "
+                            + ", ".join(self.dataset_names)
+                        )
+
+                    def prior_for(specification, dataset, default):
+                        if specification is None:
+                            return default
+                        if isinstance(specification, Mapping):
+                            try:
+                                return specification[dataset]
+                            except KeyError as error:
+                                raise ValueError(
+                                    f"missing flux prior for dataset {dataset!r}"
+                                ) from error
+                        return specification
+
+                    for dataset in self.dataset_names:
+                        if f"Fs_{dataset}" not in self.param_names:
+                            self.param(
+                                f"Fs_{dataset}",
+                                prior_for(source_prior, dataset, LogFlat()),
+                            )
+                        if f"Fb_{dataset}" not in self.param_names:
+                            self.param(
+                                f"Fb_{dataset}",
+                                prior_for(blend_prior, dataset, Flat()),
+                            )
+                    self._source_flux_chart = {
+                        "base": f"Fs_{base}",
+                        "names": tuple(
+                            f"Fs_{dataset}" for dataset in self.dataset_names
+                        ),
+                    }
 
                 built = LightCurveLikelihood(
                     self.data,
                     engine=self.engine,
                     physics=self.physics,
                     numerics=self.numerics,
-                    distribution=arg,
+                    likelihood=name,
                     **options,
                 )
                 self._pending_light_curve = built
@@ -206,6 +292,11 @@ class Model:
         return self.add_engine(arg, priority=priority)
 
     def add_engine(self, component, *, priority=100):
+        if getattr(component, "likelihood", None) == "gaussian":
+            self._source_flux_chart = {
+                "base": f"Fs_{component.base}",
+                "names": tuple(f"Fs_{dataset.name}" for dataset in component.data),
+            }
         self._terms.append(_ObjectTerm(component, priority=priority))
         return component
 
