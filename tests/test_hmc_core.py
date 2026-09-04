@@ -8,6 +8,8 @@ import jax.numpy as jnp
 
 import moasarc
 from moasarc.parameterization import (
+    _TEHubBlock,
+    build_parameterization,
     fit_conditional_parallax,
     galactic_tangent_basis,
 )
@@ -509,3 +511,168 @@ def test_numpyro_nuts_smoke():
     )["x"] == pytest.approx(1.0)
     assert abs(float(np.mean(result.samples["x"])) - 1.5) < 0.25
     assert result.divergences == 0
+
+
+def _te_hub_model(*, q_prior, rho_prior, u0_prior=None):
+    model = moasarc.BayesModel()
+    model.prior("tE", moasarc.LogUniform(1.0, 100.0))
+    model.prior("u0", u0_prior or moasarc.Normal(0.0, 0.5))
+    model.prior("rho", rho_prior)
+    model.prior("q", q_prior)
+
+    @model.likelihood
+    def likelihood(tE, u0, rho, q):
+        return -0.5 * (tE - 20.0) ** 2 - 0.5 * (u0 / 0.1) ** 2 - jnp.log(rho) - jnp.log(q)
+
+    return model
+
+
+def test_te_hub_activates_and_couples_te_with_all_companions():
+    model = _te_hub_model(
+        q_prior=moasarc.Uniform(0.0, 1.0),
+        rho_prior=moasarc.LogUniform(1e-4, 1e-1),
+    )
+    target = model.compile(
+        initial_values={"tE": 20.0, "u0": 0.05, "rho": 0.01, "q": 0.3}
+    )
+    blocks = [block for block in target.parameterization.blocks if isinstance(block, _TEHubBlock)]
+    assert len(blocks) == 1
+    hub = blocks[0]
+    assert hub.names == ("tE", "u0", "rho", "q")
+    modes = {entry["name"]: entry["mode"] for entry in hub.metadata()["companions"]}
+    # u0 is signed/Normal -> couples linearly; rho is LogUniform (bounded, log
+    # domain) -> log_bounded; q is Uniform (bounded, linear domain) ->
+    # linear_bounded.  All three distinct "no hard cut" families exercised at
+    # once.
+    assert modes == {"u0": "linear", "rho": "log_bounded", "q": "linear_bounded"}
+
+
+def test_te_hub_jacobian_is_exact_across_mixed_companion_modes():
+    model = _te_hub_model(
+        q_prior=moasarc.Uniform(0.0, 1.0),
+        rho_prior=moasarc.LogUniform(1e-4, 1e-1),
+    )
+    target = model.compile(
+        initial_values={"tE": 20.0, "u0": 0.05, "rho": 0.01, "q": 0.3}
+    )
+    sampled_names = ("tE", "u0", "rho", "q")
+
+    def decode_all(z):
+        values, _logdet = target.parameterization.decode(z)
+        return jnp.stack(tuple(jnp.asarray(values[name]) for name in sampled_names))
+
+    rng = np.random.default_rng(1)
+    for _ in range(5):
+        position = jnp.asarray(target.initial_position) + jnp.asarray(
+            rng.normal(scale=0.4, size=target.dimension)
+        )
+        _values, logdet = target.parameterization.decode(position)
+        jacobian = jax.jacrev(decode_all)(position)
+        assert float(logdet) == pytest.approx(
+            float(jnp.linalg.slogdet(jacobian)[1]), rel=1e-6
+        )
+
+
+def test_te_hub_bounded_companions_never_leave_their_declared_box():
+    model = _te_hub_model(
+        q_prior=moasarc.Uniform(0.0, 1.0),
+        rho_prior=moasarc.LogUniform(1e-4, 1e-1),
+    )
+    target = model.compile(
+        initial_values={"tE": 20.0, "u0": 0.05, "rho": 0.01, "q": 0.3}
+    )
+    # Sweep tE and the companion coordinates over a wide range: q must stay in
+    # (0, 1) and rho in (1e-4, 1e-1) with no discontinuity ("hard cut") as tE
+    # moves the coupling shears the pre-sigmoid argument, it never breaches the
+    # user's declared interval.
+    for z_hub in np.linspace(-3.0, 3.0, 7):
+        for z_q in np.linspace(-8.0, 8.0, 5):
+            for z_rho in np.linspace(-8.0, 8.0, 5):
+                position = jnp.asarray([z_hub, 0.0, z_rho, z_q])
+                values, _logdet = target.parameterization.decode(position)
+                assert 0.0 < float(values["q"]) < 1.0
+                assert 1e-4 < float(values["rho"]) < 1e-1
+                assert np.isfinite(float(values["tE"]))
+
+
+def test_te_hub_encode_decode_roundtrip():
+    model = _te_hub_model(
+        q_prior=moasarc.LogFlat(),
+        rho_prior=moasarc.LogFlat(),
+    )
+    target = model.compile(
+        initial_values={"tE": 20.0, "u0": 0.05, "rho": 0.01, "q": 0.3}
+    )
+    physical = {"tE": 35.0, "u0": -0.2, "rho": 0.02, "q": 0.15}
+    position = target.encode(physical)
+    decoded = target.decode(position)
+    for name, value in physical.items():
+        assert decoded[name] == pytest.approx(value, rel=1e-6)
+    assert target.check_gradients(position).finite
+
+
+def test_te_hub_preserves_the_declared_prior_exactly():
+    # The hub only changes the sampler coordinate; the physical parameter's
+    # log-prior density (and hence the target log-density at any physical
+    # point) must be identical to what a direct, un-hub-coupled evaluation of
+    # the same priors and likelihood would give.
+    model = _te_hub_model(
+        q_prior=moasarc.LogFlat(),
+        rho_prior=moasarc.LogFlat(),
+    )
+    target = model.compile(
+        initial_values={"tE": 20.0, "u0": 0.05, "rho": 0.01, "q": 0.3}
+    )
+    physical = {"tE": 22.0, "u0": -0.03, "rho": 0.008, "q": 0.25}
+    position = target.encode(physical)
+    log_density = float(target.log_density(position))
+
+    priors = {parameter.name: parameter.prior for parameter in model._parameters}
+    expected_prior_mass = sum(
+        float(priors[name].jax_log_prob(value)) for name, value in physical.items()
+    )
+    _values, logdet = target.parameterization.decode(jnp.asarray(position))
+    expected_likelihood = float(
+        -0.5 * (physical["tE"] - 20.0) ** 2
+        - 0.5 * (physical["u0"] / 0.1) ** 2
+        - math.log(physical["rho"])
+        - math.log(physical["q"])
+    )
+    assert log_density == pytest.approx(
+        expected_prior_mass + expected_likelihood + float(logdet), rel=1e-6
+    )
+
+
+def test_te_hub_galactic_prior_forces_log_pairing_for_rho_and_q_only():
+    model = moasarc.BayesModel()
+    model.prior("tE", moasarc.LogUniform(1.0, 100.0))
+    model.prior("u0", moasarc.Normal(0.0, 0.5))
+    model.prior("rho", moasarc.Flat())
+    model.prior("q", moasarc.Flat())
+    initial = {"tE": 20.0, "u0": 0.05, "rho": 0.01, "q": 0.3}
+
+    plan = build_parameterization(
+        model._parameters,
+        config=moasarc.ParameterizationConfig(),
+        initial_values=initial,
+        has_galactic_prior=True,
+    )
+    hub = next(block for block in plan.blocks if isinstance(block, _TEHubBlock))
+    modes = {entry["name"]: entry["mode"] for entry in hub.metadata()["companions"]}
+    # GAPMOE forces log-pairing for the positive-domain companions (rho, q)
+    # even though they were declared Flat, but never for u0 (signed).
+    assert modes == {"u0": "linear", "rho": "log", "q": "log"}
+
+    plan_no_gapmoe = build_parameterization(
+        model._parameters,
+        config=moasarc.ParameterizationConfig(),
+        initial_values=initial,
+        has_galactic_prior=False,
+    )
+    hub_no_gapmoe = next(
+        block for block in plan_no_gapmoe.blocks if isinstance(block, _TEHubBlock)
+    )
+    modes_no_gapmoe = {
+        entry["name"]: entry["mode"] for entry in hub_no_gapmoe.metadata()["companions"]
+    }
+    assert modes_no_gapmoe == {"u0": "linear", "rho": "linear", "q": "linear"}

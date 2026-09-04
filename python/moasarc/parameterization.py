@@ -102,7 +102,7 @@ class _Block:
     def dimension(self):
         return len(self.coordinate_names)
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         raise NotImplementedError
 
     def encode(self, values: Mapping[str, float]):
@@ -117,7 +117,7 @@ class _IdentityBlock(_Block):
         self.names = (name,)
         self.coordinate_names = (f"z_{name}",)
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax.numpy as jnp
 
         return {self.names[0]: coordinates[0]}, jnp.asarray(0.0)
@@ -136,7 +136,7 @@ class _AffineBlock(_Block):
         self.center = float(center)
         self.scale = float(scale)
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax.numpy as jnp
 
         value = self.center + self.scale * coordinates[0]
@@ -161,7 +161,7 @@ class _LogBlock(_Block):
         self.center = float(center)
         self.scale = float(scale)
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax.numpy as jnp
 
         log_value = self.center + self.scale * coordinates[0]
@@ -221,7 +221,7 @@ class _SourceFluxRatioBlock(_Block):
             ),
         )
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax.numpy as jnp
 
         log_reference = self.log_reference_center + coordinates[0]
@@ -270,7 +270,7 @@ class _IntervalBlock(_Block):
         self.lower = float(lower)
         self.upper = float(upper)
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax
         import jax.numpy as jnp
 
@@ -308,7 +308,7 @@ class _LogIntervalBlock(_Block):
         self.log_lower = math.log(float(lower))
         self.log_upper = math.log(float(upper))
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax
         import jax.numpy as jnp
 
@@ -363,7 +363,7 @@ class _LBLogPolarBlock(_Block):
         self.angle_cut = phi - math.pi
         self.eta_scale = 0.5
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax
         import jax.numpy as jnp
 
@@ -442,7 +442,7 @@ class _LBConditionalBlock(_Block):
         self.coordinate_names = ("pi_conditional_z", "pi_phi_lb_logit")
         self.model = model
 
-    def decode(self, coordinates):
+    def decode(self, coordinates, values):
         import jax
         import jax.numpy as jnp
 
@@ -491,6 +491,256 @@ class _LBConditionalBlock(_Block):
         return self.model.metadata()
 
 
+_TE_HUB_NAME = "tE"
+_TE_HUB_COMPANION_NAMES = ("u0", "rho", "q")
+
+
+def _te_hub_companion_mode(prior, *, force_log=False):
+    """Pick the coordinate family for a tE-hub companion from its own prior.
+
+    Mirrors ``_scalar_block``'s dispatch: a log-domain prior (``LogFlat``,
+    ``LogUniform``, or ``optimizer_transform == 'log'``) pairs with tE
+    multiplicatively in log-space; anything else pairs linearly.  Bounded
+    priors keep their own hard interval -- see ``_TEHubBlock`` -- so there is
+    no hard cut regardless of tE.  ``force_log`` (set for an active galactic
+    prior / GAPMOE, whose flow is defined over log(q), log(s), ...) only
+    promotes an *unbounded* prior (``Flat``/``Normal``) to the log family; a
+    bounded prior's declared box is never reinterpreted.
+    """
+
+    if isinstance(prior, LogFlat):
+        return "log"
+    if isinstance(prior, LogUniform):
+        return "log_bounded"
+    if isinstance(prior, Uniform):
+        return "linear_bounded"
+    if isinstance(prior, (Flat, Normal)):
+        return "log" if force_log else "linear"
+    lower, upper = map(float, prior.bounds())
+    is_log = getattr(prior, "optimizer_transform", "identity") == "log"
+    if math.isfinite(lower) and math.isfinite(upper):
+        if is_log and lower <= 0.0:
+            raise ValueError("log-domain prior has nonpositive bounds")
+        return "log_bounded" if is_log else "linear_bounded"
+    return "log" if (is_log or force_log) else "linear"
+
+
+class _TEHubBlock(_Block):
+    """Couples tE with its classically degenerate companions.
+
+    Each companion X keeps exactly the prior the user declared -- only the
+    *sampler coordinate* changes.  A companion pairs with the hub either
+    multiplicatively in log-space (``log(tE * X)``, for positive/log-domain
+    X such as rho, q, or a reference source flux) or linearly (``tE * X``,
+    for signed/linear-domain X such as u0).  These are the classic Gould
+    t_eff / t_star invariants: they are far better constrained by the data
+    than tE and X separately, so fixing them as sampler coordinates removes
+    most of the tE/u0/rho/q degeneracy before any Fisher whitening runs.
+
+    Bounded (``Uniform``/``LogUniform``) companions keep their own hard
+    interval exactly -- coupling only shifts *where inside that fixed
+    interval* the coordinate lands as tE moves (a shear of the pre-sigmoid
+    argument), so the physical value can never leave its declared bounds and
+    there is no discontinuity ("hard cut") introduced by the coupling.
+
+    See docs/core-design.md section 10 phase 2.
+    """
+
+    def __init__(self, hub_name, hub_initial, companions):
+        # companions: sequence of (name, prior, initial, force_log).
+        self.names = (hub_name,) + tuple(
+            name for name, _prior, _initial, _force_log in companions
+        )
+        self._hub_name = hub_name
+        hub_initial = float(hub_initial)
+        if not math.isfinite(hub_initial) or hub_initial <= 0.0:
+            raise ValueError(f"initial {hub_name} must be finite and positive")
+        self._hub_center = math.log(hub_initial)
+        coordinate_names = [f"z_hub_log_{hub_name}"]
+        self._companions = []
+        for name, prior, initial, force_log in companions:
+            initial = float(initial)
+            if not math.isfinite(initial):
+                raise ValueError(f"initial {name} must be finite")
+            mode = _te_hub_companion_mode(prior, force_log=force_log)
+            entry = {"name": name, "mode": mode}
+            if mode == "linear":
+                entry["center"] = hub_initial * initial
+                coordinate_names.append(f"z_hub_{name}")
+            elif mode == "log":
+                if initial <= 0.0:
+                    raise ValueError(f"initial {name} must be positive")
+                entry["center"] = self._hub_center + math.log(initial)
+                coordinate_names.append(f"z_hub_log_{name}")
+            else:
+                lower, upper = map(float, prior.bounds())
+                if mode == "log_bounded":
+                    if lower <= 0.0:
+                        raise ValueError(f"{name} log-domain bounds must be positive")
+                    lower, upper = math.log(lower), math.log(upper)
+                    if initial <= 0.0:
+                        raise ValueError(f"initial {name} must be positive")
+                    natural_initial = math.log(initial)
+                else:
+                    natural_initial = initial
+                span = upper - lower
+                if not lower < natural_initial < upper:
+                    raise ValueError(
+                        f"initial {name} must be strictly inside its declared bounds"
+                    )
+                probability = (natural_initial - lower) / span
+                logit_initial = math.log(probability) - math.log1p(-probability)
+                entry["lower"] = lower
+                entry["span"] = span
+                # Chosen so z=0 at the hub's own initial value reproduces the
+                # companion's physical initial value exactly.
+                entry["shift"] = logit_initial + self._hub_center
+                coordinate_names.append(f"z_hub_bounded_{name}")
+            self._companions.append(entry)
+        self.coordinate_names = tuple(coordinate_names)
+
+    def decode(self, coordinates, values):
+        import jax
+        import jax.numpy as jnp
+
+        log_hub = self._hub_center + coordinates[0]
+        hub_value = jnp.exp(log_hub)
+        result = {self._hub_name: hub_value}
+        logdet = log_hub
+        for index, entry in enumerate(self._companions, start=1):
+            z = coordinates[index]
+            mode = entry["mode"]
+            if mode == "linear":
+                combo = entry["center"] + z
+                value = combo / hub_value
+                logdet = logdet - log_hub
+            elif mode == "log":
+                combo = entry["center"] + z
+                value = jnp.exp(combo - log_hub)
+                logdet = logdet + (combo - log_hub)
+            else:
+                argument = z - log_hub + entry["shift"]
+                probability = jax.nn.sigmoid(argument)
+                natural = entry["lower"] + entry["span"] * probability
+                term = (
+                    math.log(entry["span"])
+                    + jax.nn.log_sigmoid(argument)
+                    + jax.nn.log_sigmoid(-argument)
+                )
+                if mode == "log_bounded":
+                    value = jnp.exp(natural)
+                    logdet = logdet + natural + term
+                else:
+                    value = natural
+                    logdet = logdet + term
+            result[entry["name"]] = value
+        return result, logdet
+
+    def encode(self, values):
+        hub_value = float(values[self._hub_name])
+        if not math.isfinite(hub_value) or hub_value <= 0.0:
+            raise ValueError(f"{self._hub_name} must be finite and positive")
+        log_hub = math.log(hub_value)
+        coordinates = [log_hub - self._hub_center]
+        for entry in self._companions:
+            name = entry["name"]
+            value = float(values[name])
+            mode = entry["mode"]
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+            if mode == "linear":
+                coordinates.append(hub_value * value - entry["center"])
+            elif mode == "log":
+                if value <= 0.0:
+                    raise ValueError(f"{name} must be positive")
+                coordinates.append((log_hub + math.log(value)) - entry["center"])
+            else:
+                natural = math.log(value) if mode == "log_bounded" else value
+                lower, span = entry["lower"], entry["span"]
+                if not lower < natural < lower + span:
+                    raise ValueError(
+                        f"{name} must be strictly inside its declared bounds"
+                    )
+                probability = (natural - lower) / span
+                logit = math.log(probability) - math.log1p(-probability)
+                coordinates.append(logit + log_hub - entry["shift"])
+        return np.asarray(coordinates)
+
+    def metadata(self):
+        return {
+            "kind": "te_hub",
+            "physical": list(self.names),
+            "hub": self._hub_name,
+            "companions": [dict(entry) for entry in self._companions],
+        }
+
+
+class _HubFluxRatioBlock(_Block):
+    """Log-ratio coordinates for source fluxes whose reference is produced
+    by a tE-hub companion elsewhere in the plan (see ``_TEHubBlock``)."""
+
+    def __init__(self, other_names, reference_name, initial):
+        self.names = tuple(other_names)
+        self.reference_name = reference_name
+        reference = float(initial[reference_name])
+        if not math.isfinite(reference) or reference <= 0.0:
+            raise ValueError(f"initial {reference_name} must be finite and positive")
+        invalid = [
+            name
+            for name in self.names
+            if not math.isfinite(float(initial[name])) or float(initial[name]) <= 0.0
+        ]
+        if invalid:
+            raise ValueError(
+                "initial source fluxes must be finite and positive: "
+                + ", ".join(invalid)
+            )
+        self.log_ratio_centers = {
+            name: math.log(float(initial[name]) / reference) for name in self.names
+        }
+        self.coordinate_names = tuple(
+            f"z_log_ratio_{name}_to_{reference_name}" for name in self.names
+        )
+
+    def decode(self, coordinates, values):
+        import jax.numpy as jnp
+
+        log_reference = jnp.log(values[self.reference_name])
+        result = {}
+        log_values = []
+        for index, name in enumerate(self.names):
+            log_value = (
+                log_reference + self.log_ratio_centers[name] + coordinates[index]
+            )
+            result[name] = jnp.exp(log_value)
+            log_values.append(log_value)
+        if not log_values:
+            return result, jnp.asarray(0.0)
+        return result, jnp.sum(jnp.stack(log_values))
+
+    def encode(self, values):
+        reference = float(values[self.reference_name])
+        if not math.isfinite(reference) or reference <= 0.0:
+            raise ValueError(f"{self.reference_name} must be finite and positive")
+        coordinates = []
+        for name in self.names:
+            value = float(values[name])
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+            coordinates.append(
+                math.log(value / reference) - self.log_ratio_centers[name]
+            )
+        return np.asarray(coordinates)
+
+    def metadata(self):
+        return {
+            "kind": "hub_source_flux_ratios",
+            "physical": list(self.names),
+            "reference": self.reference_name,
+            "log_ratio_centers": dict(self.log_ratio_centers),
+        }
+
+
 class ParameterizationPlan:
     """Concrete built-in mapping from sampler coordinates to physical values."""
 
@@ -535,7 +785,7 @@ class ParameterizationPlan:
         cursor = 0
         for block in self.blocks:
             decoded, block_logdet = block.decode(
-                position[cursor:cursor + block.dimension]
+                position[cursor:cursor + block.dimension], values
             )
             values.update(decoded)
             logdet = logdet + block_logdet
@@ -609,11 +859,11 @@ def _prior_initial(prior):
     return 0.0
 
 
-def _scalar_block(parameter):
+def _scalar_block(parameter, *, force_log=False):
     prior = parameter.prior
     name = parameter.name
     if isinstance(prior, Normal):
-        return _AffineBlock(name, prior.mean, prior.sigma)
+        return _LogBlock(name) if force_log else _AffineBlock(name, prior.mean, prior.sigma)
     if isinstance(prior, LogUniform):
         return _LogIntervalBlock(name, prior.lower, prior.upper)
     if isinstance(prior, Uniform):
@@ -621,7 +871,7 @@ def _scalar_block(parameter):
     if isinstance(prior, LogFlat):
         return _LogBlock(name)
     if isinstance(prior, Flat):
-        return _IdentityBlock(name)
+        return _LogBlock(name) if force_log else _IdentityBlock(name)
 
     lower, upper = map(float, prior.bounds())
     is_log = getattr(prior, "optimizer_transform", "identity") == "log"
@@ -631,7 +881,7 @@ def _scalar_block(parameter):
                 raise ValueError(f"log-domain prior for {name!r} has nonpositive bounds")
             return _LogIntervalBlock(name, lower, upper)
         return _IntervalBlock(name, lower, upper)
-    if is_log:
+    if is_log or force_log:
         return _LogBlock(name)
     return _IdentityBlock(name)
 
@@ -645,6 +895,7 @@ def build_parameterization(
     initial_values: Mapping[str, float] | None = None,
     source_flux_chart: Mapping[str, Any] | None = None,
     whitening=None,
+    has_galactic_prior=False,
 ):
     """Build the concrete plan selected by moasarc's supported options."""
 
@@ -655,6 +906,7 @@ def build_parameterization(
             "use orbit='auto' or 'linear' for the current HMC core"
         )
     names = [parameter.name for parameter in parameters]
+    parameter_by_name = {parameter.name: parameter for parameter in parameters}
     initial = {parameter.name: _prior_initial(parameter.prior) for parameter in parameters}
     if initial_values:
         initial.update({name: float(value) for name, value in initial_values.items()})
@@ -687,7 +939,6 @@ def build_parameterization(
                 "source-flux chart requires sampled parameters: "
                 + ", ".join(missing)
             )
-        parameter_by_name = {parameter.name: parameter for parameter in parameters}
         for name in source_flux_names:
             lower, upper = map(float, parameter_by_name[name].prior.bounds())
             if lower < 0.0 or math.isfinite(upper):
@@ -701,8 +952,59 @@ def build_parameterization(
                 raise ValueError(
                     f"source flux {name!r} must use a log-domain prior"
                 )
+
+    # Mandatory tE-hub: whenever tE and at least one of its classically
+    # degenerate companions (u0, rho, q) are sampled, replace their
+    # independent coordinates with the tE-invariant combinations (t_eff =
+    # tE*u0, tE*rho, tE*q, ...).  When a joint source-flux chart is also
+    # present, its reference coordinate is folded in too (log(tE*Fs_ref));
+    # the other datasets' log-ratio coordinates are untouched.  See
+    # docs/core-design.md section 10 phase 2.
+    hub_companion_names = tuple(
+        name for name in _TE_HUB_COMPANION_NAMES if name in names
+    )
+    hub_active = _TE_HUB_NAME in names and bool(hub_companion_names)
+    hub_names = {_TE_HUB_NAME, *hub_companion_names} if hub_active else set()
+    hub_flux_reference = (
+        source_flux_reference if hub_active and source_flux_chart is not None else None
+    )
+    hub_group = hub_names | (set(source_flux_names) if hub_flux_reference else set())
+
     for parameter in parameters:
         if parameter.name in skipped:
+            continue
+        if hub_active and parameter.name in hub_group:
+            companions = [
+                (
+                    name,
+                    parameter_by_name[name].prior,
+                    initial[name],
+                    has_galactic_prior and name in ("rho", "q"),
+                )
+                for name in hub_companion_names
+            ]
+            if hub_flux_reference is not None:
+                companions.append(
+                    (
+                        hub_flux_reference,
+                        parameter_by_name[hub_flux_reference].prior,
+                        initial[hub_flux_reference],
+                        True,
+                    )
+                )
+            blocks.append(
+                _TEHubBlock(_TE_HUB_NAME, initial[_TE_HUB_NAME], companions)
+            )
+            skipped.update(hub_names)
+            if hub_flux_reference is not None:
+                skipped.update(source_flux_names)
+                other = tuple(
+                    name for name in source_flux_names if name != hub_flux_reference
+                )
+                if other:
+                    blocks.append(
+                        _HubFluxRatioBlock(other, hub_flux_reference, initial)
+                    )
             continue
         if parameter.name in source_flux_names:
             blocks.append(

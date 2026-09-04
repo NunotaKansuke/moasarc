@@ -189,6 +189,7 @@ class CompiledTarget:
             initial_values=effective_initial,
             source_flux_chart=getattr(model, "_source_flux_chart", None),
             whitening=whitening,
+            has_galactic_prior=model._galactic_prior_term is not None,
         )
         # Materialize once so invalid initial values fail at compile time rather
         # than only when NUTS first asks for its initial position.

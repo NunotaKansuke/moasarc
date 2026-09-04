@@ -88,11 +88,29 @@ MB21333 `PARAM_NAMES = [d_t0, d_logtE, d_u0, d_logq, d_logs, d_logrho, d_alpha]`
 moasarc 対応：
 
 - `t0` → `_IdentityBlock`（location）
-- `tE`, `q`, `s`, `rho` → `_LogBlock`（scale、Jacobian `-Σ log`）
+- `s` → 宣言された prior の型で `_LogBlock` / `_IdentityBlock` を自動選択（Flat/Normal
+  時に GAPMOE 有効なら強制 log、`_scalar_block(force_log=...)`）
 - `alpha` → `_IdentityBlock` または周期を意識するなら `_LBLogPolarBlock` 相当
-- `u0` → 既定は `_LogBlock`。MB21333 の `tE_u0` チャート（`tE*u0` を保つ摂動）は
-  `_AffineBlock` の 2×2 版として `_TeU0Block` を追加すると再現できる。
-  まずは独立 `log u0` で始め、`t0`–`tE`–`u0` の相関が warmup を潰す場合のみ導入。
+- `tE`, `u0`, `rho`, `q`（と参照ソースフラックス）→ **`_TEHubBlock`（tE-hub、必須）**。
+  `tE` と `u0`/`rho`/`q` が同時にサンプルされていれば無条件で発動し、Gould の
+  t_eff/t_star 不変量（`tE*u0`, `tE*rho`, `tE*q`, `log(tE*Fs_ref)`）をサンプラー座標に
+  据えて古典的な tE/u0/rho/q 退化を Fisher whitening の前段で解消する。各コンパニオンは
+  宣言された prior の**型のみ**で 4 種のモードに自動分岐する：
+  - `linear`（`Flat`/`Normal`、符号あり）：`combo = tE*X` を座標にする。
+  - `log`（`LogFlat`、正値）：`combo = log(tE*X)`。GAPMOE 有効時は `rho`/`q` をこの
+    モードへ強制（参照フラックスは常にこのモード、`_SourceFluxRatioBlock` 系の
+    log-only 制約と整合）。`u0`（符号あり）は強制対象外。
+  - `linear_bounded`（`Uniform(lower,upper)`）：座標は sigmoid 引数を
+    `-log(tE)+shift` でシアーするだけで、宣言された箱を厳密に保つ（tE が動いても
+    ハードカットは発生しない）。
+  - `log_bounded`（`LogUniform(lower,upper)`）：同じシアー付き sigmoid を
+    `log(X)` に対して適用。
+  Jacobian はアローヘッド行列の余因子展開で厳密導出（`tE` 行が `z_logtE` 列にしか
+  非ゼロを持たないため、行列式は `log(tE) + Σ_i`（各コンパニオン単独の対角項）に
+  分解できる）。事前分布そのものは一切変更しない——変わるのはサンプラー座標と
+  その厳密な Jacobian 補正のみ。実装は `parameterization.py` の `_TEHubBlock` /
+  `_HubFluxRatioBlock`（フラックス参照が hub 経由になったデータセットの
+  log-ratio 座標）。テストは `tests/test_hmc_core.py` の `test_te_hub_*`。
 - parallax は既存の `direct` / `lb_logpolar` / `lb_conditional` チャートをそのまま使う。
 
 `coordinate0` は `_prior_initial` + 各項の `suggest_initial_values`（profile solve →
@@ -347,7 +365,7 @@ PB24160 から採るのはこの 2 点のみ：
 |---|---|---|---|
 | 0 | `likelihood("gaussian")` の `log_k_*` を `Flat()` → `Uniform(log 0.2, log 5.0)` に変更 + 挙動固定テスト（flux は `LogFlat`/`Flat` で座標上 flat、`_SourceFluxRatioBlock` の Jacobian、k は箱内フラット） | `photometry.py`, `model.py`, `tests/test_hmc_core.py` | ✅ 完了 |
 | 1 | HMC 尤度に入る曲線の輪郭 tol を強制硬化：`Numerics.hardened_for_hmc()` / `Numerics.for_hmc()`（未設定の `tol`→`3e-3`、`reltol`→`1e-3`）を追加し、`likelihood()` 経路のみ `_hmc_numerics()` / `_likelihood_terms()` で適用。`predict`/作図は user の `Numerics` を素通し。**k バウンドは `Numerics` に足さない**（数値精度オブジェクトに prior 境界を混ぜない ＝ 「サンプリング領域 vs 事前」混同の回避、`photometry(k_bounds=)` に一本化）。残：`_LcbinintCurve` の `finite_source`/輪郭マスク固定は lcbinint API 未調査で未着手、`engines.py._import_backend` の worktree fallback バグは既知・未修正（PYTHONPATH で回避中） | `physics.py`, `model.py`, `tests/test_hmc_core.py` | 🟡 tol 硬化のみ完了 |
-| 2 | `_TeU0Block`（`tE*u0` チャート）を parameterization に追加（オプション） | `parameterization.py` |
+| 2 | `_TEHubBlock`（tE-hub、`tE*u0`/`tE*rho`/`tE*q`/`log(tE*Fs_ref)` 不変量、**必須**）+ `_HubFluxRatioBlock`（hub 経由フラックス参照の log-ratio 座標）を parameterization に追加。事前分布は無変更、Jacobian のみ厳密補正（アローヘッド行列の余因子展開）。境界付き companion（`Uniform`/`LogUniform`）もシアー付き sigmoid でハードカット無しに対応。GAPMOE 有効時は `rho`/`q` を強制 log ペアリング | `parameterization.py`, `target.py`, `tests/test_hmc_core.py` | ✅ 完了 |
 | 3 | `_ResidualGPTerm`（common latent, tinygp quasisep, D 割り + `-Σ log D`）と `model.likelihood("gp", ...)` の実装。GP は Gaussian 尤度を **置換**（観測モデルそのもの）、`LightCurveLikelihood` を内部合成して曲線選択 / profile-solve 初期化 / mean 予測を再利用。kernel = `matern32`/`matern52`/`exp`/`sho`、GP hyper（`gp_log_amp`/`gp_log_scale`[/`gp_log_quality`]）は弱情報 `Normal`（§11）。`source_magnified`（既定 True、`D_i=Fs_i·A_i`）/`common_latent`（True のみ）/`jitter` オプション。連結時刻のソート順は build 時に静的計算（hot path に argsort なし・再コンパイル回避）。残：`activity_tau` 縮小は未実装（opt-in 予定） | `gp.py`（新規）, `model.py`, `tests/test_hmc_core.py` | 🟡 activity_tau 以外完了 |
 | 4 | `compute_fisher_transform(target, position)`（jitted target の autodiff Hessian → 固有値フロア射影 → `chol(M^-1)` 下三角）+ `ParameterizationPlan.whitening`（`_WhitenBlock` 相当のプラン先頭線形前処理 `z = centre + L·w`、logdet = `Σ log|diag L|`、既定 None で挙動不変）+ `NUTS.run()` の Fisher pilot（`NUTSConfig.fisher_pilot=True`、pilot 中央値位置で Fisher 計算 → whitening 付きで production 再コンパイル、gradient 有限性を probe してから採用、失敗時 None にフォールバック）。full FD Hessian は取らない（PB24160 OOM 教訓） | `parameterization.py`, `hmc.py`, `target.py`, `model.py`, `tests/test_hmc_core.py` | 🟡 単一ブロック whitening 完了、LC/flux・GP のブロック対角分割は未実装（現状フル autodiff Hessian で足りている） |
 | 5 | PB24160 PRIME H/J を使った E2E スモーク（`tests/test_pb24160_e2e.py`、`@pytest.mark.slow` で既定除外＝`addopts = -m 'not slow'`）。champion 中央値で幾何を固定、t0/tE/u0 に実 prior、1 チェーン warmup12/samples12 + Fisher pilot、`fisher-pilot` role の存在・サンプル有限性・発散率 < 0.5・t0 が champion ±0.5 を検証。H を 4:1 間引き＋`max_tree_depth=5` で ~30s。データ欠如時は skip（`PB24160_DATA` env で上書き可） | `tests/test_pb24160_e2e.py`（新規）, `pyproject.toml` | ✅ 完了（`-m slow` で ~30s パス） |
@@ -358,7 +376,6 @@ Phase 0–1 は既存挙動の固定と数値ガードなので低リスク。Ph
 
 ## 11. 未解決 / 要確認
 
-- `_TeU0Block` を入れるか（`t0`–`tE`–`u0` 相関次第、まず無しで試す）
 - Fisher をブロック対角のどこで切るか（LC+flux / GP / theta_star の 3 ブロック案）
 - k の箱レンジ（MB21333 の 0.2–5 を踏襲で良いか、赤外で広げるか）
 - `source_magnified` GP をデフォルト ON/OFF どちらにするか（小データは OFF 推奨）
