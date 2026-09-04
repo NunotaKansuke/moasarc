@@ -81,6 +81,11 @@ class LightCurveLikelihood:
     @property
     def required_parameters(self):
         physical = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
+        orbital_motion = self.microlensing.orbital_motion
+        if orbital_motion == "circular":
+            physical = physical + ("w1", "w2", "w3")
+        elif orbital_motion == "kepler":
+            physical = physical + ("w1", "w2", "w3", "szs", "ar")
         return (
             physical
             + self.required_flux_parameters

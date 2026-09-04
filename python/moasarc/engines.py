@@ -125,7 +125,7 @@ def _import_backend(module_name):
     )
 
 
-def _require_static_binary_single(microlensing, engine):
+def _require_static_binary_single(microlensing, engine, *, allow_orbital_motion=False):
     unsupported = []
     if microlensing.lens != "binary":
         unsupported.append(f"lens={microlensing.lens!r}")
@@ -133,7 +133,7 @@ def _require_static_binary_single(microlensing, engine):
         unsupported.append(f"source={microlensing.source!r}")
     if microlensing.parallax:
         unsupported.append("parallax=True")
-    if microlensing.orbital_motion != "static":
+    if not allow_orbital_motion and microlensing.orbital_motion != "static":
         unsupported.append(f"orbital_motion={microlensing.orbital_motion!r}")
     if microlensing.xallarap != "none":
         unsupported.append(f"xallarap={microlensing.xallarap!r}")
@@ -145,10 +145,25 @@ def _require_static_binary_single(microlensing, engine):
 
 
 class _VbmCurve:
+    """VBM-backed magnification.
+
+    ``BinaryLightCurve``/``BinaryLightCurveOrbital``/``BinaryLightCurveKepler``
+    are three call sites into the *same* batched contour kernel
+    (``AutodiffVBM._binary_curve`` / ``binary_mag_from_trajectory``); the
+    static path just broadcasts a scalar separation across ``times.shape``
+    where the orbital paths compute a per-epoch ``sep(t)`` array first. So
+    routing to an orbital-motion mode here costs no extra engine calls and no
+    extra JIT graphs beyond the trajectory precompute itself -- moasarc owns
+    only which parameters feed the trajectory, never a per-epoch dispatch
+    loop. Full annual parallax (``pai1``/``pai2``) stays unsupported for now;
+    the orbital paths still need target coordinates internally, so a fixed
+    placeholder is set and ``pai1 = pai2 = 0`` makes it physically inert.
+    """
+
     name = "vbm"
 
     def __init__(self, microlensing, numerics):
-        _require_static_binary_single(microlensing, self.name)
+        _require_static_binary_single(microlensing, self.name, allow_orbital_motion=True)
         module = _import_backend("autodiff_vbm")
         self._curve = module.AutodiffVBM()
         if numerics.tol is not None:
@@ -157,6 +172,9 @@ class _VbmCurve:
             self._curve.RelTol = float(numerics.reltol)
         self._curve.grad_tol = numerics.grad_tol
         self._finite_source = numerics.finite_source
+        self._orbital_motion = microlensing.orbital_motion
+        if self._orbital_motion != "static":
+            self._curve.SetObjectCoordinates("00:00:00.00 00:00:00.0")
 
     def magnification(self, times, values):
         import jax.numpy as jnp
@@ -168,19 +186,27 @@ class _VbmCurve:
             self._curve.finite_mask = jnp.zeros(times.shape, dtype=bool)
         else:
             self._curve.finite_mask = None
-        parameters = jnp.asarray(
-            (
-                jnp.log(values["s"]),
-                jnp.log(values["q"]),
-                values["u0"],
-                values["alpha"],
-                jnp.log(values["rho"]),
-                jnp.log(values["tE"]),
-                values["t0"],
-            ),
-            dtype=jnp.float64,
+        base = (
+            jnp.log(values["s"]),
+            jnp.log(values["q"]),
+            values["u0"],
+            values["alpha"],
+            jnp.log(values["rho"]),
+            jnp.log(values["tE"]),
+            values["t0"],
         )
-        return self._curve.BinaryLightCurve(parameters, times)[0]
+        if self._orbital_motion == "static":
+            parameters = jnp.asarray(base, dtype=jnp.float64)
+            return self._curve.BinaryLightCurve(parameters, times)[0]
+        zero = jnp.asarray(0.0, dtype=jnp.float64)
+        orbital = base + (zero, zero, values["w1"], values["w2"], values["w3"])
+        if self._orbital_motion == "circular":
+            parameters = jnp.asarray(orbital, dtype=jnp.float64)
+            return self._curve.BinaryLightCurveOrbital(parameters, times)[0]
+        parameters = jnp.asarray(
+            orbital + (values["szs"], values["ar"]), dtype=jnp.float64
+        )
+        return self._curve.BinaryLightCurveKepler(parameters, times)[0]
 
 
 class _LcbinintCurve:

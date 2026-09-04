@@ -359,3 +359,73 @@ def test_galactic_prior_requires_theta_star_and_joint_photometry():
     model.likelihood("gaussian")
     with pytest.raises(ValueError, match="theta_star"):
         model.compile()
+
+
+def test_vbm_orbital_motion_reduces_to_static_at_zero_rates():
+    times = jnp.linspace(-0.12, 0.12, 5)
+    static = moasarc.MicrolensModel(lens="binary", source="single")
+    circular = moasarc.MicrolensModel(
+        lens="binary", source="single", orbital_motion="circular", t_ref=0.0
+    )
+    static_mag = _real_magnification("vbm", times, PARAMETERS, microlensing=static)
+    zero_rates = {**PARAMETERS, "w1": 0.0, "w2": 0.0, "w3": 0.0}
+    circular_mag = _real_magnification(
+        "vbm", times, zero_rates, microlensing=circular
+    )
+    np.testing.assert_allclose(static_mag, circular_mag, atol=1.0e-10)
+
+    moving_rates = {**PARAMETERS, "w1": 0.05, "w2": 0.02, "w3": 0.0}
+    moving_mag = _real_magnification("vbm", times, moving_rates, microlensing=circular)
+    assert not np.allclose(static_mag, moving_mag)
+
+    gradient = jax.grad(
+        lambda w1: jnp.sum(
+            _real_magnification(
+                "vbm", times, {**moving_rates, "w1": w1}, microlensing=circular
+            )
+        )
+    )(0.05)
+    assert jnp.isfinite(gradient)
+
+
+def test_vbm_kepler_orbital_motion_runs_and_is_differentiable():
+    times = jnp.linspace(-0.12, 0.12, 5)
+    kepler = moasarc.MicrolensModel(
+        lens="binary", source="single", orbital_motion="kepler", t_ref=0.0
+    )
+    kepler_values = {
+        **PARAMETERS, "w1": 0.05, "w2": 0.02, "w3": 0.01, "szs": 0.1, "ar": 0.6,
+    }
+    kepler_mag = _real_magnification("vbm", times, kepler_values, microlensing=kepler)
+    assert jnp.all(jnp.isfinite(kepler_mag))
+
+    gradient = jax.grad(
+        lambda ar: jnp.sum(
+            _real_magnification(
+                "vbm", times, {**kepler_values, "ar": ar}, microlensing=kepler
+            )
+        )
+    )(0.6)
+    assert jnp.isfinite(gradient)
+
+
+def test_orbital_motion_is_unsupported_on_lcbinint():
+    circular = moasarc.MicrolensModel(
+        lens="binary", source="single", orbital_motion="circular", t_ref=0.0
+    )
+    with pytest.raises(NotImplementedError, match="orbital_motion"):
+        moasarc.Engine("lcbinint").curve(microlensing=circular)
+
+
+def test_orbital_motion_extends_required_parameters():
+    times = np.linspace(-0.1, 0.1, 4)
+    data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
+    circular = moasarc.MicrolensModel(
+        lens="binary", source="single", orbital_motion="circular", t_ref=0.0
+    )
+    try:
+        model = moasarc.BayesModel(data=data, engine="vbm", microlensing=circular)
+        component = model.likelihood("profile")
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+    assert {"w1", "w2", "w3"}.issubset(component.required_parameters)

@@ -234,6 +234,48 @@ autodiff-vbm は `grad_tol`（エポックごとのヤコビアン誤差予算�
 `CompiledTarget` の `jnp.where(isfinite, total, -inf)` で NaN を安全に落とす。
 warmup 前に `check_gradients` を必須で 1 回走らせる。
 
+### 4.5 軌道運動（LOM）：エンジン内蔵の解析 orbital/Kepler パスに配線（実装済み）
+
+MB21333 driver の `lom_magnifications`（driver L1282）は軌道運動学
+（`microlux.circular_orbital_motion_3d` / `elliptic_lom_projected` で
+`s(t)`, `α(t)` を一括計算）と増光率計算を分離しつつ、**時刻ごとに変わる
+分離度ベクトルをそのまま 1 回のバッチ呼び出し**（native FFI の
+`binary_mag_from_trajectory`、または `jax.vmap`/`lax.map`）に渡す。
+「moasarc が運動学を持ち、低レベルエンジンは瞬時増光率だけ」という分割が
+オーバーヘッドを生まないのは、このバッチ呼び出しの形が静的レンズと
+1 回も変わらないから（`sep` がスカラーのブロードキャストか時刻依存配列かの
+違いだけ）。
+
+同じ設計は **すでに `autodiff_vbm` 自体に内蔵されている**：
+`AutodiffVBM.BinaryLightCurve`（静的）/ `BinaryLightCurveOrbital`（circular
+LOM）/ `BinaryLightCurveKepler`（full Kepler）はいずれも同じ
+`_binary_curve` / `binary_mag_from_trajectory` カーネルを呼ぶだけで、
+orbital 版は `circular_trajectory` / `kepler_trajectory`
+（`autodiff_vbm/_orbital.py`）が `sep(t)`/`y1(t)`/`y2(t)` を軌道要素から
+1回のバッチ計算で作ってから同じカーネルに渡す。つまり「moasarc が独自に
+運動学レイヤーを書く」必要はなく、**依存先のエンジンにすでにある解析
+orbital/Kepler パスへ配線するだけ**で済む（parallax はまだ未対応のまま
+`pai1=pai2=0` 固定でバイパス——`_require_coordinates` は座標が要るが
+`pai1/pai2=0` で物理的に無効化されるのでダミー座標を 1 回設定するだけ）。
+
+moasarc 側の対応：
+- `MicrolensModel.orbital_motion`（`"static"|"circular"|"kepler"`、
+  `t_ref` 必須）は既存フィールド。`_VbmCurve` が `orbital_motion` を見て
+  `BinaryLightCurve`/`Orbital`/`Kepler` を選ぶ（`engines.py`）。
+- 追加の物理パラメータは VBM 自身の命名を踏襲：circular は
+  `w1=(ds/dt)/s, w2=dα/dt, w3=(dsz/dt)/s`、kepler はさらに
+  `szs, ar`（VBMicrolensing の Kepler 規約と同じ）。ユーザーは
+  `model.prior("w1", ...)` のように他の物理パラメータと同様に宣言する
+  （moasarc は名前を要求するだけで、`gamma` のような特別な事前分布構造は
+  課さない）。`LightCurveLikelihood.required_parameters` が
+  `orbital_motion` に応じてこれらの名前を自動で要求する。
+- `lcbinint` エンジンは軌道運動未対応のまま（`_require_static_binary_single`
+  に `allow_orbital_motion=True` を渡すのは `_VbmCurve` のみ）。limb
+  darkening と軌道運動を同時に使う組み合わせは現時点で未サポート。
+- parallax（`parallax=True`）自体は引き続き未実装。GAPMOE（galactic prior
+  の具体的な密度モデル）も引き続き対象外——今回は「LOM だけ先に」という
+  明示的な優先順位に従った。
+
 ---
 
 ## 5. 残差 GP 層（common latent）
