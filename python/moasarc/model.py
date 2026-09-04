@@ -107,6 +107,7 @@ class BayesModel:
         self._photometry_spec = None
         self._likelihood_configured = False
         self._microlensing_curves = None
+        self._likelihood_curves = None
         self._galactic_prior_term = None
         self._theta_star_configured = False
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
@@ -127,6 +128,25 @@ class BayesModel:
             )
         return self._microlensing_curves
 
+    def _hmc_numerics(self):
+        """Contour tolerances used when a curve feeds the HMC likelihood.
+
+        ``predict``/plotting keep the user's ``Numerics`` verbatim; the
+        likelihood path hardens any unset tolerance to moasarc's HMC default
+        so a loose contour integral cannot silently corrupt the gradient.
+        """
+
+        return self.numerics.hardened_for_hmc()
+
+    def _likelihood_terms(self):
+        if self._likelihood_curves is None:
+            self._likelihood_curves = self.microlensing.curves(
+                self.data,
+                engine=self.engine,
+                numerics=self._hmc_numerics(),
+            )
+        return self._likelihood_curves
+
     def predict(self, values):
         """Return deterministic light-curve predictions without compiling HMC."""
 
@@ -140,14 +160,20 @@ class BayesModel:
         self,
         *,
         reference,
+        k_bounds=None,
     ):
         """Attach joint photometry using one reference dataset.
 
         The observed arrays remain owned by :class:`Event`.  This method only
         declares which dataset anchors the internal source-flux ratios.  The
         joint Gaussian likelihood supplies unbounded flat-in-log source-flux
-        priors, unbounded flat-in-linear blend priors, and its default error
-        scale internally.
+        priors and unbounded flat-in-linear blend priors internally.
+
+        The per-dataset error rescale ``k`` is sampled in ``log(k)`` under a
+        flat box prior.  ``k_bounds`` overrides its ``(k_min, k_max)``; the
+        bounds must straddle unity (``0 < k_min < 1 < k_max``).  The box is
+        deliberate insurance -- unlike the fluxes it is not made improper,
+        because an unbounded ``k`` degenerates with a residual GP.
         """
 
         from .photometry import _PhotometricNoise, _SourcePhotometry
@@ -163,9 +189,14 @@ class BayesModel:
         names = tuple(self.dataset_names)
         source = _SourcePhotometry(reference)
         source.validate(names)
+        if k_bounds is None:
+            noise = _PhotometricNoise()
+        else:
+            k_min, k_max = k_bounds
+            noise = _PhotometricNoise.sampled(k_min=k_min, k_max=k_max)
         self._photometry_spec = {
             "source": source,
-            "noise": _PhotometricNoise(),
+            "noise": noise,
         }
         return self
 
@@ -446,9 +477,9 @@ class BayesModel:
                         self.data,
                         engine=self.engine,
                         microlensing=self.microlensing,
-                        numerics=self.numerics,
+                        numerics=self._hmc_numerics(),
                         likelihood=name,
-                        curves=self._microlensing_terms(),
+                        curves=self._likelihood_terms(),
                     )
                 else:
                     if photometry is None or photometry["source"] is None:
@@ -477,11 +508,11 @@ class BayesModel:
                         self.data,
                         engine=self.engine,
                         microlensing=self.microlensing,
-                        numerics=self.numerics,
+                        numerics=self._hmc_numerics(),
                         likelihood=name,
                         reference=source.reference,
                         _noise=photometry["noise"],
-                        curves=self._microlensing_terms(),
+                        curves=self._likelihood_terms(),
                     )
                 self._pending_light_curve = built
             self._likelihood_configured = True

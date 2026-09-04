@@ -137,6 +137,109 @@ def test_lb_logpolar_chart_is_single_turn_and_has_the_correct_jacobian():
     np.testing.assert_allclose(roundtrip, position, rtol=2e-6, atol=2e-6)
 
 
+def _joint_gaussian_model(k_bounds=None):
+    times = np.linspace(-0.15, 0.15, 6)
+    event = moasarc.Event("flux-priors")
+    for name in ("I", "H"):
+        event.add(
+            moasarc.LightCurveData(
+                times, np.ones(times.size), np.full(times.size, 0.03), name=name
+            )
+        )
+    model = moasarc.BayesModel(event=event, engine="vbm")
+    model.prior("t0", moasarc.Normal(0.0, 0.1))
+    for name, value in {
+        "tE": 1.0, "u0": 0.2, "alpha": 0.3, "s": 1.2, "q": 0.1, "rho": 0.01
+    }.items():
+        model.fixed(name, value)
+    if k_bounds is None:
+        model.photometry(reference="I")
+    else:
+        model.photometry(reference="I", k_bounds=k_bounds)
+    model.likelihood("gaussian")
+    return model
+
+
+def test_joint_flux_priors_are_invariant_and_error_scale_keeps_its_box():
+    model = _joint_gaussian_model()
+    priors = {parameter.name: parameter.prior for parameter in model._parameters}
+
+    # Source fluxes and their ratios are flat-in-log (scale parameters); the
+    # blend is flat-in-linear (a location parameter that may go negative).  No
+    # weak Normal prior is allowed to leak onto a flux or error-scale coordinate.
+    for dataset in ("I", "H"):
+        assert isinstance(priors[f"Fs_{dataset}"], moasarc.dist.LogFlat)
+        assert isinstance(priors[f"Fb_{dataset}"], moasarc.dist.Flat)
+        assert not isinstance(priors[f"Fb_{dataset}"], moasarc.dist.Normal)
+        log_k = priors[f"log_k_{dataset}"]
+        assert isinstance(log_k, moasarc.dist.Uniform)
+        lower, upper = log_k.bounds()
+        assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
+        assert lower < 0.0 < upper  # box straddles k = 1
+
+    try:
+        target = model.compile()
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+
+    # The parameterization Jacobian must be exact: slogdet of the full decode
+    # Jacobian equals the reported logdet.  For the reference/ratio source-flux
+    # chart this is what makes the prior genuinely flat in absolute log-flux
+    # (Jacobian sum_i log Fs_i) with no reference-dataset asymmetry.
+    sampled_names = tuple(target.parameterization.decode(target.initial_position)[0])
+
+    def decode_all(z):
+        values, _logdet = target.parameterization.decode(z)
+        return jnp.stack(tuple(jnp.asarray(values[name]) for name in sampled_names))
+
+    position = jnp.asarray(target.initial_position, dtype=float) + 0.05
+    _values, logdet = target.parameterization.decode(position)
+    jacobian = jax.jacrev(decode_all)(position)
+    assert float(logdet) == pytest.approx(
+        float(jnp.linalg.slogdet(jacobian)[1]), rel=2e-6
+    )
+
+
+def test_joint_error_scale_box_must_straddle_unity():
+    with pytest.raises(ValueError, match="k_min < 1 < k_max|straddle"):
+        _joint_gaussian_model(k_bounds=(1.2, 4.0))
+    model = _joint_gaussian_model(k_bounds=(0.5, 2.0))
+    priors = {parameter.name: parameter.prior for parameter in model._parameters}
+    lower, upper = priors["log_k_I"].bounds()
+    assert (lower, upper) == pytest.approx((np.log(0.5), np.log(2.0)))
+
+
+def test_numerics_hardens_contour_tolerance_only_where_unset():
+    from moasarc.physics import HMC_CONTOUR_RELTOL, HMC_CONTOUR_TOL
+
+    default = moasarc.Numerics()
+    assert default.tol is None and default.reltol is None
+    hardened = default.hardened_for_hmc()
+    assert hardened.tol == pytest.approx(HMC_CONTOUR_TOL)
+    assert hardened.reltol == pytest.approx(HMC_CONTOUR_RELTOL)
+    assert hardened.finite_source == default.finite_source
+
+    # An explicit tolerance is never overridden.
+    explicit = moasarc.Numerics(tol=1e-4, reltol=1e-4).hardened_for_hmc()
+    assert (explicit.tol, explicit.reltol) == pytest.approx((1e-4, 1e-4))
+    assert moasarc.Numerics.for_hmc(finite_source="point").tol == pytest.approx(
+        HMC_CONTOUR_TOL
+    )
+
+
+def test_joint_likelihood_curve_gets_the_hmc_contour_tolerance():
+    from moasarc.physics import HMC_CONTOUR_TOL
+
+    model = _joint_gaussian_model()
+    # model.numerics (the predict/plot path) keeps the user's choice untouched.
+    assert model.numerics.tol is None
+    try:
+        curve = model._likelihood_terms()[0].curve
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+    assert float(curve._curve.Tol) == pytest.approx(HMC_CONTOUR_TOL)
+
+
 def test_integer_hmc_configuration_is_validated_before_numpyro():
     with pytest.raises(ValueError, match="max_tree_depth must be an integer"):
         moasarc.hmc.NUTSConfig(max_tree_depth=10.5)

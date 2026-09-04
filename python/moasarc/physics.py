@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Any, Optional
+
+
+#: moasarc is HMC-first, so its calibrated contour-integration target is one
+#: order of magnitude tighter than a plotting backend's default.  The
+#: ``hmc_repro`` PB24160 debugging established that a loose contour tolerance
+#: (``0.03``, and the ``autodiff_vbm`` default ``0.01``) truncates the
+#: magnification early and corrupts both ``log p`` and its gradient by
+#: 3--11x; MB21333's champion driver runs ``vbm_tol = vbm_retol = 0.003``.
+HMC_CONTOUR_TOL = 3e-3
+HMC_CONTOUR_RELTOL = 1e-3
 
 
 @dataclass(frozen=True)
@@ -87,6 +97,38 @@ class Numerics:
             "cartesian", "polar", "auto"
         }:
             raise ValueError("inverse_ray_grid must be 'cartesian', 'polar', or 'auto'")
+
+    @classmethod
+    def for_hmc(cls, **overrides):
+        """``Numerics`` preset with moasarc's HMC contour-tolerance defaults.
+
+        Equivalent to :class:`Numerics` with ``tol``/``reltol`` pinned to
+        :data:`HMC_CONTOUR_TOL`/:data:`HMC_CONTOUR_RELTOL`; keyword overrides
+        win.  The plain constructor leaves ``tol=None`` (the backend default);
+        the joint-likelihood compile path applies these same values through
+        :meth:`hardened_for_hmc`.
+        """
+
+        base = {"tol": HMC_CONTOUR_TOL, "reltol": HMC_CONTOUR_RELTOL}
+        base.update(overrides)
+        return cls(**base)
+
+    def hardened_for_hmc(self):
+        """Return a copy with unset contour tolerances filled for HMC use.
+
+        Only ``None`` fields are populated, so an explicit user tolerance is
+        always preserved.  ``None`` means "let moasarc choose", and for an
+        HMC-first library that choice is :data:`HMC_CONTOUR_TOL`, not the
+        backend's looser plotting default.
+        """
+
+        if self.tol is not None and self.reltol is not None:
+            return self
+        return replace(
+            self,
+            tol=HMC_CONTOUR_TOL if self.tol is None else self.tol,
+            reltol=HMC_CONTOUR_RELTOL if self.reltol is None else self.reltol,
+        )
 
     def _engine_options(self):
         """Private adapter payload; omit unset fields to retain native defaults."""
@@ -245,4 +287,10 @@ def _datasets(data):
     return result
 
 
-__all__ = ["LimbDarkening", "MicrolensModel", "Numerics"]
+__all__ = [
+    "HMC_CONTOUR_RELTOL",
+    "HMC_CONTOUR_TOL",
+    "LimbDarkening",
+    "MicrolensModel",
+    "Numerics",
+]

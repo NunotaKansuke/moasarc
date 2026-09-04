@@ -116,10 +116,32 @@ def test_joint_defaults_match_scale_invariant_flux_and_error_priors():
     priors = {parameter.name: parameter.prior for parameter in model._parameters}
     assert isinstance(priors["Fs_I"], moasarc.dist.LogFlat)
     assert isinstance(priors["Fb_I"], moasarc.dist.Flat)
-    assert isinstance(priors["log_k_I"], moasarc.dist.Flat)
+    # The fluxes are improper on purpose; k keeps its MB21333 box, flat in
+    # log(k) and straddling unity.
+    log_k_prior = priors["log_k_I"]
+    assert isinstance(log_k_prior, moasarc.dist.Uniform)
+    lower, upper = log_k_prior.bounds()
+    assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
+    assert lower < 0.0 < upper
 
     assert not hasattr(moasarc, "PhotometricNoise")
     assert not hasattr(moasarc, "SourcePhotometry")
+
+
+def test_joint_error_scale_box_is_configurable_and_must_straddle_unity():
+    data = moasarc.LightCurveData(
+        np.linspace(-0.1, 0.1, 4), np.ones(4), np.full(4, 0.03), name="I"
+    )
+    model = moasarc.BayesModel(data=data, engine="vbm")
+    model.photometry(reference="I", k_bounds=(0.5, 2.0))
+    model.likelihood("gaussian")
+    priors = {parameter.name: parameter.prior for parameter in model._parameters}
+    lower, upper = priors["log_k_I"].bounds()
+    assert (lower, upper) == pytest.approx((np.log(0.5), np.log(2.0)))
+
+    bad = moasarc.BayesModel(data=data, engine="vbm")
+    with pytest.raises(ValueError, match="straddle unity|k_min < 1 < k_max"):
+        bad.photometry(reference="I", k_bounds=(1.5, 5.0))
 
 
 def test_profile_likelihood_is_differentiable_without_flux_parameters():

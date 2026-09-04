@@ -1,0 +1,366 @@
+# moasarc 中核部分 実装設計案
+
+moasarc の「中核」= *結合 HMC パイプライン* の実装設計案。
+
+### 参照する実装（訂正版）
+
+HMC 機構の基準は **MB21333 の現行チャンピオン driver**：
+
+```
+/rogue1_8/nunota/hmc_repro/events/MB21333/scripts/MB21333_lom_gapmoe_source_magnified_sho_HMC_vbm.py
+引き継ぎ: scratchpad の HANDOFF.md（2026-09-04）
+```
+
+- この driver の増光率エンジンは `--magnification-backend` で切り替え式：
+  `jax_contour`（microlux JAX 輪郭積分）/ `vbm_ffi`（native VBMicrolensing FFI）/
+  **`autodiff_vbm`**。`_vbm` サフィックス・`AUTODIFF_VBM_SRC` 環境変数・
+  `vbm_tol=vbm_retol=0.003` 既定が示すとおり、**現行の本番系は
+  `autodiff_vbm` / native VBM を増光率エンジンに使っている**。つまり
+  **moasarc が使うエンジンと同じ**。旧 `microlux` 一択の
+  `MB21333_finite_source_sharedgp_testHMC.py` / `..._common_latent_matern32_static_HMC.py`
+  は前世代であり、基準にしない。
+- driver 内の `microlux` import（`earth_orbital_parallax_offsets_jit`,
+  `circular_orbital_motion_3d`, `to_lowmass`, `elliptic_lom_projected`, parallax table）は
+  **増光率ではなく軌道運動学**（parallax オフセット、LOM の s(t)/α(t)、low-mass↔重心
+  座標変換）。moasarc ではこれは (i) エンジン側の解析 parallax/orbital/Kepler サポート
+  （autodiff_vbm）または (ii) moasarc の `obs` / `parameterization` 層が担う。
+  **moasarc は microlux に依存しない。**
+- `lom_magnifications`（driver L1282）で `autodiff_vbm` / `vbm_ffi` パスは
+  `finite_mask`（`vbm_branch_mode="fixed"` で contour インデックスから構築）を
+  そのまま `binary_mag_from_trajectory` に渡す。これが `assign_fixed_contour_masks`
+  相当で、moasarc の `Engine` 層 (`_VbmCurve.finite_mask` / `_LcbinintCurve`) に
+  **直接対応**する（置き換えではなく同じ設計）。
+
+### PB24160 から採るのは 2 点だけ
+
+(a) バンド依存 limb darkening → `lcbinint`、
+(b) source color 解の多重性（IH / JH / VI / VH）は解ごとに別 `BayesModel`。
+PB24160 の emcee/gapmoe 実装自体は洗練されておらず、参照実装としては使わない。
+
+### 唯一の意図的な差分：flux / k 事前分布
+
+HANDOFF.md §5 の方針：source flux `fs_ref` と band 比率 `log(fs_i/fs_ref)` →
+flat-in-log improper（scale, Jeffreys）；baseline / total flux → flat-in-linear
+improper（location, ゼロ点加法不定・`f_b` 負可）；**`k` は箱 `[k_min, k_max]` 維持**
+（保険、尤度も識別する）。fiducial モデルは座標変換（`ctx.centre` / `scales`）と
+初期化にのみ使い、事前の中心には使わない（循環回避）。現 driver の
+`flux_original_log_density`（Normal σ=2/1/5）を差し替える形。
+
+---
+
+## 1. 参照実装の構造と moasarc の対応
+
+MB21333 の `manual_reparam` は 1 本の関数の中で
+
+1. `manual_z ~ N(0, I)` を引く
+2. `coordinates = coordinate0 + scales * manual_z`（アフィン白色化）
+3. `coordinates` から物理量（θ, flux, GP hyper）を復元
+4. `numpyro.factor("...prior_correction", original_log_density - base_log_density)`
+   で「本当に置きたい事前分布」と「N(0,I) ベース測度」の差を足し込む
+
+を全部手でやっている。moasarc はこれを 3 つの明示レイヤに分解する：
+
+| MB21333 | moasarc |
+|---|---|
+| `coordinate0`, `manual_coordinate_scales`, `expand_theta_coordinates` | `ParameterizationPlan`（`parameterization.py` の block 群） |
+| `*_original_log_density` の合計 − ベース測度 | `CompiledTarget._build_log_density`：各 `parameter.prior.jax_log_prob` + `logdet` |
+| `lom_magnifications` の `autodiff_vbm` パス + `finite_mask`（`vbm_branch_mode="fixed"`） | `Engine` 層に直接対応（`_VbmCurve` = autodiff_vbm / `_LcbinintCurve` = lcbinint、`finite_mask` は同名同義） |
+| `microlux` の軌道運動学（parallax オフセット / LOM s(t),α(t) / to_lowmass） | エンジンの解析 parallax・orbital サポート、または moasarc `obs`/`parameterization` |
+| `compute_fisher_transform` / `load_or_compute_fisher` | **未実装（本設計で追加）** |
+| shared-GP residual transform | **未実装（本設計で追加）** |
+| `build_model` の NUTS 実行・parallax pilot | `hmc.NUTS.run()` |
+
+つまり moasarc 側は「parameterization は library が所有」「prior は 1 次元の
+`jax_log_prob` として物理空間で定義」「座標変換の Jacobian はちょうど 1 回だけ足す」
+という原則で MB21333 の手作業を再表現する。骨格（block, `CompiledTarget`,
+`hmc.NUTS`）は既にある。**足りないのは GP 残差項・Fisher 白色化・有限源エンジンの
+硬化・k prior の箱付きフラット化の 4 点**。
+
+---
+
+## 2. 座標系（parameterization）
+
+### 2.1 光度曲線パラメータ
+
+MB21333 `PARAM_NAMES = [d_t0, d_logtE, d_u0, d_logq, d_logs, d_logrho, d_alpha]`
+（`THETA_INIT` まわりの摂動座標、`tE_u0` チャートでは `d_u0` は `tE*u0` の摂動）。
+
+moasarc 対応：
+
+- `t0` → `_IdentityBlock`（location）
+- `tE`, `q`, `s`, `rho` → `_LogBlock`（scale、Jacobian `-Σ log`）
+- `alpha` → `_IdentityBlock` または周期を意識するなら `_LBLogPolarBlock` 相当
+- `u0` → 既定は `_LogBlock`。MB21333 の `tE_u0` チャート（`tE*u0` を保つ摂動）は
+  `_AffineBlock` の 2×2 版として `_TeU0Block` を追加すると再現できる。
+  まずは独立 `log u0` で始め、`t0`–`tE`–`u0` の相関が warmup を潰す場合のみ導入。
+- parallax は既存の `direct` / `lb_logpolar` / `lb_conditional` チャートをそのまま使う。
+
+`coordinate0` は `_prior_initial` + 各項の `suggest_initial_values`（profile solve →
+Fs/Fb、point-source amp）で作る。これは既存 `CompiledTarget.__init__` の流れ。
+
+### 2.2 flux チャート（ここが差分の中心）
+
+MB21333 `flux_coordinate_names`：
+```
+log_Fs_<ref>, log_Fs_ratio_<i> (i≠ref), baseline_z_<i> (全 ds), log_k_<i> (全 ds)
+```
+
+moasarc も同じ並び。block 構成：
+
+- `log_Fs_<ref>` + `log_Fs_ratio_<i>` → `_SourceFluxRatioBlock`
+  （基準 log flux + log 比、exact Jacobian = Σ log Fs）。既存。
+- baseline / blend → **`baseline_z` ではなく blend `Fb_<i>` を直接 location 座標にする**。
+  `_IdentityBlock`（Jacobian 0）。MB21333 は `baseline = median + sigma*z` と
+  データ駆動で中心化していたが、これは *初期化と座標スケール* のためだけに使い、
+  **事前分布には入れない**（下記 §3）。moasarc では
+  `flux_init` の `baseline_stats`（median, sigma）を `manual_coordinate_scales`
+  相当の「座標スケール」として保持し、`_AffineBlock(loc=median_i - Fs_i0, scale=sigma_i)`
+  で `Fb` を表現すれば、白色化された座標のスケールは MB21333 と同じままで
+  事前分布だけ improper flat にできる。
+- `k` → `log_k_<i>` を `_IdentityBlock` で座標に置く（`exp` は
+  `_PhotometricNoise.error` 側）。既存。
+
+### 2.3 差分の要点
+
+MB21333 の `flux_original_log_density` は
+`Normal(coordinate0, flux_logfs_prior_scale)` 等で座標に弱情報事前を入れていた。
+moasarc ではこれを **全部 `Flat` / `LogFlat` に置換**：
+
+| 量 | MB21333 | moasarc |
+|---|---|---|
+| `log_Fs_ref` | `Normal(·, flux_logfs_prior_scale=2)` | `LogFlat`（物理空間 `Fs_ref`、`-log Fs` が log Jacobian と相殺 → 座標上 flat） |
+| `log_Fs_ratio_i` | `Normal(·, flux_logratio_prior_scale=1)` | `_SourceFluxRatioBlock` の unit Jacobian のみ → 絶対 log flux が全バンド flat-in-log |
+| `Fb_i` / baseline | `Normal(·, flux_baseline_prior_scale=5)` | `Flat`（location、shift 不変、difference photometry で負も許容） |
+| `log_k_i` | `Uniform(log k_min, log k_max)`, `0<k_min<1<k_max` 必須 | 同じ（箱維持）。既存 `priors.Uniform(log k_min, log k_max)`、既定 0.2–5.0（§5.4） |
+
+現状の `BayesModel.likelihood("gaussian")` は `Fs_*→LogFlat`, `Fb_*→Flat` まで一致。
+**差分は `log_k_*` を現行の `Flat()`（improper）から `Uniform(log 0.2, log 5.0)`
+（箱付きフラット）に変える**こと（HANDOFF §5：k は箱を維持）。それ以外は
+「MB21333 の弱情報 Normal を持ち込まない」ことをテストで固定するだけ。
+
+---
+
+## 3. baseline_stats を事前分布に混ぜないこと（重要な落とし穴）
+
+`follow_the_plan_not_shortcuts` のメモにある通り、「サンプリング領域」と「事前分布」を
+混同しない。MB21333 の `baseline_z` 正規化は:
+
+- **良い使い方**：座標の初期値 (`coordinate0`) と白色化スケール (`scales`) を
+  データから決める → NUTS の warmup が速い。
+- **やってはいけない**：その `Normal(median, sigma)` を尤度に足す → データを 2 度使う
+  &（意図に反して）情報事前になる。
+
+moasarc の実装では `flux_init.baseline_stats` は
+`build_parameterization(...)` に渡って `_AffineBlock` の `loc`/`scale` になるだけ。
+`CompiledTarget._build_log_density` が足すのは `parameter.prior.jax_log_prob`
+（= `Flat` → 0）と block の `logdet` のみ。ここを分離しておく。
+
+---
+
+## 4. magnification エンジン層
+
+### 4.1 バックエンドの役割分担
+
+| | `autodiff_vbm` | `lcbinint` |
+|---|---|---|
+| source | uniform disk のみ | linear limb darkening |
+| finite source | ESPL テーブル + hexadecapole | inverse-ray（Cartesian/polar） |
+| 微分 | 解析ヤコビアン（parallax/orbital/Kepler 含む） | JAX FFI、GSL バックエンド |
+| 精度 | float64 / CPU | float64 / GSL |
+| moasarc | `Engine("vbm")` / `_VbmCurve` | `Engine("lcbinint")` / `_LcbinintCurve` |
+
+`Engine("auto")`：limb darkening 指定があれば `lcbinint`、なければ `vbm`。
+赤外線（PRIME H/J）は limb darkening 係数がバンドごとに異なるので `lcbinint` を選ぶ。
+
+### 4.2 有限源ブランチの凍結（NUTS の必須要件）
+
+MB21333 `assign_fixed_contour_masks` / autodiff-vbm `finite_mask`：
+**エポックごとに point/finite の分岐をパラメータに依存させない**。
+分岐がパラメータ依存だと HMC 軌道に不連続が入り発散する。
+
+moasarc：`Numerics(finite_source="finite")` のとき
+`_VbmCurve.finite_mask` を初期パラメータで一度計算して固定する（既にこの設計）。
+`lcbinint` 側は `assign_fixed_contour_masks` 相当を `_LcbinintCurve` で呼び、
+`nbin`（輪郭分割数）もエポック固定にする。
+
+### 4.3 tol は厳しく（`hmc_repro` の PB24160 デバッグ知見）
+
+MB21333 チャンピオン driver の `lom_magnifications` 既定は
+`vbm_tol=vbm_retol=0.003`（native VBM / autodiff_vbm 向け）。`hmc_repro` の
+デバッグ知見（`tol=0.03` が早期打ち切りで logp を −7.3・勾配を 3–11× 破壊、
+`tol=0.003` で NUTS が回る）と整合する。輪郭積分の早期打ち切りが勾配を壊す性質は
+`lcbinint` の inverse-ray / 輪郭分割 (`nbin`) にも同種の注意が要る。
+
+moasarc：`Numerics` に `contour_tol` / `contour_reltol` を持たせ、
+**HMC 用のデフォルトを `tol=3e-3`（VBM 既定より 1 桁厳しい）** にする。
+`Engine.curve` から `vbm.Tol` / `vbm.RelTol`、`lcbinint.Options` に伝播。
+ドキュメントに「HMC では緩い tol は勾配を壊す」と明記。
+
+### 4.4 行ごとのヤコビアン破綻検出
+
+autodiff-vbm は `grad_tol`（エポックごとのヤコビアン誤差予算、超えたら NaN 行）を
+持つ。moasarc は `GradientCheck` / `check_gradients` でこれを拾い、
+`CompiledTarget` の `jnp.where(isfinite, total, -inf)` で NaN を安全に落とす。
+warmup 前に `check_gradients` を必須で 1 回走らせる。
+
+---
+
+## 5. 残差 GP 層（common latent）
+
+現状 `BayesModel.likelihood("gp")` は `NotImplementedError`。ここを実装する。
+
+### 5.1 構造（現行 driver の source-magnified SHO-GP + common-latent の系譜）
+
+- tinygp `kernels.quasisep`（Matern32 / Matern52 / StableSHO）+ `QuasisepSolver`
+- **1 本の GP** を全データセットを連結・時刻ソートした共通時間軸上に張る
+- residual transform：
+  ```
+  D_i(t)   = Fs_i                      (source-magnified GP を使わない場合)
+           = Fs_i * A_i(t)             (source-magnified の場合)
+  residual = (flux_i - mu_i) / D_i
+  white_i  = k_i * ferr_i / D_i
+  logL     = gp.log_probability(residual[sort_order]; diag=white^2)
+             - Σ_i Σ_t log D_i(t)      ← flux-space からの Jacobian
+  ```
+- kernel hyper：`log_amp`, `log_tau`（Matern）または `log_period`, `log_Q`（SHO）を
+  座標に追加。事前分布は弱情報で可（flux/k とは別問題、ここは MB21333 のまま）。
+
+### 5.2 activity_tau（赤外線・小サンプルで効く）
+
+MB21333 `gp_tau_activity`：
+```
+sigma_ref  = k_i * median(ferr_i)
+amp_ratio  = gp_amp^2 / (gp_amp^2 + sigma_ref^2)
+activity   = 0.05 + 0.95 * amp_ratio
+log_tau の有効レンジを activity で収縮
+```
+GP 振幅が白色誤差に対して小さいとき（PRIME_H n=486, PRIME_J n=68 のような
+小・低 S/N データ）、`log_tau` が事前レンジ内をランダムウォークして発散するのを防ぐ。
+moasarc では `_ResidualGPTerm.gp_log_tau_bounds(values)` として実装。
+
+### 5.3 moasarc API 形
+
+```python
+model.likelihood("gp", kernel="matern32", common_latent=True, source_magnified=False)
+```
+内部で `_ResidualGPTerm`（`hmc_compatible=True`,
+`required_parameters = LC params + Fs_* + log_k_* + gp hypers`）を登録。
+`log_density(values)` が上記 logL を返す。`profile` との違いは Fs/Fb を
+解析消去しないこと（GP があると weighted LSQ が閉じない）。
+
+### 5.4 k は箱を維持（HANDOFF §5）
+
+HANDOFF §5：**`k` は箱 `[k_min, k_max]` を維持する**（保険。GP と縮退しやすいので
+flux のような improper 化はしない）。MB21333 は `Uniform(log k_min, log k_max)` で
+`0<k_min<1<k_max` を要求。moasarc も同じく `log_k` に**一様（フラット）密度 + 箱**
+＝ `LogUniform` 相当ではなく「箱内フラット」を採る。実装は `log_k_<ds>` の prior を
+`Uniform(log k_min, log k_max)`（既存 `priors.Uniform`）にするだけ。
+MB21333 既定 `k_min=0.2, k_max=5.0` を踏襲（`Numerics` / `photometry` で調整可）。
+= flux（improper flat）と k（箱付きフラット）で扱いが違う点に注意。
+
+---
+
+## 6. Fisher 白色化 / dense mass
+
+MB21333 `compute_fisher_transform` / `load_or_compute_fisher`：
+
+- LC/flux パラメータの Fisher 情報 `J^T C^-1 J`（`J` = model flux のパラメータ微分、
+  `C` = 有効共分散）と、GP 尤度のクロスメトリックを合成
+- その平方根で座標を白色化 → 勾配ノルムが劇的に下がり NUTS が回る
+- pilot warmup（250/250）→ Fisher 再計算 → production warmup
+
+moasarc 実装：
+
+- `parameterization.py` に `compute_fisher_transform(target, position)` を追加
+  （`jax.jacfwd` で `_fitted_flux` / curve のヤコビアン、`weight` から `C^-1`）
+- `CompiledTarget` に「白色化後座標」を挿む `_WhitenBlock`（`_AffineBlock` の
+  行列版、`scale` が下三角）を先頭に足す
+- `hmc.NUTSConfig` は既に `pilot_warmup=250`, `pilot_samples=250`, `dense_mass=True`。
+  `NUTS.run()` の parallax pilot の後に **Fisher pilot** を 1 段追加：
+  pilot サンプルの中央値で Fisher を計算 → `_WhitenBlock` を更新 → production。
+- PB24160 教訓：θ+flux+GP 全体の FD Hessian は LLVM OOM。**full Hessian は取らない**、
+  ブロック対角（LC/flux ブロックと GP ブロックを別々に）+ クロス項のみ。
+
+---
+
+## 7. theta_star / galactic prior 層
+
+既存 `_ThetaStarTerm`（conditional log-normal、`LogFlat` 測度が log 座標 Jacobian と
+相殺）と `_GalacticPriorTerm` で概ね足りる。MB21333 / PB24160 との整合：
+
+- `theta_star = exp(log_centre + z * log_sigma)`、`z ~ N(0,1)` は
+  `_ThetaStarTerm` が `log(theta)` の Normal 密度として持っているので等価。
+- 表面輝度関係 `log10(2θ*/mas) = a0 + a1 (V-I)0 − 0.2 I0` は
+  `StellarModel.surface_brightness_relation`（既定 `a0=0.5014135, a1=0.41968496,
+  intrinsic_ln_scatter=0.051`）。PB24160 の複数カラー解（IH / JH / VI / VH）は
+  `source_photometry` コールバックの入力（どのバンド対を使うか）で表現し、
+  moasarc 側は解ごとに別 `BayesModel` を組む（参照 `event/PB24160` の
+  `chain_08_{IH,JH,VI,VH}_logthS` がまさにこれ）。
+- galactic / GAPMOE flow prior は `model.galactic_prior(provider)` に
+  正規化フロー provider を渡す形。`galactic_term_batch_recompile` のメモに従い
+  provider 側で batch を 2 冪パディングすること。
+
+---
+
+## 8. NUTS 実行フロー（`hmc.NUTS.run()`）
+
+既存の流れを維持し、Fisher pilot を挿入：
+
+```
+1. parallax pilot（必要時）
+     direct → ring-like 判定 → fit_conditional_parallax → lb_conditional チャート採用
+2. Fisher pilot（新規）
+     pilot_warmup で粗く回す → 中央値で compute_fisher_transform → _WhitenBlock 更新
+3. production
+     num_warmup / num_samples / num_chains、target_accept=0.9、max_tree_depth=10、
+     dense_mass=True、x64=True
+4. divergence retry
+     divergence_fraction > divergence_threshold(0.01) なら target_accept を上げて再試行、
+     max_retries 回、最小 divergence の試行を採用
+```
+
+`--num-warmup 0` の NumPyro クラッシュ回避（`num_warmup>0` のときだけ `warmup()` を
+呼ぶ）も移植。チャンク継続は `mcmc._warmup_state = last_state`。
+
+---
+
+## 9. 赤外線データ（PRIME H / J）固有の配慮
+
+PB24160 から採るのはこの 2 点のみ：
+
+1. **limb darkening がバンド依存** → `lcbinint` バックエンド、`LightCurveData` の
+   `limb_darkening` をバンドごとに設定（`Engine("auto")` が LD 指定を見て `lcbinint`
+   を選ぶ）。
+2. **source color 解の多重性**（IH / JH / VI / VH）→ §7、解ごとに別 `BayesModel`・
+   別ラン。`StellarModel.surface_brightness` の `source_photometry` コールバックで
+   どのバンド対を使うかを切り替える。
+
+付随して効くと思われる点（MB21333 の機構で自然にカバーされる）：per-dataset `k_i`
+（H/J はゼロ点・系統誤差が I と異なる）、小サンプル（PRIME_J n≈68）では
+`source_magnified=False` の共通 latent GP の方が安定。
+
+---
+
+## 10. 実装ステップ（フェーズ分け）
+
+| Phase | 内容 | 触るファイル | 状態 |
+|---|---|---|---|
+| 0 | `likelihood("gaussian")` の `log_k_*` を `Flat()` → `Uniform(log 0.2, log 5.0)` に変更 + 挙動固定テスト（flux は `LogFlat`/`Flat` で座標上 flat、`_SourceFluxRatioBlock` の Jacobian、k は箱内フラット） | `photometry.py`, `model.py`, `tests/test_hmc_core.py` | ✅ 完了 |
+| 1 | HMC 尤度に入る曲線の輪郭 tol を強制硬化：`Numerics.hardened_for_hmc()` / `Numerics.for_hmc()`（未設定の `tol`→`3e-3`、`reltol`→`1e-3`）を追加し、`likelihood()` 経路のみ `_hmc_numerics()` / `_likelihood_terms()` で適用。`predict`/作図は user の `Numerics` を素通し。**k バウンドは `Numerics` に足さない**（数値精度オブジェクトに prior 境界を混ぜない ＝ 「サンプリング領域 vs 事前」混同の回避、`photometry(k_bounds=)` に一本化）。残：`_LcbinintCurve` の `finite_source`/輪郭マスク固定は lcbinint API 未調査で未着手、`engines.py._import_backend` の worktree fallback バグは既知・未修正（PYTHONPATH で回避中） | `physics.py`, `model.py`, `tests/test_hmc_core.py` | 🟡 tol 硬化のみ完了 |
+| 2 | `_TeU0Block`（`tE*u0` チャート）を parameterization に追加（オプション） | `parameterization.py` |
+| 3 | `_ResidualGPTerm`（common latent, tinygp quasisep, D 割り + `-Σ log D`, `activity_tau`）と `model.likelihood("gp", ...)` の実装 | `gp.py`（新規）, `model.py` |
+| 4 | `compute_fisher_transform` + `_WhitenBlock` + `NUTS.run()` の Fisher pilot | `parameterization.py`, `hmc.py` |
+| 5 | PB24160 H/J を使った E2E スモーク（1 チェーン短warmup、発散率チェック） | `tests/` or `examples/` |
+
+Phase 0–1 は既存挙動の固定と数値ガードなので低リスク。Phase 3–4 が本丸。
+
+---
+
+## 11. 未解決 / 要確認
+
+- `_TeU0Block` を入れるか（`t0`–`tE`–`u0` 相関次第、まず無しで試す）
+- Fisher をブロック対角のどこで切るか（LC+flux / GP / theta_star の 3 ブロック案）
+- k の箱レンジ（MB21333 の 0.2–5 を踏襲で良いか、赤外で広げるか）
+- `source_magnified` GP をデフォルト ON/OFF どちらにするか（小データは OFF 推奨）
+- GP hyper の事前分布だけは弱情報のままで良いか（flux/k と違い scale/location の
+  綺麗な不変性議論が薄い。MB21333 準拠で当面 OK と判断）
