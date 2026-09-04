@@ -406,6 +406,86 @@ def test_conditional_parallax_chart_roundtrips_and_has_finite_gradient():
     assert np.all(np.isfinite(gradient))
 
 
+def _correlated_gaussian_target(whitening=None):
+    # A strongly correlated Gaussian in coordinate space: without whitening the
+    # Hessian of -log p is far from the identity.
+    model = moasarc.BayesModel()
+    model.prior("a", moasarc.Normal(0.0, 1.0))
+    model.prior("b", moasarc.Normal(0.0, 1.0))
+    model.prior("c", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(a, b, c):
+        return (
+            -20.0 * (a - b) ** 2
+            - 8.0 * (b - c) ** 2
+            - 0.5 * (a ** 2 + b ** 2 + c ** 2)
+        )
+
+    return model.compile(whitening=whitening)
+
+
+def test_compute_fisher_transform_whitens_the_hessian():
+    from moasarc.parameterization import compute_fisher_transform
+
+    target = _correlated_gaussian_target()
+    whitening = compute_fisher_transform(target, target.initial_position)
+    whitened = _correlated_gaussian_target(whitening=whitening)
+
+    hessian = jax.hessian(lambda z: -whitened.log_density(z))(
+        jnp.asarray(whitened.initial_position)
+    )
+    hessian = np.asarray(hessian)
+    assert np.allclose(hessian, np.eye(3), atol=1e-6)
+
+
+def test_whitening_is_a_valid_reparameterization():
+    from moasarc.parameterization import compute_fisher_transform
+
+    target = _correlated_gaussian_target()
+    centre, lower = compute_fisher_transform(target, target.initial_position)
+    whitened = _correlated_gaussian_target(whitening=(centre, lower))
+
+    constant = float(np.linalg.slogdet(lower)[1])
+    rng = np.random.default_rng(0)
+    for _ in range(4):
+        w = rng.normal(size=3)
+        z = centre + lower @ w
+        assert float(whitened.log_density(w)) == pytest.approx(
+            float(target.log_density(z)) + constant, rel=1e-6, abs=1e-6
+        )
+        # physical values round-trip through the whitened chart
+        decoded = whitened.decode(w)
+        assert decoded["a"] == pytest.approx(float(z[0]))
+
+
+def test_nuts_fisher_pilot_produces_a_whitened_production_target():
+    model = moasarc.BayesModel()
+    model.prior("a", moasarc.Normal(0.0, 1.0))
+    model.prior("b", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(a, b):
+        return -30.0 * (a - b) ** 2 - 0.5 * (a ** 2 + b ** 2)
+
+    result = model.nuts(
+        num_warmup=20,
+        num_samples=20,
+        num_chains=1,
+        pilot_warmup=40,
+        pilot_samples=40,
+        progress_bar=False,
+        max_retries=0,
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    roles = [attempt.role for attempt in result.attempts]
+    assert "fisher-pilot" in roles
+    production = result.attempts[-1]
+    assert production.role == "production"
+    assert production.target.parameterization.whitening is not None
+    assert result.divergences == 0
+
+
 def test_numpyro_nuts_smoke():
     model = moasarc.BayesModel()
     model.prior("x", moasarc.Normal(0.0, 1.0))

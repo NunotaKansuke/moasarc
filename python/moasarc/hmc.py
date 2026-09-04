@@ -11,6 +11,7 @@ import numpy as np
 
 from .parameterization import (
     ParameterizationConfig,
+    compute_fisher_transform,
     fit_conditional_parallax,
     galactic_tangent_basis,
     parallax_is_ring_like,
@@ -35,6 +36,7 @@ class NUTSConfig:
     )
     pilot_warmup: int = 250
     pilot_samples: int = 250
+    fisher_pilot: bool = True
     max_retries: int = 1
     divergence_threshold: float = 0.01
     retry_target_accept_step: float = 0.05
@@ -65,6 +67,8 @@ class NUTSConfig:
             raise ValueError("retry_target_accept_step must be in (0, 0.5)")
         if not isinstance(self.parameterization, ParameterizationConfig):
             raise TypeError("parameterization must be ParameterizationConfig")
+        if not isinstance(self.fisher_pilot, bool):
+            raise TypeError("fisher_pilot must be a boolean")
         if self.init_param is None:
             normalized = {}
         elif not isinstance(self.init_param, Mapping):
@@ -148,15 +152,18 @@ class NUTS:
 
             jax.config.update("jax_enable_x64", True)
 
-    def _compile(self, parameterization, *, conditional=None, initial_values=None):
+    def _compile(
+        self, parameterization, *, conditional=None, initial_values=None, whitening=None
+    ):
         if isinstance(self.subject, CompiledTarget):
-            if conditional is not None or initial_values is not None:
+            if conditional is not None or initial_values is not None or whitening is not None:
                 raise TypeError("a precompiled target cannot be reparameterized")
             return self.subject
         return self.subject.compile(
             parameterization=parameterization,
             conditional_parallax=conditional,
             initial_values=initial_values,
+            whitening=whitening,
         )
 
     @staticmethod
@@ -320,10 +327,52 @@ class NUTS:
                 production_config = replace(production_config, parallax="direct")
             initial_values = requested_initial or None
 
+        whitening = None
+        fisher_pilot_possible = (
+            config.fisher_pilot
+            and not is_precompiled
+            and config.pilot_warmup > 0
+            and config.pilot_samples > 0
+        )
+        if fisher_pilot_possible:
+            unwhitened = self._compile(
+                production_config,
+                conditional=conditional,
+                initial_values=initial_values,
+            )
+            fisher_pilot = self._run_once(
+                unwhitened,
+                role="fisher-pilot",
+                warmup=config.pilot_warmup,
+                samples=config.pilot_samples,
+                chains=1,
+                seed=config.seed + 7,
+                target_accept=config.target_accept,
+                progress_bar=config.progress_bar,
+            )
+            attempts.append(fisher_pilot)
+            median_position = np.median(
+                fisher_pilot.sampler_positions.reshape(-1, unwhitened.dimension),
+                axis=0,
+            )
+            try:
+                candidate = compute_fisher_transform(unwhitened, median_position)
+                probe = self._compile(
+                    production_config,
+                    conditional=conditional,
+                    initial_values=initial_values,
+                    whitening=candidate,
+                )
+                if probe.check_gradients().finite:
+                    whitening = candidate
+            except (ValueError, np.linalg.LinAlgError):
+                whitening = None
+
         target = self._compile(
             production_config,
             conditional=conditional,
             initial_values=initial_values,
+            whitening=whitening,
         )
         initial = (
             target.encode(requested_initial)
@@ -369,7 +418,11 @@ class NUTS:
             attempts.append(current)
 
         selected = min(
-            [attempt for attempt in attempts if attempt.role != "parallax-pilot"],
+            [
+                attempt
+                for attempt in attempts
+                if attempt.role not in {"parallax-pilot", "fisher-pilot"}
+            ],
             key=lambda attempt: (attempt.divergence_fraction, -attempt.target_accept),
         )
         return HMCResult(

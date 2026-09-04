@@ -104,6 +104,7 @@ class CompiledTarget:
         parameterization: ParameterizationConfig | str = "auto",
         conditional_parallax: ConditionalParallaxModel | None = None,
         initial_values=None,
+        whitening=None,
         jit=True,
     ):
         import jax
@@ -187,6 +188,7 @@ class CompiledTarget:
             conditional_model=conditional_parallax,
             initial_values=effective_initial,
             source_flux_chart=getattr(model, "_source_flux_chart", None),
+            whitening=whitening,
         )
         # Materialize once so invalid initial values fail at compile time rather
         # than only when NUTS first asks for its initial position.

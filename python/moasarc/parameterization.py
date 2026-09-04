@@ -494,11 +494,15 @@ class _LBConditionalBlock(_Block):
 class ParameterizationPlan:
     """Concrete built-in mapping from sampler coordinates to physical values."""
 
-    def __init__(self, parameters, blocks, initial_values, config):
+    def __init__(self, parameters, blocks, initial_values, config, whitening=None):
         self.parameters = tuple(parameters)
         self.blocks = tuple(blocks)
         self.config = config
         self._initial_values = dict(initial_values)
+        self.whitening = _validate_whitening(
+            whitening,
+            sum(block.dimension for block in self.blocks),
+        )
         self.coordinate_names = tuple(
             name for block in self.blocks for name in block.coordinate_names
         )
@@ -521,20 +525,43 @@ class ParameterizationPlan:
             )
         values = {}
         logdet = jnp.asarray(0.0, dtype=position.dtype)
-        offset = 0
+        if self.whitening is not None:
+            centre, lower = self.whitening
+            centre = jnp.asarray(centre, dtype=position.dtype)
+            lower = jnp.asarray(lower, dtype=position.dtype)
+            position = centre + lower @ position
+            # lower is lower-triangular: log|det| is the sum of log|diagonal|.
+            logdet = logdet + jnp.sum(jnp.log(jnp.abs(jnp.diagonal(lower))))
+        cursor = 0
         for block in self.blocks:
             decoded, block_logdet = block.decode(
-                position[offset:offset + block.dimension]
+                position[cursor:cursor + block.dimension]
             )
             values.update(decoded)
             logdet = logdet + block_logdet
-            offset += block.dimension
+            cursor += block.dimension
         return values, logdet
 
     def encode(self, values: Mapping[str, float]):
         merged = dict(self._initial_values)
         merged.update(values)
-        return np.concatenate([block.encode(merged) for block in self.blocks])
+        raw = np.concatenate([block.encode(merged) for block in self.blocks])
+        if self.whitening is None:
+            return raw
+        centre, lower = self.whitening
+        # Solve lower @ w = raw - centre for the whitened coordinate.
+        return np.linalg.solve(np.asarray(lower), raw - np.asarray(centre))
+
+    def with_whitening(self, whitening):
+        """Return an equivalent plan carrying a linear coordinate pre-transform."""
+
+        return ParameterizationPlan(
+            self.parameters,
+            self.blocks,
+            self._initial_values,
+            self.config,
+            whitening=whitening,
+        )
 
     @property
     def initial_position(self):
@@ -547,6 +574,14 @@ class ParameterizationPlan:
             "parallax": self.config.parallax,
             "orbit": self.config.orbit,
             "blocks": [block.metadata() for block in self.blocks],
+            "whitening": (
+                None
+                if self.whitening is None
+                else {
+                    "centre": np.asarray(self.whitening[0]).tolist(),
+                    "lower": np.asarray(self.whitening[1]).tolist(),
+                }
+            ),
         }
 
 
@@ -609,6 +644,7 @@ def build_parameterization(
     conditional_model: ConditionalParallaxModel | None = None,
     initial_values: Mapping[str, float] | None = None,
     source_flux_chart: Mapping[str, Any] | None = None,
+    whitening=None,
 ):
     """Build the concrete plan selected by moasarc's supported options."""
 
@@ -697,7 +733,81 @@ def build_parameterization(
         orbit=config.orbit,
         conditional_harmonics=config.conditional_harmonics,
     )
-    return ParameterizationPlan(parameters, blocks, initial, concrete)
+    return ParameterizationPlan(
+        parameters, blocks, initial, concrete, whitening=whitening
+    )
+
+
+def _validate_whitening(whitening, dimension):
+    if whitening is None:
+        return None
+    centre, lower = whitening
+    centre = np.asarray(centre, dtype=float)
+    lower = np.asarray(lower, dtype=float)
+    if centre.shape != (dimension,):
+        raise ValueError(
+            f"whitening centre has shape {centre.shape}; expected ({dimension},)"
+        )
+    if lower.shape != (dimension, dimension):
+        raise ValueError(
+            f"whitening matrix has shape {lower.shape}; expected "
+            f"({dimension}, {dimension})"
+        )
+    if not np.all(np.isfinite(centre)) or not np.all(np.isfinite(lower)):
+        raise ValueError("whitening transform must be finite")
+    diagonal = np.diagonal(lower)
+    if np.any(np.abs(diagonal) < 1e-300) or not np.allclose(
+        lower, np.tril(lower), atol=0.0
+    ):
+        raise ValueError("whitening matrix must be lower-triangular and invertible")
+    return (centre, lower)
+
+
+def compute_fisher_transform(
+    target,
+    position=None,
+    *,
+    eigenvalue_floor_rel=1e-8,
+    eigenvalue_floor_abs=1e-8,
+):
+    """Whiten sampler coordinates with the local Fisher metric.
+
+    Mirrors MB21333's ``compute_fisher_transform``: form the metric
+    ``M = d^2(-log p)/dz^2`` at ``position`` (autodiff Hessian of the compiled
+    target -- never a finite-difference full Hessian, which OOM'd in PB24160),
+    project it onto the PSD cone with an eigenvalue floor, and return
+    ``(centre, lower)`` with ``lower = chol(M^{-1})`` so that the substitution
+    ``z = centre + lower @ w`` makes the Hessian in ``w`` approximately the
+    identity.  Feed the result back through ``plan.with_whitening`` /
+    ``compile(whitening=...)``.
+    """
+
+    import jax
+    import jax.numpy as jnp
+
+    if position is None:
+        position = target.initial_position
+    position = jnp.asarray(np.asarray(position, dtype=float))
+
+    hessian = jax.hessian(lambda z: -target.log_density(z))(position)
+    metric = 0.5 * (hessian + hessian.T)
+    metric = np.asarray(metric, dtype=float)
+    if not np.all(np.isfinite(metric)):
+        raise ValueError("Fisher metric is non-finite at the requested position")
+
+    eigenvalues, vectors = np.linalg.eigh(metric)
+    floor = max(
+        eigenvalue_floor_abs,
+        eigenvalue_floor_rel * float(np.max(np.abs(eigenvalues))),
+    )
+    clipped = np.clip(eigenvalues, floor, None)
+    # M^{-1} = V diag(1/lambda) V^T; its Cholesky is V diag(1/sqrt(lambda)) Q
+    # for any orthogonal Q, so take the lower-triangular factor directly.
+    inverse = (vectors / clipped) @ vectors.T
+    inverse = 0.5 * (inverse + inverse.T)
+    lower = np.linalg.cholesky(inverse)
+    centre = np.asarray(position, dtype=float)
+    return (centre, lower)
 
 
 def _fourier_design(phi, harmonics):
@@ -821,6 +931,7 @@ __all__ = [
     "ParameterizationConfig",
     "ParameterizationPlan",
     "build_parameterization",
+    "compute_fisher_transform",
     "fit_conditional_parallax",
     "galactic_tangent_basis",
     "parallax_is_ring_like",

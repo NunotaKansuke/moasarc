@@ -571,6 +571,7 @@ class BayesModel:
         parameterization="auto",
         conditional_parallax=None,
         initial_values=None,
+        whitening=None,
         jit=True,
     ):
         from .target import CompiledTarget
@@ -586,6 +587,7 @@ class BayesModel:
             parameterization=parameterization,
             conditional_parallax=conditional_parallax,
             initial_values=effective_initial,
+            whitening=whitening,
             jit=jit,
         )
 
