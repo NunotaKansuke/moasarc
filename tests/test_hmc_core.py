@@ -213,6 +213,97 @@ def test_joint_error_scale_box_must_straddle_unity():
     assert (lower, upper) == pytest.approx((np.log(0.5), np.log(2.0)))
 
 
+def _joint_gaussian_model_with_errs(errs, jitter=True):
+    times = np.linspace(-0.15, 0.15, 6)
+    event = moasarc.Event("jitter")
+    for name, err in errs.items():
+        event.add(
+            moasarc.LightCurveData(
+                times, np.ones(times.size), np.full(times.size, err), name=name
+            )
+        )
+    model = moasarc.BayesModel(event=event, engine="vbm")
+    model.prior("t0", moasarc.Normal(0.0, 0.1))
+    for name, value in {
+        "tE": 1.0, "u0": 0.2, "alpha": 0.3, "s": 1.2, "q": 0.1, "rho": 0.01
+    }.items():
+        model.fixed(name, value)
+    model.photometry(reference=next(iter(errs)), jitter=jitter)
+    model.likelihood("gaussian")
+    return model
+
+
+def test_jitter_off_by_default_keeps_k_box_unchanged():
+    model = _joint_gaussian_model_with_errs({"I": 0.03, "H": 0.03}, jitter=False)
+    names = set(model.param_names)
+    assert "phi_I" not in names and "phi_H" not in names
+    priors = {parameter.name: parameter.prior for parameter in model._parameters}
+    log_k = priors["log_k_I"]
+    lower, upper = log_k.bounds()
+    assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
+
+
+def test_jitter_adds_independent_per_dataset_phi_with_uniform_prior():
+    model = _joint_gaussian_model_with_errs({"I": 0.03, "H": 0.05}, jitter=True)
+    assert "phi_I" in model.param_names
+    assert "phi_H" in model.param_names
+    priors = {parameter.name: parameter.prior for parameter in model._parameters}
+    for name in ("phi_I", "phi_H"):
+        prior = priors[name]
+        assert isinstance(prior, moasarc.dist.Uniform)
+        lower, upper = prior.bounds()
+        assert (lower, upper) == pytest.approx((0.0, math.pi / 2.0))
+    # k keeps its own box untouched by the addition of phi.
+    for name in ("log_k_I", "log_k_H"):
+        lower, upper = priors[name].bounds()
+        assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
+
+
+def test_jitter_error_reduces_exactly_to_k_scaling_at_phi_zero():
+    from moasarc.photometry import _PhotometricNoise
+
+    noise = _PhotometricNoise.sampled(jitter=True, sigma_star={"I": 0.03})
+
+    class _Data:
+        name = "I"
+        effective_flux_err = np.array([0.03, 0.03, 0.03])
+
+    values = {"log_k_I": math.log(1.7), "phi_I": 0.0}
+    result = np.asarray(noise.error(_Data(), values))
+    expected = 1.7 * _Data.effective_flux_err
+    np.testing.assert_allclose(result, expected, rtol=1e-12)
+
+
+def test_jitter_is_genuinely_independent_across_datasets():
+    from moasarc.photometry import _PhotometricNoise
+
+    noise = _PhotometricNoise.sampled(jitter=True, sigma_star={"I": 0.02, "H": 0.02})
+
+    class _Data:
+        def __init__(self, name):
+            self.name = name
+            self.effective_flux_err = np.array([0.02, 0.02])
+
+    values = {
+        "log_k_I": 0.0, "phi_I": math.pi / 3.0,
+        "log_k_H": 0.0, "phi_H": 0.0,
+    }
+    err_i = np.asarray(noise.error(_Data("I"), values))
+    err_h = np.asarray(noise.error(_Data("H"), values))
+    # H's phi=0 must be unaffected by I's large phi -- no cross-talk.
+    np.testing.assert_allclose(err_h, [0.02, 0.02], rtol=1e-12)
+    assert np.all(err_i > err_h)
+
+
+def test_jitter_requires_nonempty_sigma_star():
+    from moasarc.photometry import _PhotometricNoise
+
+    with pytest.raises(ValueError, match="sigma_star"):
+        _PhotometricNoise.sampled(jitter=True, sigma_star={})
+    with pytest.raises(ValueError, match="sigma_star"):
+        _PhotometricNoise.sampled(jitter=True)
+
+
 def test_numerics_hardens_contour_tolerance_only_where_unset():
     from moasarc.physics import HMC_CONTOUR_RELTOL, HMC_CONTOUR_TOL
 

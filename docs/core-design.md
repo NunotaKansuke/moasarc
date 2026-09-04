@@ -276,6 +276,45 @@ flux のような improper 化はしない）。MB21333 は `Uniform(log k_min, 
 MB21333 既定 `k_min=0.2, k_max=5.0` を踏襲（`Numerics` / `photometry` で調整可）。
 = flux（improper flat）と k（箱付きフラット）で扱いが違う点に注意。
 
+### 5.5 任意の追加ノイズ次元：`phi_<ds>`（乗法的 k と加法的フロアの混合角）
+
+`model.photometry(..., jitter=True)` で**オプトイン**（既定 `False`、既存挙動に
+一切影響しない）。動機：`k` だけでは表現できない加法的な誤差フロア（jitter /
+excess noise）を、`k` の箱を壊さずに追加したい。
+
+素朴に `sigma_eff,i^2 = k^2 sigma_i^2 + S^2` として `S`（加法項）を直接
+サンプルすると `k` と `S` が強く相関する。これを避けるため、各データセット
+固有の代表誤差スケール `sigma_star = geomean_i(effective_flux_err_i)` で
+無次元化し、`A = k*sigma_star`（乗法的寄与）と `S`（加法的寄与）を極座標
+`phi = arctan(S/A) ∈ (0, pi/2)` に変換する。`phi` に「乗法的か加法的かの
+先験的な区別はない」という意味で `Uniform(0, pi/2)` を置くと、これは
+`r = tan(phi) = S/(k*sigma_star)` に対する **Half-Cauchy(1)** 事前分布と
+数学的に同値（変数変換：`dr = sec^2(phi) dphi` ⇒ `p(r) = (2/pi)/(1+r^2)`）。
+`phi` を有界区間上のフラット事前として直接サンプルするのは、Half-Cauchy を
+NUTS でサンプルする際の裾の重さ・`r=0` 境界の悪条件を避ける標準的なテクニック
+でもある（`r` を直接置くより `phi` の方が幾何的に扱いやすい）。
+
+実装：
+
+```
+sigma_eff,i = k * sqrt(sigma_i^2 + (sigma_star * tan(phi))^2)
+```
+
+`phi=0` で厳密に今日の `k*sigma_i` に一致する（後方互換の境界確認済み）。
+`k` 自身の箱（§5.4）は変更しない——`phi` は k とは独立な、データセットごとに
+独立な新しい次元として追加する（`phi_I`, `phi_H`, ... が互いに無関係に効く。
+複数バンド間で jitter の大きさを共有する必要が出てきた場合は、将来
+`shared=True` のような明示的なオプトインを別途検討する）。
+`sigma_star` は `model.photometry()` 呼び出し時に実データの
+`effective_flux_err`（`LightCurveData.k`/`emin` 適用後の固定値、jitter とは
+無関係な既存の固定リノーマライズ）から一度だけ計算する。
+
+実装：`photometry.py` の `_phi_prior()` / `_PhotometricNoise.jitter_prior`
+/ `sigma_star` フィールド、`model.py` の `photometry(jitter=...)`。
+既存 `_scalar_block`（`Uniform` の汎用ディスパッチ）がそのまま `phi_<ds>` を
+処理するため、新しい `_Block` サブクラスは不要。テストは
+`tests/test_hmc_core.py` の `test_jitter_*`。
+
 ---
 
 ## 6. Fisher 白色化 / dense mass

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from .priors import Uniform
 
@@ -28,6 +28,19 @@ def _log_k_prior(k_min=DEFAULT_K_MIN, k_max=DEFAULT_K_MAX):
             f"got k_min={k_min!r}, k_max={k_max!r}"
         )
     return Uniform(math.log(k_min), math.log(k_max))
+
+
+#: An additive error floor ("jitter"/e_min) is non-dimensionalized against the
+#: representative quoted error, following the invariant-prior derivation in
+#: docs/core-design.md section 0: with ``A = k * sigma_star`` the multiplicative
+#: contribution and ``S`` the additive floor, ``phi = arctan(S / A) in (0, pi/2)``
+#: is flat under "no preference between multiplicative and additive noise" and
+#: reduces to ``r = tan(phi) = S / (k * sigma_star) ~ Half-Cauchy(1)``.  ``k``
+#: itself keeps its existing bounded box (its own insurance against degenerating
+#: with a residual GP amplitude) instead of the fully improper Jeffreys ``1/k``
+#: the pure invariance argument would otherwise suggest.
+def _phi_prior():
+    return Uniform(0.0, math.pi / 2.0)
 
 
 @dataclass(frozen=True)
@@ -65,16 +78,27 @@ class _PhotometricNoise:
     """
 
     scale_prior: Any = field(default_factory=_log_k_prior)
+    jitter_prior: Any = None
+    sigma_star: Mapping[str, float] = field(default_factory=dict)
 
     @classmethod
-    def sampled(cls, *, k_min=DEFAULT_K_MIN, k_max=DEFAULT_K_MAX):
-        return cls(scale_prior=_log_k_prior(k_min, k_max))
+    def sampled(cls, *, k_min=DEFAULT_K_MIN, k_max=DEFAULT_K_MAX, jitter=False, sigma_star=None):
+        jitter_prior = _phi_prior() if jitter else None
+        if jitter and not sigma_star:
+            raise ValueError("jitter=True requires a non-empty sigma_star mapping")
+        return cls(
+            scale_prior=_log_k_prior(k_min, k_max),
+            jitter_prior=jitter_prior,
+            sigma_star=dict(sigma_star) if jitter else {},
+        )
 
     def required_parameters(self, dataset_names):
         names = []
         for dataset in dataset_names:
             if self.scale_prior is not None:
                 names.append(f"log_k_{dataset}")
+            if self.jitter_prior is not None:
+                names.append(f"phi_{dataset}")
         return tuple(names)
 
     def register(self, model, dataset_names):
@@ -83,6 +107,10 @@ class _PhotometricNoise:
                 name = f"log_k_{dataset}"
                 if name not in model.param_names and name not in model._fixed:
                     model.prior(name, self.scale_prior)
+            if self.jitter_prior is not None:
+                name = f"phi_{dataset}"
+                if name not in model.param_names and name not in model._fixed:
+                    model.prior(name, self.jitter_prior)
 
     def error(self, data, values):
         import jax.numpy as jnp
@@ -91,13 +119,22 @@ class _PhotometricNoise:
         if self.scale_prior is not None:
             scale = jnp.exp(values[f"log_k_{data.name}"])
         fixed = jnp.asarray(data.effective_flux_err, dtype=jnp.float64)
+        if self.jitter_prior is not None:
+            phi = values[f"phi_{data.name}"]
+            sigma_star = jnp.asarray(self.sigma_star[data.name], dtype=jnp.float64)
+            floor = sigma_star * jnp.tan(phi)
+            return scale * jnp.sqrt(fixed**2 + floor**2)
         return scale * fixed
 
     def metadata(self):
-        meta = {"scale": self.scale_prior is not None}
+        meta = {"scale": self.scale_prior is not None, "jitter": self.jitter_prior is not None}
         if self.scale_prior is not None:
             lower, upper = self.scale_prior.bounds()
             meta["log_k_bounds"] = (float(lower), float(upper))
+        if self.jitter_prior is not None:
+            lower, upper = self.jitter_prior.bounds()
+            meta["phi_bounds"] = (float(lower), float(upper))
+            meta["sigma_star"] = dict(self.sigma_star)
         return meta
 
 

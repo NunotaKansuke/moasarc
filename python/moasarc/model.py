@@ -161,6 +161,7 @@ class BayesModel:
         *,
         reference,
         k_bounds=None,
+        jitter=False,
     ):
         """Attach joint photometry using one reference dataset.
 
@@ -174,6 +175,17 @@ class BayesModel:
         bounds must straddle unity (``0 < k_min < 1 < k_max``).  The box is
         deliberate insurance -- unlike the fluxes it is not made improper,
         because an unbounded ``k`` degenerates with a residual GP.
+
+        ``jitter=True`` additionally samples a per-dataset additive error
+        floor, non-dimensionalized against that dataset's own quoted-error
+        scale ``sigma_star`` (geometric mean of ``effective_flux_err``) and
+        expressed as a mixing angle ``phi_<dataset> ~ Uniform(0, pi/2)``
+        rather than an additive scale directly: writing the additive floor as
+        ``S = k*sigma_star*tan(phi)``, ``phi``'s flat prior is exactly a
+        Half-Cauchy(1) prior on ``S/(k*sigma_star)`` reparameterized onto a
+        bounded, HMC-friendly coordinate (the standard trick for placing a
+        Half-Cauchy prior under NUTS).  ``k`` keeps its box unchanged; this
+        adds a genuinely separate, independent per-dataset dimension.
         """
 
         from .photometry import _PhotometricNoise, _SourcePhotometry
@@ -190,10 +202,33 @@ class BayesModel:
         source = _SourcePhotometry(reference)
         source.validate(names)
         if k_bounds is None:
-            noise = _PhotometricNoise()
+            k_min, k_max = None, None
         else:
             k_min, k_max = k_bounds
-            noise = _PhotometricNoise.sampled(k_min=k_min, k_max=k_max)
+        if not jitter:
+            noise = _PhotometricNoise() if k_bounds is None else _PhotometricNoise.sampled(
+                k_min=k_min, k_max=k_max
+            )
+        else:
+            import math
+
+            import numpy as np
+
+            sigma_star = {}
+            for dataset in self._datasets():
+                errs = np.asarray(dataset.effective_flux_err, dtype=float)
+                positive = errs[errs > 0]
+                if positive.size == 0:
+                    raise ValueError(
+                        f"dataset {dataset.name!r} has no positive effective_flux_err; "
+                        "cannot form sigma_star for jitter"
+                    )
+                sigma_star[dataset.name] = math.exp(float(np.mean(np.log(positive))))
+            kwargs = {"jitter": True, "sigma_star": sigma_star}
+            if k_min is not None:
+                kwargs["k_min"] = k_min
+                kwargs["k_max"] = k_max
+            noise = _PhotometricNoise.sampled(**kwargs)
         self._photometry_spec = {
             "source": source,
             "noise": noise,
@@ -283,6 +318,18 @@ class BayesModel:
             return [str(self.data.name)]
         try:
             return [str(item.name) for item in self.data]
+        except TypeError:
+            return []
+
+    def _datasets(self):
+        if self.data is None:
+            return []
+        if self.event is not None:
+            return list(self.event)
+        if hasattr(self.data, "name"):
+            return [self.data]
+        try:
+            return list(self.data)
         except TypeError:
             return []
 
