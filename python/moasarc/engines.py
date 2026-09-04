@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib
 from pathlib import Path
+import subprocess
 import sys
 
 from .physics import LimbDarkening, MicrolensModel, Numerics
@@ -63,6 +64,36 @@ class Engine:
         ).magnification(times, values)
 
 
+def _repository_root():
+    """Locate the checkout root, resolving to the main repo from a worktree.
+
+    ``Path(__file__).resolve().parents[2]`` assumes ``<repo>/python/moasarc/
+    engines.py``; that breaks when this file additionally lives under
+    ``.claude/worktrees/<name>/``, since it never walks past the worktree
+    directory. ``git rev-parse --git-common-dir`` always points at the main
+    checkout's ``.git``, in a normal checkout and in any of its worktrees, so
+    prefer that and only fall back to the fixed-depth heuristic when git is
+    unavailable (e.g. an installed sdist with no ``.git`` at all).
+    """
+
+    here = Path(__file__).resolve()
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=here.parent,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return here.parents[2]
+    common_dir = result.stdout.strip()
+    if not common_dir:
+        return here.parents[2]
+    return (here.parent / common_dir).resolve().parent
+
+
 def _import_backend(module_name):
     try:
         return importlib.import_module(module_name)
@@ -73,7 +104,7 @@ def _import_backend(module_name):
     # Developer checkouts commonly keep the three repositories as siblings.
     # Installed packages always win; this fallback only makes that checkout
     # layout usable without mutating the user's environment.
-    repository = Path(__file__).resolve().parents[2]
+    repository = _repository_root()
     checkout = repository.parent / module_name.replace("_", "-")
     for source in (checkout / "src", checkout / "python"):
         if source.is_dir():
