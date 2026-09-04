@@ -234,7 +234,7 @@ autodiff-vbm は `grad_tol`（エポックごとのヤコビアン誤差予算�
 `CompiledTarget` の `jnp.where(isfinite, total, -inf)` で NaN を安全に落とす。
 warmup 前に `check_gradients` を必須で 1 回走らせる。
 
-### 4.5 軌道運動（LOM）：エンジン内蔵の解析 orbital/Kepler パスに配線（実装済み）
+### 4.5 軌道運動（LOM）：parallax + theta_star + GAPMOE を前提とした物理チャート（実装済み、circular のみ）
 
 MB21333 driver の `lom_magnifications`（driver L1282）は軌道運動学
 （`microlux.circular_orbital_motion_3d` / `elliptic_lom_projected` で
@@ -258,23 +258,69 @@ orbital/Kepler パスへ配線するだけ**で済む（parallax はまだ未対
 `pai1=pai2=0` 固定でバイパス——`_require_coordinates` は座標が要るが
 `pai1/pai2=0` で物理的に無効化されるのでダミー座標を 1 回設定するだけ）。
 
+**設計思想（ユーザーの明示的な指示）：LOM を入れるなら全部物理的にやる。**
+MB21333 driver の実チャート（L760-1000）は `w1,w2,w3`
+（VBM の `gamma1,gamma2,gamma3`）を独立事前分布として直接サンプルしない。
+軌道速度の**大きさ**は `theta_star, rho, piEN, piEE, s`（+ 光度からの
+質量スケール）から決まるケプラー的必然量であり、自由パラメータではない。
+自由なのは軌道**方向**を表す 2 次元の非制約座標 `(q1,q2)` だけ。
+したがって moasarc でも「LOM を有効にする」ことは「parallax + theta_star
+（GAPMOE 由来の質量スケール）を同時に有効にする」ことを常に前提とする —
+バラの運動学的レートを直接サンプルする設計は採用しない。
+
+**単位に関する重要な補足：** `ds` は投影分離度ではなく **D_S（source
+distance, kpc）**——GAPMOE/銀河系モデル由来の量。`pi_rel[mas] =
+1/D_L[kpc] - 1/D_S[kpc]` と `piE * thetaE = pi_rel` の関係から
+`orbital_scale := 1/(D_L*thetaE) = piE + 1/(ds*thetaE)` が導かれ、
+`rate_squared = orbital_scale**3 * ml * k_Gauss^2 / s**3` はそのまま
+ケプラーの第三法則 `omega^2 = k^2 M / a^3` になる（`k_Gauss^2 =
+2.959122082855911e-4 AU^3/(Msun day^2)`、`thetaE = kappa*M*piE` の
+`kappa = 8.1429 mas/Msun`）。
+
 moasarc 側の対応：
-- `MicrolensModel.orbital_motion`（`"static"|"circular"|"kepler"`、
-  `t_ref` 必須）は既存フィールド。`_VbmCurve` が `orbital_motion` を見て
-  `BinaryLightCurve`/`Orbital`/`Kepler` を選ぶ（`engines.py`）。
-- 追加の物理パラメータは VBM 自身の命名を踏襲：circular は
-  `w1=(ds/dt)/s, w2=dα/dt, w3=(dsz/dt)/s`、kepler はさらに
-  `szs, ar`（VBMicrolensing の Kepler 規約と同じ）。ユーザーは
-  `model.prior("w1", ...)` のように他の物理パラメータと同様に宣言する
-  （moasarc は名前を要求するだけで、`gamma` のような特別な事前分布構造は
-  課さない）。`LightCurveLikelihood.required_parameters` が
-  `orbital_motion` に応じてこれらの名前を自動で要求する。
-- `lcbinint` エンジンは軌道運動未対応のまま（`_require_static_binary_single`
-  に `allow_orbital_motion=True` を渡すのは `_VbmCurve` のみ）。limb
-  darkening と軌道運動を同時に使う組み合わせは現時点で未サポート。
-- parallax（`parallax=True`）自体は引き続き未実装。GAPMOE（galactic prior
-  の具体的な密度モデル）も引き続き対象外——今回は「LOM だけ先に」という
-  明示的な優先順位に従った。
+- `MicrolensModel.__post_init__`（`physics.py`）が
+  `orbital_motion != "static"` のとき `parallax=True` を必須とし
+  （`ValueError`）、`orbital_motion="kepler"` を明示的に
+  `NotImplementedError`（eccentric `(e1,e2)` チャートは未移植。circular
+  のみサポート）で拒否する。単一の判定箇所（ここ）が正。
+- `BayesModel._validate_configuration()`（`model.py`）が
+  `orbital_motion != "static"` のとき「`theta_star` 関係
+  （`@model.theta_star`）と `model.galactic_prior(provider)` の両方が
+  登録されていること」もコンパイル時に強制する——LOM は常に
+  parallax + theta_star + GAPMOE の三点セットが揃わないと使えない、
+  という思想をそのまま検証ロジックにした。
+- ユーザーが宣言する物理パラメータは `piEN, piEE, theta_star, q1, q2, ds`
+  （+ 既存の `t0,tE,u0,alpha,s,q,rho`）—— 全部「普通の」`model.prior()`/
+  `model.theta_star()` 宣言で済み、**新しい `parameterization.py` の
+  `_Block` は不要**（`_TEHubBlock` のような明示的ヤコビアン機構を
+  組む必要がない、既存の汎用スカラーブロック経由でそのまま宣言できる
+  ため）。`LightCurveLikelihood.required_parameters` が
+  `orbital_motion="circular"` のときこれらの名前を自動で要求する
+  （`lightcurve.py`）。
+- VBM が要求する `w1,w2,w3`（`gamma1,gamma2,gamma3`）は**独立パラメータ
+  としては一切宣言されない**——`_VbmCurve.magnification()`
+  （`engines.py`）の評価時に `_lom_rates_from_q_chart()` が
+  `(q1,q2,ds,s,piEN,piEE,theta_star,rho)` から都度計算する純粋な導出値。
+  `omega0=sqrt(rate_squared)`、`x=-q1/omega0, y=q2/omega0`、
+  `w3=omega0*sech(y)*sech(x)/sqrt(cosh(x))`（実装は log-cosh 経由で
+  数値安定化）——**`w3` が恒等的に正**なので、独立 `w1/w2/w3` 事前分布
+  設計で実際に再現された `w1=w3=0` 縮退分岐の NaN 勾配
+  （HMC 初期対数密度が非有限になるクラッシュ）が構造的に起こらない。
+- `_VbmCurve` は `parallax=True` のとき `Event.sky`（`SkyCoord`）から
+  VBM の `"hr:mn:sc deg:pr:sc"` 座標文字列を組み立てて
+  `SetObjectCoordinates` に渡し、`t0_par_fixed=1, t0_par=t_ref`
+  （固定基準時刻、MB21333 の本番運用と同じ）を設定する。`MicrolensModel.
+  curves()` が `Event.sky` を抽出してエンジンへ橋渡しする。
+- `lcbinint` エンジンは軌道運動・parallax とも未対応のまま
+  （`_require_static_binary_single` に `allow_orbital_motion=True,
+  allow_parallax=True` を渡すのは `_VbmCurve` のみ）。
+- GAPMOE の具体的な銀河系密度・質量モデル自体（Besançon 風のモデル等）は
+  引き続きユーザー側の責任——moasarc は `model.galactic_prior(provider)`
+  という汎用プラグイン点を提供するだけで、具体モデルは作らない。
+- kepler（eccentric、`(e1,e2)`）は明示的に未実装のまま
+  （`NotImplementedError`）——将来 `_kepler_natural5` を移植する際も
+  同じ「circular q-chart を土台にした squashed-disk 拡張」の構造を踏襲
+  する想定。
 
 ---
 

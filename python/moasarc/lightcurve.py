@@ -83,9 +83,12 @@ class LightCurveLikelihood:
         physical = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
         orbital_motion = self.microlensing.orbital_motion
         if orbital_motion == "circular":
-            physical = physical + ("w1", "w2", "w3")
-        elif orbital_motion == "kepler":
-            physical = physical + ("w1", "w2", "w3", "szs", "ar")
+            # w1/w2/w3 (VBM's gamma) are derived inside the engine from a
+            # Keplerian rate scale, not independently sampled; q1, q2, ds are
+            # the genuinely free physical parameters, and piEN/piEE/theta_star
+            # anchor the scale (moasarc requires parallax=True whenever
+            # orbital_motion != "static", enforced by MicrolensModel).
+            physical = physical + ("piEN", "piEE", "theta_star", "q1", "q2", "ds")
         return (
             physical
             + self.required_flux_parameters

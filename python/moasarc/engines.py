@@ -45,22 +45,30 @@ class Engine:
             )
         return selected
 
-    def curve(self, *, limb_darkening=None, microlensing=None, numerics=None):
+    def curve(self, *, limb_darkening=None, microlensing=None, numerics=None, sky=None):
         limb_darkening = limb_darkening or LimbDarkening.none()
         microlensing = microlensing or MicrolensModel()
         numerics = numerics or Numerics()
         selected = self.resolve(limb_darkening)
         if selected == "vbm":
-            return _VbmCurve(microlensing, numerics)
+            return _VbmCurve(microlensing, numerics, sky=sky)
         return _LcbinintCurve(microlensing, numerics, limb_darkening)
 
     def magnification(
-        self, times, values, *, limb_darkening=None, microlensing=None, numerics=None
+        self,
+        times,
+        values,
+        *,
+        limb_darkening=None,
+        microlensing=None,
+        numerics=None,
+        sky=None,
     ):
         return self.curve(
             limb_darkening=limb_darkening,
             microlensing=microlensing,
             numerics=numerics,
+            sky=sky,
         ).magnification(times, values)
 
 
@@ -125,13 +133,15 @@ def _import_backend(module_name):
     )
 
 
-def _require_static_binary_single(microlensing, engine, *, allow_orbital_motion=False):
+def _require_static_binary_single(
+    microlensing, engine, *, allow_orbital_motion=False, allow_parallax=False
+):
     unsupported = []
     if microlensing.lens != "binary":
         unsupported.append(f"lens={microlensing.lens!r}")
     if microlensing.source != "single":
         unsupported.append(f"source={microlensing.source!r}")
-    if microlensing.parallax:
+    if not allow_parallax and microlensing.parallax:
         unsupported.append("parallax=True")
     if not allow_orbital_motion and microlensing.orbital_motion != "static":
         unsupported.append(f"orbital_motion={microlensing.orbital_motion!r}")
@@ -144,26 +154,103 @@ def _require_static_binary_single(microlensing, engine, *, allow_orbital_motion=
         )
 
 
+def _vbm_coordinate_string(ra_deg, dec_deg):
+    """Render decimal degrees as VBM's ``"hr:mn:sc deg:pr:sc"`` sexagesimal form."""
+
+    ra_hours = ra_deg / 15.0
+    hh = int(ra_hours)
+    mm_full = (ra_hours - hh) * 60.0
+    mm = int(mm_full)
+    ss = (mm_full - mm) * 60.0
+    sign = "-" if dec_deg < 0 else ""
+    dec_abs = abs(dec_deg)
+    dd = int(dec_abs)
+    dm_full = (dec_abs - dd) * 60.0
+    dm = int(dm_full)
+    ds = (dm_full - dm) * 60.0
+    return f"{hh:02d}:{mm:02d}:{ss:09.6f} {sign}{dd:02d}:{dm:02d}:{ds:09.6f}"
+
+
+#: Gauss's gravitational constant squared, ``k**2`` in AU**3 / (Msun * day**2).
+#: Kepler's third law here reads ``omega**2 = k**2 * M[Msun] / a[AU]**3``.
+_GAUSS_K_SQUARED = 2.959122082855911e-4
+
+#: Standard microlensing constant ``kappa`` (mas/Msun) relating
+#: ``thetaE = kappa * M * piE``.
+_KAPPA_MAS_PER_MSUN = 8.1429
+
+
+def _lom_rates_from_q_chart(*, theta_star, rho, pi_en, pi_ee, ds, s, q1, q2):
+    """Physically-anchored circular-LOM chart (MB21333's ``_gamma_mapping_q``).
+
+    ``q1, q2`` are unconstrained sampler coordinates (an ordinary
+    ``Normal(0, sigma)``-style prior); the orbital rate's *magnitude* is not a
+    free parameter but a deterministic consequence of the already-decoded
+    physical state: ``thetaE = theta_star / rho`` (mas), ``piE =
+    hypot(piEN, piEE)`` (dimensionless), the lens mass ``ml = thetaE /
+    kappa / piE`` (Msun), the physical projected separation ``a = s * DL *
+    thetaE`` (AU, using ``1/DL = piE * thetaE + 1/DS`` from the parallax
+    relation), and Kepler's third law ``omega**2 = k**2 * ml / a**3``.
+
+    ``ds`` is the source distance ``DS`` in kpc (a GAPMOE/galactic_prior
+    quantity, not a projected separation).  ``q1, q2`` then set the orbital
+    *direction* through a hyperbolic map whose third component
+    (``w3``, VBM's ``gamma3``) is a ``sech`` and therefore strictly positive
+    everywhere -- this is what avoids the ``w1 = w3 = 0`` degenerate-branch
+    NaN-gradient seam of the raw independent-``w1/w2/w3`` parameterization.
+    Near ``q1 = q2 = 0`` this reduces to ``(w1, w2, w3) ~= (q1, q2, omega0)``.
+    """
+
+    import jax.numpy as jnp
+
+    theta_e = theta_star / rho
+    pi_e = jnp.hypot(pi_en, pi_ee)
+    ml = theta_e / _KAPPA_MAS_PER_MSUN / pi_e
+    orbital_scale = pi_e + 1.0 / (ds * theta_e)
+    rate_squared = orbital_scale**3 * ml * _GAUSS_K_SQUARED / s**3
+    omega0 = jnp.sqrt(rate_squared)
+    x = -q1 / omega0
+    y = q2 / omega0
+    log_cosh_x = jnp.abs(x) + jnp.log1p(jnp.exp(-2.0 * jnp.abs(x))) - jnp.log(2.0)
+    sech_y = 1.0 / jnp.cosh(y)
+    omega = omega0 * jnp.exp(-0.5 * log_cosh_x)
+    w1 = -omega * sech_y * jnp.tanh(x)
+    w2 = omega * jnp.tanh(y)
+    w3 = omega * sech_y / jnp.cosh(x)
+    return w1, w2, w3
+
+
 class _VbmCurve:
     """VBM-backed magnification.
 
-    ``BinaryLightCurve``/``BinaryLightCurveOrbital``/``BinaryLightCurveKepler``
-    are three call sites into the *same* batched contour kernel
+    ``BinaryLightCurve``/``BinaryLightCurveParallax``/``BinaryLightCurveOrbital``
+    are call sites into the *same* batched contour kernel
     (``AutodiffVBM._binary_curve`` / ``binary_mag_from_trajectory``); the
     static path just broadcasts a scalar separation across ``times.shape``
-    where the orbital paths compute a per-epoch ``sep(t)`` array first. So
-    routing to an orbital-motion mode here costs no extra engine calls and no
-    extra JIT graphs beyond the trajectory precompute itself -- moasarc owns
-    only which parameters feed the trajectory, never a per-epoch dispatch
-    loop. Full annual parallax (``pai1``/``pai2``) stays unsupported for now;
-    the orbital paths still need target coordinates internally, so a fixed
-    placeholder is set and ``pai1 = pai2 = 0`` makes it physically inert.
+    where the parallax/orbital paths compute a per-epoch ``sep(t)``/offset
+    array first. So routing to a parallax or orbital-motion mode here costs
+    no extra engine calls and no extra JIT graphs beyond the trajectory
+    precompute itself -- moasarc owns only which parameters feed the
+    trajectory, never a per-epoch dispatch loop.
+
+    ``pai1, pai2`` map directly onto moasarc's own ``piEN, piEE`` under the
+    library's default ``parallaxsystem=1`` (North/East components) -- no
+    basis rotation is needed before the engine call. Orbital motion is only
+    reachable when ``parallax=True`` (enforced by
+    ``MicrolensModel.__post_init__``), because moasarc's LOM chart derives
+    the orbital rate from the same parallax vector and ``theta_star`` via
+    Kepler's third law; see :func:`_lom_rates_from_q_chart`.
     """
 
     name = "vbm"
 
-    def __init__(self, microlensing, numerics):
-        _require_static_binary_single(microlensing, self.name, allow_orbital_motion=True)
+    def __init__(self, microlensing, numerics, *, sky=None):
+        _require_static_binary_single(
+            microlensing,
+            self.name,
+            allow_orbital_motion=True,
+            allow_parallax=True,
+        )
         module = _import_backend("autodiff_vbm")
         self._curve = module.AutodiffVBM()
         if numerics.tol is not None:
@@ -173,8 +260,17 @@ class _VbmCurve:
         self._curve.grad_tol = numerics.grad_tol
         self._finite_source = numerics.finite_source
         self._orbital_motion = microlensing.orbital_motion
-        if self._orbital_motion != "static":
-            self._curve.SetObjectCoordinates("00:00:00.00 00:00:00.0")
+        self._parallax = bool(microlensing.parallax)
+        if self._parallax:
+            if sky is None:
+                raise ValueError(
+                    "parallax=True requires an Event with sky=moasarc.SkyCoord(...)"
+                )
+            self._curve.SetObjectCoordinates(
+                _vbm_coordinate_string(sky.ra_deg, sky.dec_deg)
+            )
+            self._curve.t0_par_fixed = 1
+            self._curve.t0_par = float(microlensing.t_ref)
 
     def magnification(self, times, values):
         import jax.numpy as jnp
@@ -196,17 +292,28 @@ class _VbmCurve:
             values["t0"],
         )
         if self._orbital_motion == "static":
+            if self._parallax:
+                pai = (values["piEN"], values["piEE"])
+                parameters = jnp.asarray(base + pai, dtype=jnp.float64)
+                return self._curve.BinaryLightCurveParallax(parameters, times)[0]
             parameters = jnp.asarray(base, dtype=jnp.float64)
             return self._curve.BinaryLightCurve(parameters, times)[0]
-        zero = jnp.asarray(0.0, dtype=jnp.float64)
-        orbital = base + (zero, zero, values["w1"], values["w2"], values["w3"])
-        if self._orbital_motion == "circular":
-            parameters = jnp.asarray(orbital, dtype=jnp.float64)
-            return self._curve.BinaryLightCurveOrbital(parameters, times)[0]
-        parameters = jnp.asarray(
-            orbital + (values["szs"], values["ar"]), dtype=jnp.float64
+        # orbital_motion != "static" implies parallax=True (enforced at
+        # MicrolensModel construction), so pai1/pai2 are always real here.
+        pai_en, pai_ee = values["piEN"], values["piEE"]
+        w1, w2, w3 = _lom_rates_from_q_chart(
+            theta_star=values["theta_star"],
+            rho=values["rho"],
+            pi_en=pai_en,
+            pi_ee=pai_ee,
+            ds=values["ds"],
+            s=values["s"],
+            q1=values["q1"],
+            q2=values["q2"],
         )
-        return self._curve.BinaryLightCurveKepler(parameters, times)[0]
+        orbital = base + (pai_en, pai_ee, w1, w2, w3)
+        parameters = jnp.asarray(orbital, dtype=jnp.float64)
+        return self._curve.BinaryLightCurveOrbital(parameters, times)[0]
 
 
 class _LcbinintCurve:
@@ -243,6 +350,7 @@ def magnification(
     limb_darkening=None,
     microlensing=None,
     numerics=None,
+    sky=None,
 ):
     """Evaluate a differentiable magnification curve in physical parameters."""
 
@@ -253,6 +361,7 @@ def magnification(
         limb_darkening=limb_darkening,
         microlensing=microlensing,
         numerics=numerics,
+        sky=sky,
     )
 
 

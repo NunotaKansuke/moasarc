@@ -492,6 +492,21 @@ class BayesModel:
     def _validate_configuration(self):
         """Validate requirements that depend on the complete model assembly."""
 
+        if self.microlensing.orbital_motion != "static":
+            if not self._theta_star_configured:
+                raise ValueError(
+                    "orbital_motion requires a registered theta_star relation "
+                    "(moasarc's LOM chart is physically anchored: parallax + "
+                    "theta_star + a galactic_prior are mandatory together); "
+                    "use @model.theta_star before model.compile()"
+                )
+            if self._galactic_prior_term is None:
+                raise ValueError(
+                    "orbital_motion requires model.galactic_prior(provider); "
+                    "moasarc's LOM chart is physically anchored and is never "
+                    "sampled with a bare kinematic prior on q1/q2/ds"
+                )
+
         if self._galactic_prior_term is None:
             return
         if not self._theta_star_configured:

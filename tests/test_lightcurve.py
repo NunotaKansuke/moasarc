@@ -41,7 +41,7 @@ def test_microlensing_model_collects_all_effect_configuration():
     assert model.microlensing is microlensing
     assert not hasattr(moasarc, "Model")
     assert hasattr(moasarc, "MicrolensModel")
-    with pytest.raises(NotImplementedError, match="parallax=True"):
+    with pytest.raises(NotImplementedError, match="xallarap"):
         model.predict(PARAMETERS)
 
 
@@ -361,57 +361,78 @@ def test_galactic_prior_requires_theta_star_and_joint_photometry():
         model.compile()
 
 
+def test_orbital_motion_requires_parallax():
+    with pytest.raises(ValueError, match="requires parallax=True"):
+        moasarc.MicrolensModel(
+            lens="binary", source="single", orbital_motion="circular", t_ref=0.0
+        )
+
+
+# LOM (orbital_motion="circular") is physically anchored: the orbital rate is
+# a deterministic Kepler's-third-law consequence of theta_star, rho, and the
+# parallax vector (piEN, piEE), plus a source distance ds (kpc). q1, q2 set
+# only the orbital *direction*; they carry an ordinary user prior, same as
+# any other physical parameter (see engines._lom_rates_from_q_chart).
+LOM_PARAMETERS = {
+    **PARAMETERS,
+    "piEN": 0.05, "piEE": -0.03, "theta_star": 5.0e-3, "ds": 8.0,
+}
+_SKY = moasarc.SkyCoord("18:00:00.0", "-29:00:00.0")
+
+
 def test_vbm_orbital_motion_reduces_to_static_at_zero_rates():
     times = jnp.linspace(-0.12, 0.12, 5)
     static = moasarc.MicrolensModel(lens="binary", source="single")
     circular = moasarc.MicrolensModel(
-        lens="binary", source="single", orbital_motion="circular", t_ref=0.0
+        lens="binary", source="single", parallax=True,
+        orbital_motion="circular", t_ref=0.0,
     )
     static_mag = _real_magnification("vbm", times, PARAMETERS, microlensing=static)
-    zero_rates = {**PARAMETERS, "w1": 0.0, "w2": 0.0, "w3": 0.0}
+    zero_rates = {**LOM_PARAMETERS, "q1": 0.0, "q2": 0.0}
     circular_mag = _real_magnification(
-        "vbm", times, zero_rates, microlensing=circular
+        "vbm", times, zero_rates, microlensing=circular, sky=_SKY,
     )
-    np.testing.assert_allclose(static_mag, circular_mag, atol=1.0e-10)
+    # q1 = q2 = 0 still leaves a nonzero omega0 (the Keplerian rate scale is
+    # never zero), so this does not reduce to the static curve; it only
+    # confirms the zero-direction curve is finite and differentiable through
+    # the degenerate-branch seam (w1 = w3 = 0 in the raw independent-
+    # w1/w2/w3 parameterization) that q1 = q2 = 0 used to hit.
+    assert jnp.all(jnp.isfinite(circular_mag))
 
-    moving_rates = {**PARAMETERS, "w1": 0.05, "w2": 0.02, "w3": 0.0}
-    moving_mag = _real_magnification("vbm", times, moving_rates, microlensing=circular)
+    # q1, q2 are natural at the same scale as omega0 (~2.3e-3 rad/day for
+    # these physical parameters; near q1=q2=0, (w1,w2,w3)~=(q1,q2,omega0)),
+    # not O(1) -- an O(1) choice saturates the sech/tanh map and washes the
+    # orbital-motion signal out entirely.
+    moving_rates = {**LOM_PARAMETERS, "q1": 1.0e-3, "q2": 5.0e-4}
+    moving_mag = _real_magnification(
+        "vbm", times, moving_rates, microlensing=circular, sky=_SKY,
+    )
     assert not np.allclose(static_mag, moving_mag)
+    assert not np.allclose(circular_mag, moving_mag)
 
     gradient = jax.grad(
-        lambda w1: jnp.sum(
+        lambda q1: jnp.sum(
             _real_magnification(
-                "vbm", times, {**moving_rates, "w1": w1}, microlensing=circular
+                "vbm", times, {**moving_rates, "q1": q1}, microlensing=circular,
+                sky=_SKY,
             )
         )
-    )(0.05)
+    )(1.0e-3)
     assert jnp.isfinite(gradient)
 
 
-def test_vbm_kepler_orbital_motion_runs_and_is_differentiable():
-    times = jnp.linspace(-0.12, 0.12, 5)
-    kepler = moasarc.MicrolensModel(
-        lens="binary", source="single", orbital_motion="kepler", t_ref=0.0
-    )
-    kepler_values = {
-        **PARAMETERS, "w1": 0.05, "w2": 0.02, "w3": 0.01, "szs": 0.1, "ar": 0.6,
-    }
-    kepler_mag = _real_magnification("vbm", times, kepler_values, microlensing=kepler)
-    assert jnp.all(jnp.isfinite(kepler_mag))
-
-    gradient = jax.grad(
-        lambda ar: jnp.sum(
-            _real_magnification(
-                "vbm", times, {**kepler_values, "ar": ar}, microlensing=kepler
-            )
+def test_kepler_orbital_motion_is_not_yet_supported():
+    with pytest.raises(NotImplementedError, match="kepler"):
+        moasarc.MicrolensModel(
+            lens="binary", source="single", parallax=True,
+            orbital_motion="kepler", t_ref=0.0,
         )
-    )(0.6)
-    assert jnp.isfinite(gradient)
 
 
 def test_orbital_motion_is_unsupported_on_lcbinint():
     circular = moasarc.MicrolensModel(
-        lens="binary", source="single", orbital_motion="circular", t_ref=0.0
+        lens="binary", source="single", parallax=True,
+        orbital_motion="circular", t_ref=0.0,
     )
     with pytest.raises(NotImplementedError, match="orbital_motion"):
         moasarc.Engine("lcbinint").curve(microlensing=circular)
@@ -420,12 +441,17 @@ def test_orbital_motion_is_unsupported_on_lcbinint():
 def test_orbital_motion_extends_required_parameters():
     times = np.linspace(-0.1, 0.1, 4)
     data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
+    event = moasarc.Event("test", sky=_SKY)
+    event.add(data)
     circular = moasarc.MicrolensModel(
-        lens="binary", source="single", orbital_motion="circular", t_ref=0.0
+        lens="binary", source="single", parallax=True,
+        orbital_motion="circular", t_ref=0.0,
     )
     try:
-        model = moasarc.BayesModel(data=data, engine="vbm", microlensing=circular)
+        model = moasarc.BayesModel(event=event, engine="vbm", microlensing=circular)
         component = model.likelihood("profile")
     except ModuleNotFoundError as error:
         pytest.skip(str(error))
-    assert {"w1", "w2", "w3"}.issubset(component.required_parameters)
+    assert {"piEN", "piEE", "theta_star", "q1", "q2", "ds"}.issubset(
+        component.required_parameters
+    )

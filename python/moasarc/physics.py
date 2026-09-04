@@ -196,12 +196,27 @@ class MicrolensModel:
             or self.xallarap != "none"
         ) and self.t_ref is None:
             raise ValueError("parallax/orbital motion/xallarap requires t_ref")
+        if self.orbital_motion != "static" and not self.parallax:
+            raise ValueError(
+                "orbital_motion requires parallax=True: moasarc's lens-orbital-"
+                "motion chart anchors the orbital rate to a physical Keplerian "
+                "scale derived from theta_star, rho, and the parallax vector "
+                "(piEN, piEE) -- LOM is never sampled as bare kinematic rates"
+            )
+        if self.orbital_motion == "kepler":
+            raise NotImplementedError(
+                "orbital_motion='kepler' is not yet supported: the eccentric "
+                "q-chart (e1, e2) has not been ported from the MB21333 "
+                "reference driver; use orbital_motion='circular'"
+            )
 
     def curves(self, data, *, engine="auto", numerics=None):
         """Build one frozen magnification curve for each observed dataset."""
 
         from .engines import Engine
+        from .obs import Event
 
+        sky = data.sky if isinstance(data, Event) else None
         datasets = _datasets(data)
         selected = engine if isinstance(engine, Engine) else Engine(engine)
         numerics = numerics or Numerics()
@@ -212,6 +227,7 @@ class MicrolensModel:
                     limb_darkening=dataset.limb_darkening or LimbDarkening.none(),
                     microlensing=self,
                     numerics=numerics,
+                    sky=sky,
                 ),
             )
             for dataset in datasets
