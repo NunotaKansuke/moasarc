@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import pytest
 
@@ -238,6 +240,111 @@ def test_joint_likelihood_curve_gets_the_hmc_contour_tolerance():
     except ModuleNotFoundError as error:
         pytest.skip(str(error))
     assert float(curve._curve.Tol) == pytest.approx(HMC_CONTOUR_TOL)
+
+
+def _joint_gp_model(kernel="matern32", **gp_options):
+    rng = np.random.default_rng(7)
+    times = np.sort(rng.uniform(-6.0, 6.0, 48))
+    event = moasarc.Event("gp-core")
+    for name in ("I", "H"):
+        flux = 1.0 + 0.04 * rng.standard_normal(times.size)
+        event.add(
+            moasarc.LightCurveData(
+                times, flux, np.full(times.size, 0.03), name=name
+            )
+        )
+    model = moasarc.BayesModel(event=event, engine="vbm")
+    model.prior("t0", moasarc.Normal(0.0, 0.1))
+    for name, value in {
+        "tE": 20.0, "u0": 0.2, "alpha": 0.3, "s": 1.2, "q": 0.1, "rho": 0.01
+    }.items():
+        model.fixed(name, value)
+    model.photometry(reference="I")
+    model.likelihood("gp", kernel=kernel, **gp_options)
+    return model
+
+
+def test_gp_likelihood_declares_hypers_and_has_a_finite_gradient():
+    model = _joint_gp_model(kernel="sho")
+    assert "gp_log_amp" in model.param_names
+    assert "gp_log_scale" in model.param_names
+    assert "gp_log_quality" in model.param_names  # SHO-only hyper
+    # Fluxes keep the invariant priors; the GP does not disturb them.
+    priors = {p.name: p.prior for p in model._parameters}
+    assert isinstance(priors["Fs_I"], moasarc.dist.LogFlat)
+    assert isinstance(priors["log_k_I"], moasarc.dist.Uniform)
+
+    try:
+        target = model.compile()
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+    check = target.check_gradients()
+    assert check.finite
+
+
+def test_gp_common_latent_jacobian_matches_a_direct_reference():
+    model = _joint_gp_model(kernel="matern32", source_magnified=False)
+    try:
+        target = model.compile()
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+
+    term = model._terms[-1].component
+    values = target.decode(target.initial_position)
+
+    # Rebuild the common-latent log density independently and confirm the
+    # term reproduces it, including the -sum log D flux-space Jacobian.
+    from tinygp import GaussianProcess, solvers
+    from tinygp.kernels import quasisep as q
+
+    residuals, whites, times, logdet = [], [], [], 0.0
+    for curve_term in term._terms:
+        prediction, observed, error = term._mean_model._prediction(curve_term, values)
+        loading = np.asarray(prediction.source_flux) * np.ones_like(np.asarray(observed))
+        residuals.append((np.asarray(observed) - np.asarray(prediction.flux)) / loading)
+        whites.append(np.asarray(error) / loading)
+        times.append(np.asarray(curve_term.data.time))
+        logdet += np.sum(np.log(np.abs(loading)))
+    order = np.argsort(np.concatenate(times), kind="stable")
+    all_t = np.concatenate(times)[order]
+    all_r = np.concatenate(residuals)[order]
+    all_w = np.concatenate(whites)[order]
+    gp = GaussianProcess(
+        q.Matern32(
+            scale=math.exp(float(values["gp_log_scale"])),
+            sigma=math.exp(float(values["gp_log_amp"])),
+        ),
+        all_t,
+        diag=all_w**2,
+        solver=solvers.QuasisepSolver,
+        mean=0.0,
+        assume_sorted=True,
+    )
+    expected = float(gp.log_probability(all_r)) - logdet
+    assert float(term.log_density(values)) == pytest.approx(expected, rel=1e-6)
+
+
+@pytest.mark.parametrize("kernel", ["matern32", "matern52", "exp", "sho"])
+def test_gp_log_density_is_finite_and_differentiable_across_the_prior(kernel):
+    model = _joint_gp_model(kernel=kernel)
+    try:
+        target = model.compile()
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+    rng = np.random.default_rng(3)
+    base = np.asarray(target.initial_position, dtype=float)
+    # Perturbations on the scale a warmed-up NUTS trajectory actually explores.
+    # Far outside that the compiled target legitimately returns -inf (it maps
+    # non-finite regions to -jnp.inf on purpose), so that is not a bug to test.
+    finite_seen = 0
+    for _ in range(6):
+        position = base + rng.normal(0.0, 0.3, base.shape)
+        value, gradient = target.value_and_grad(position)
+        if not np.isfinite(float(value)):
+            continue
+        finite_seen += 1
+        assert np.all(np.isfinite(np.asarray(gradient)))
+    assert finite_seen >= 4
 
 
 def test_integer_hmc_configuration_is_validated_before_numpyro():

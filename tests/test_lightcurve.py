@@ -218,7 +218,9 @@ def test_old_flux_switch_is_removed_and_future_likelihoods_are_explicit():
         model.likelihood("gaussian", base="I")
     with pytest.raises(NotImplementedError, match="student_t"):
         model.likelihood("student_t", nu=4.0)
-    with pytest.raises(NotImplementedError, match="kernel='sho'"):
+    # The residual GP is a joint observation model: like 'gaussian' it needs
+    # model.photometry(reference=...) rather than raising "not migrated".
+    with pytest.raises(ValueError, match="require\\s+model.photometry"):
         model.likelihood("gp", kernel="sho")
 
 

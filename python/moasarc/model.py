@@ -423,15 +423,18 @@ class BayesModel:
                     "student_t is reserved for the joint-flux likelihood; "
                     "its HMC implementation has not been migrated yet"
                 )
+            gp_options = {}
             if name == "gp":
-                kernel = options.pop("kernel", "sho")
+                kernel = options.pop("kernel", "matern32")
                 if not isinstance(kernel, str) or not kernel.strip():
                     raise TypeError("gp kernel must be a non-empty string")
-                raise NotImplementedError(
-                    f"gp likelihood with kernel={kernel!r} is reserved but its "
-                    "HMC implementation has not been migrated yet"
-                )
-            if name not in {"profile", "gaussian"}:
+                gp_options = {
+                    "kernel": kernel,
+                    "common_latent": bool(options.pop("common_latent", True)),
+                    "source_magnified": bool(options.pop("source_magnified", True)),
+                    "jitter": float(options.pop("jitter", 0.0)),
+                }
+            if name not in {"profile", "gaussian", "gp"}:
                 raise ValueError(
                     "likelihood must be 'profile', 'gaussian', 'student_t', or 'gp'"
                 )
@@ -504,16 +507,30 @@ class BayesModel:
                             f"Fs_{dataset}" for dataset in self.dataset_names
                         ),
                     }
-                    built = LightCurveLikelihood(
-                        self.data,
-                        engine=self.engine,
-                        microlensing=self.microlensing,
-                        numerics=self._hmc_numerics(),
-                        likelihood=name,
-                        reference=source.reference,
-                        _noise=photometry["noise"],
-                        curves=self._likelihood_terms(),
-                    )
+                    if name == "gp":
+                        from .gp import _ResidualGPTerm
+
+                        built = _ResidualGPTerm(
+                            self.data,
+                            curves=self._likelihood_terms(),
+                            reference=source.reference,
+                            noise=photometry["noise"],
+                            **gp_options,
+                        )
+                        for hyper, hyper_prior in built.hyper_priors().items():
+                            if hyper not in self.param_names and hyper not in self._fixed:
+                                self.prior(hyper, hyper_prior)
+                    else:
+                        built = LightCurveLikelihood(
+                            self.data,
+                            engine=self.engine,
+                            microlensing=self.microlensing,
+                            numerics=self._hmc_numerics(),
+                            likelihood=name,
+                            reference=source.reference,
+                            _noise=photometry["noise"],
+                            curves=self._likelihood_terms(),
+                        )
                 self._pending_light_curve = built
             self._likelihood_configured = True
             self._terms.append(
