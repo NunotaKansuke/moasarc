@@ -1,9 +1,12 @@
 """HMC-first microlensing model construction."""
 
 from . import obs
+from . import dist
+from . import stellar
 from .engines import Engine, magnification
-from .hmc import HMCAttempt, HMCResult, NUTS, NUTSConfig
-from .model import EvaluationContext, LightCurvePrediction, Model
+from . import hmc
+from .hmc import HMCAttempt, HMCResult
+from .model import BayesModel, EvaluationContext, LightCurvePrediction
 from .lightcurve import LightCurveLikelihood
 from .obs import Event, LightCurveData, Site, SkyCoord
 from .parameterization import (
@@ -11,8 +14,9 @@ from .parameterization import (
     ParameterizationConfig,
     ParameterizationPlan,
 )
-from .physics import LimbDarkening, Microlensing, Numerics
-from .priors import Flat, LogFlat, LogUniform, Normal, Prior, Uniform
+from .physics import LimbDarkening, MicrolensModel, Numerics
+from .stellar import StellarModel
+from .dist import Flat, LogFlat, LogUniform, Normal, Prior, Uniform
 from .target import CompiledTarget, GradientCheck
 
 __all__ = [
@@ -31,10 +35,8 @@ __all__ = [
     "LimbDarkening",
     "LogFlat",
     "LogUniform",
-    "Microlensing",
-    "Model",
-    "NUTS",
-    "NUTSConfig",
+    "MicrolensModel",
+    "BayesModel",
     "Normal",
     "Numerics",
     "ParameterizationConfig",
@@ -42,7 +44,11 @@ __all__ = [
     "Prior",
     "Site",
     "SkyCoord",
+    "StellarModel",
+    "dist",
+    "hmc",
     "Uniform",
     "obs",
+    "stellar",
     "magnification",
 ]

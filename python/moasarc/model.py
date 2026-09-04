@@ -1,9 +1,10 @@
-"""Physical model declarations for moasarc's HMC compiler."""
+"""Bayesian model declarations for moasarc's HMC compiler."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 
 @dataclass
@@ -45,12 +46,14 @@ class _ObjectTerm:
         self.label = str(label or type(component).__name__)
 
 
-class Model:
-    """A physical-space model compiled into moasarc-managed HMC charts.
+class BayesModel:
+    """A Bayesian model compiled into moasarc-managed HMC charts.
 
-    Users register ordinary physical parameters and JAX-compatible model
-    terms.  Scalar support transforms and supported coupled microlensing
-    parameterizations are selected at compile/run time by moasarc.
+    ``Event`` and ``MicrolensModel`` describe what is observed and how a
+    microlensing curve is generated.  This class adds the Bayesian pieces:
+    physical parameters, priors, photometry, likelihoods, and
+    conditional relations. Scalar support transforms and supported coupled
+    microlensing parameterizations are selected at compile/run time by moasarc.
     """
 
     def __init__(
@@ -61,12 +64,12 @@ class Model:
         event=None,
         data=None,
         event_or_data=None,
-        physics=None,
+        microlensing=None,
         numerics=None,
     ):
         from .engines import Engine
         from .obs import Event
-        from .physics import Microlensing, Numerics
+        from .physics import MicrolensModel, Numerics
 
         if event_or_data is not None:
             if event is not None or data is not None:
@@ -79,14 +82,16 @@ class Model:
             supplied = choices[0] if choices else None
         if engine is not None and light_curve is not None:
             raise TypeError("provide engine or light_curve, not both")
-        if physics is not None and not isinstance(physics, Microlensing):
-            raise TypeError("physics must be a moasarc.Microlensing instance")
+        if microlensing is not None and not isinstance(microlensing, MicrolensModel):
+            raise TypeError(
+                "microlensing must be a moasarc.MicrolensModel instance"
+            )
         if numerics is not None and not isinstance(numerics, Numerics):
             raise TypeError("numerics must be a moasarc.Numerics instance")
 
         self.event = supplied if isinstance(supplied, Event) else None
         self.data = supplied
-        self.physics = physics or Microlensing()
+        self.microlensing = microlensing or MicrolensModel()
         self.numerics = numerics or Numerics()
         self.engine = engine if isinstance(engine, Engine) else Engine(engine or "auto")
         self.engine_name = self.engine.name
@@ -99,6 +104,11 @@ class Model:
         self._guards = []
         self._terms = []
         self._source_flux_chart = None
+        self._photometry_spec = None
+        self._likelihood_configured = False
+        self._microlensing_curves = None
+        self._galactic_prior_term = None
+        self._theta_star_configured = False
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
         self._reparams = []
 
@@ -106,10 +116,131 @@ class Model:
     def magnification_engine(self):
         return self._pending_light_curve or self.engine
 
+    def _microlensing_terms(self):
+        if self.data is None:
+            raise RuntimeError("model predictions require configured Event data")
+        if self._microlensing_curves is None:
+            self._microlensing_curves = self.microlensing.curves(
+                self.data,
+                engine=self.engine,
+                numerics=self.numerics,
+            )
+        return self._microlensing_curves
+
+    def predict(self, values):
+        """Return deterministic light-curve predictions without compiling HMC."""
+
+        return self.microlensing.predict(
+            self.data,
+            values,
+            curves=self._microlensing_terms(),
+        )
+
+    def photometry(
+        self,
+        *,
+        reference,
+    ):
+        """Attach joint photometry using one reference dataset.
+
+        The observed arrays remain owned by :class:`Event`.  This method only
+        declares which dataset anchors the internal source-flux ratios.  The
+        joint Gaussian likelihood supplies unbounded flat-in-log source-flux
+        priors, unbounded flat-in-linear blend priors, and its default error
+        scale internally.
+        """
+
+        from .photometry import _PhotometricNoise, _SourcePhotometry
+
+        if self.data is None:
+            raise RuntimeError("model.photometry() requires configured Event data")
+        if self._likelihood_configured:
+            raise RuntimeError(
+                "photometry must be configured before the light-curve likelihood"
+            )
+        if self._photometry_spec is not None:
+            raise RuntimeError("photometry has already been configured")
+        names = tuple(self.dataset_names)
+        source = _SourcePhotometry(reference)
+        source.validate(names)
+        self._photometry_spec = {
+            "source": source,
+            "noise": _PhotometricNoise(),
+        }
+        return self
+
+    def theta_star(self, relation=None, *, name="theta_star"):
+        """Add a sampled angular source radius and a supplied relation.
+
+        ``theta_star`` is not assigned an independent user prior.  Instead,
+        moasarc samples the positive physical quantity and adds the conditional
+        density ``p(theta_star | Fs)`` supplied by the selected relation.  The
+        relation is explicit so dataset-specific calibration and dereddening
+        cannot be silently guessed.  A callable relation receives a mapping
+        keyed by the exact :class:`LightCurveData` names and returns
+        ``(log_centre, log_sigma)`` in natural-log space.
+
+        The method also works as a decorator::
+
+            @model.theta_star
+            def relation(source_flux):
+                return log_centre, log_sigma
+        """
+
+        from .photometry import _SourcePhotometry
+        from .dist import LogFlat
+        from .theta import _ThetaStarTerm, resolve_theta_star_relation
+
+        if self.data is None:
+            raise RuntimeError("model.theta_star() requires configured Event data")
+        photometry = self._photometry_spec
+        if photometry is None or not isinstance(
+            photometry.get("source"), _SourcePhotometry
+        ):
+            raise RuntimeError(
+                "model.theta_star() requires model.photometry(reference='<dataset>') "
+                "before the Gaussian joint likelihood"
+            )
+        selected = resolve_theta_star_relation(relation)
+        name = str(name)
+        if name in self._fixed:
+            raise ValueError(f"theta-star parameter {name!r} is fixed")
+        if name in self.param_names:
+            raise ValueError(
+                f"theta-star parameter {name!r} is managed by moasarc; do not "
+                "declare a separate prior with model.prior()"
+            )
+        if any(
+            getattr(term.component, "name", None) == name
+            for term in self._terms
+            if getattr(term, "component", None) is not None
+        ):
+            raise ValueError(f"duplicate theta-star relation {name!r}")
+
+        # LogFlat is an internal positive support measure.  Its -log(theta)
+        # density cancels the log-coordinate Jacobian; the relation term below
+        # supplies the Normal density in log(theta), yielding the intended
+        # physical-space log-normal conditional distribution.
+        self.prior(name, LogFlat())
+        component = _ThetaStarTerm(
+            selected,
+            name=name,
+            dataset_names=self.dataset_names,
+        )
+        self._terms.append(
+            _ObjectTerm(component, priority=110, label="theta_star_relation")
+        )
+        self._theta_star_configured = True
+        return relation if callable(relation) else self
+
     def engine_diagnostics(self, *, reset=False):
         component = self._pending_light_curve
         diagnostics = getattr(component, "diagnostics", None)
-        return {} if diagnostics is None else diagnostics(reset=reset)
+        if diagnostics is not None:
+            return diagnostics(reset=reset)
+        if self.data is not None:
+            return self.microlensing.diagnostics(self.data, engine=self.engine)
+        return {}
 
     @property
     def dataset_names(self):
@@ -124,19 +255,26 @@ class Model:
         except TypeError:
             return []
 
-    def param(self, name, prior, *, transform=None):
+    def prior(self, name, prior=None, *, transform=None):
+        """Declare one sampled physical parameter and its prior measure.
+
+        The user supplies the physical name and prior distribution.  Support
+        transforms and coupled HMC coordinates remain an internal compiler
+        decision; this method does not configure parameterization.
+        """
+
         name = str(name)
         if prior is None:
-            raise ValueError(f"model.param({name!r}) requires an explicit prior")
+            raise ValueError(f"model.prior({name!r}) requires an explicit distribution")
         if transform is not None:
             raise TypeError(
                 "parameter transforms are managed by moasarc's HMC "
-                "parameterization; declare the physical parameter only"
+                "parameterization; declare the physical prior only"
             )
         if name == "flux_all":
             raise AttributeError(
-                "flux_all was removed: model.likelihood('gaussian', base=...) "
-                "declares joint source and blend fluxes"
+                "flux_all was removed: call model.photometry(reference=...) and then "
+                "model.likelihood('gaussian')"
             )
         if name in self._fixed or any(item.name == name for item in self._parameters):
             raise ValueError(f"duplicate parameter {name!r}")
@@ -144,6 +282,16 @@ class Model:
             raise TypeError("prior must implement bounds() and jax_log_prob()")
         self._parameters.append(_Parameter(name, prior))
         return self
+
+    def param(self, name, prior, *, transform=None):
+        """Compatibility alias for :meth:`prior`.
+
+        New code should use ``model.prior(name, distribution)``.  The alias is
+        kept while the refreshed API settles so existing model declarations do
+        not fail abruptly.
+        """
+
+        return self.prior(name, prior, transform=transform)
 
     def fixed(self, name, value):
         name = str(name)
@@ -154,7 +302,7 @@ class Model:
 
     def reparam(self, _targets):
         raise AttributeError(
-            "Model.reparam() was removed: moasarc owns the supported HMC "
+            "BayesModel.reparam() was removed: moasarc owns the supported HMC "
             "charts. Select parallax/orbit options through ParameterizationConfig."
         )
 
@@ -164,11 +312,63 @@ class Model:
         self._guards.append(fn)
         return fn
 
-    def prior(self, fn=None, *, priority=10):
+    def factor(self, fn=None, *, priority=10):
+        """Add an arbitrary joint log-density factor to the model."""
+
         if fn is None:
-            return lambda decorated: self.prior(decorated, priority=priority)
-        self._terms.append(_CallableTerm(fn, priority=priority, label="prior"))
+            return lambda decorated: self.factor(decorated, priority=priority)
+        self._terms.append(_CallableTerm(fn, priority=priority, label="factor"))
         return fn
+
+    def galactic_prior(self, provider, *, priority=200):
+        """Activate the physical/Galactic model route.
+
+        ``provider`` must expose ``names`` and a pure ``log_density(values)``
+        method.  The provider is evaluated as part of the HMC target after
+        all physical model values have been decoded.  Calling this method is
+        intentionally an early declaration: the complete GAPMOE-style route
+        is checked at compilation, once photometry, the conditional
+        ``theta_star`` relation, and the likelihood have been assembled.
+        """
+
+        from .galactic import _GalacticPriorTerm
+
+        if self._galactic_prior_term is not None:
+            raise RuntimeError("galactic_prior is already configured")
+        existing_likelihood = getattr(self._pending_light_curve, "likelihood", None)
+        if existing_likelihood == "profile":
+            raise ValueError(
+                "galactic_prior requires likelihood('gaussian'); profile "
+                "likelihoods cannot carry the physical Galactic route"
+            )
+        term = _GalacticPriorTerm(provider, priority=priority)
+        self._galactic_prior_term = term
+        self._terms.append(
+            _ObjectTerm(term, priority=priority, label="galactic_prior")
+        )
+        return self
+
+    def _validate_configuration(self):
+        """Validate requirements that depend on the complete model assembly."""
+
+        if self._galactic_prior_term is None:
+            return
+        if not self._theta_star_configured:
+            raise ValueError(
+                "galactic_prior requires a registered theta_star relation; "
+                "use @model.theta_star before model.compile()"
+            )
+        photometry = self._photometry_spec
+        if photometry is None or photometry.get("source") is None:
+            raise ValueError(
+                "galactic_prior requires model.photometry(reference='<dataset>')"
+            )
+        likelihood = getattr(self._pending_light_curve, "likelihood", None)
+        if likelihood != "gaussian":
+            raise ValueError(
+                "galactic_prior requires likelihood('gaussian') with joint "
+                "source and blend fluxes"
+            )
 
     def likelihood(self, arg=None, *, priority=100, **options):
         if arg is None:
@@ -181,6 +381,11 @@ class Model:
                 raise TypeError(
                     "flux= was removed; use likelihood='profile' for linear "
                     "profiling or likelihood='gaussian' for joint sampling"
+                )
+            if name == "profile" and self._galactic_prior_term is not None:
+                raise ValueError(
+                    "galactic_prior requires likelihood('gaussian'); profile "
+                    "likelihoods cannot carry the physical Galactic route"
                 )
             if name == "student_t":
                 raise NotImplementedError(
@@ -199,6 +404,16 @@ class Model:
                 raise ValueError(
                     "likelihood must be 'profile', 'gaussian', 'student_t', or 'gp'"
                 )
+            if "base" in options:
+                raise TypeError(
+                    "base= was removed; use model.photometry(reference=...)"
+                )
+            if "reference" in options:
+                raise TypeError(
+                    "reference belongs to model.photometry(), not likelihood()"
+                )
+            if "noise" in options:
+                raise TypeError("noise= is not a public likelihood option")
             if self._pending_light_curve is not None:
                 factory = getattr(self._pending_light_curve, "likelihood", None)
                 if not callable(factory):
@@ -206,15 +421,13 @@ class Model:
                 built = factory(likelihood=name, data=self.data, **options)
             else:
                 from .lightcurve import LightCurveLikelihood
-                from .priors import Flat, LogFlat
-
-                source_prior = options.pop("source_prior", None)
-                blend_prior = options.pop("blend_prior", None)
-                base = options.get("base")
+                from .priors import LogFlat
+                photometry = self._photometry_spec
                 if name == "profile":
-                    if source_prior is not None or blend_prior is not None:
-                        raise TypeError(
-                            "profile likelihoods do not declare flux priors"
+                    if photometry is not None and photometry["source"] is not None:
+                        raise ValueError(
+                            "profile likelihoods do not use joint photometry; "
+                            "remove it or choose likelihood='gaussian'"
                         )
                     flux_parameters = {
                         f"{prefix}_{dataset}"
@@ -229,72 +442,65 @@ class Model:
                             "profile likelihoods must not declare flux parameters: "
                             + ", ".join(sorted(declared))
                         )
+                    built = LightCurveLikelihood(
+                        self.data,
+                        engine=self.engine,
+                        microlensing=self.microlensing,
+                        numerics=self.numerics,
+                        likelihood=name,
+                        curves=self._microlensing_terms(),
+                    )
                 else:
-                    if base is None and len(self.dataset_names) == 1:
-                        base = self.dataset_names[0]
-                        options["base"] = base
-                    if base is None:
+                    if photometry is None or photometry["source"] is None:
                         raise ValueError(
-                            "joint Gaussian likelihoods require base='<dataset>'"
+                            "joint Gaussian likelihoods require "
+                            "model.photometry(reference='<dataset>')"
                         )
-                    if base not in self.dataset_names:
-                        raise ValueError(
-                            f"base dataset {base!r} is not present; choose one of "
-                            + ", ".join(self.dataset_names)
-                        )
+                    source = photometry["source"]
+                    source_prior = LogFlat()
+                    from .priors import Flat
 
-                    def prior_for(specification, dataset, default):
-                        if specification is None:
-                            return default
-                        if isinstance(specification, Mapping):
-                            try:
-                                return specification[dataset]
-                            except KeyError as error:
-                                raise ValueError(
-                                    f"missing flux prior for dataset {dataset!r}"
-                                ) from error
-                        return specification
-
+                    blend_prior = Flat()
                     for dataset in self.dataset_names:
                         if f"Fs_{dataset}" not in self.param_names:
-                            self.param(
-                                f"Fs_{dataset}",
-                                prior_for(source_prior, dataset, LogFlat()),
-                            )
+                            self.prior(f"Fs_{dataset}", source_prior)
                         if f"Fb_{dataset}" not in self.param_names:
-                            self.param(
-                                f"Fb_{dataset}",
-                                prior_for(blend_prior, dataset, Flat()),
-                            )
+                            self.prior(f"Fb_{dataset}", blend_prior)
+                    photometry["noise"].register(self, self.dataset_names)
                     self._source_flux_chart = {
-                        "base": f"Fs_{base}",
+                        "reference": f"Fs_{source.reference}",
                         "names": tuple(
                             f"Fs_{dataset}" for dataset in self.dataset_names
                         ),
                     }
-
-                built = LightCurveLikelihood(
-                    self.data,
-                    engine=self.engine,
-                    physics=self.physics,
-                    numerics=self.numerics,
-                    likelihood=name,
-                    **options,
-                )
+                    built = LightCurveLikelihood(
+                        self.data,
+                        engine=self.engine,
+                        microlensing=self.microlensing,
+                        numerics=self.numerics,
+                        likelihood=name,
+                        reference=source.reference,
+                        _noise=photometry["noise"],
+                        curves=self._microlensing_terms(),
+                    )
                 self._pending_light_curve = built
+            self._likelihood_configured = True
             self._terms.append(
                 _ObjectTerm(built, priority=priority, label="light_curve_likelihood")
             )
             return built
         if callable(arg):
+            if self._likelihood_configured:
+                raise RuntimeError("the model already has a likelihood")
             self._terms.append(_CallableTerm(arg, priority=priority, label="likelihood"))
+            self._likelihood_configured = True
             return arg
         return self.add_engine(arg, priority=priority)
 
     def add_engine(self, component, *, priority=100):
         if getattr(component, "likelihood", None) == "gaussian":
             self._source_flux_chart = {
-                "base": f"Fs_{component.base}",
+                "reference": f"Fs_{component.reference}",
                 "names": tuple(f"Fs_{dataset.name}" for dataset in component.data),
             }
         self._terms.append(_ObjectTerm(component, priority=priority))
@@ -321,20 +527,28 @@ class Model:
     ):
         from .target import CompiledTarget
 
+        self._validate_configuration()
+        if initial_values is not None and not isinstance(initial_values, Mapping):
+            raise TypeError("initial_values must be a mapping")
+        # Explicit low-level compile values are used by the NUTS runner and
+        # remain available for direct target construction.
+        effective_initial = dict(initial_values or {})
         return CompiledTarget(
             self,
             parameterization=parameterization,
             conditional_parallax=conditional_parallax,
-            initial_values=initial_values,
+            initial_values=effective_initial,
             jit=jit,
         )
 
-    def nuts(self, config=None, **options):
+    def nuts(self, config=None, *, init_param=None, **options):
         from .hmc import NUTS
 
+        if init_param is not None:
+            options["init_param"] = init_param
         return NUTS(self, config=config, **options).run()
 
     sample = nuts
 
 
-__all__ = ["EvaluationContext", "LightCurvePrediction", "Model"]
+__all__ = ["BayesModel", "EvaluationContext", "LightCurvePrediction"]

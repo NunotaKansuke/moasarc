@@ -103,6 +103,8 @@ class LightCurveData:
             raise ValueError("time, flux, and flux_err must have equal lengths")
         if not len(self.time):
             raise ValueError("LightCurveData must not be empty")
+        if np.any(~np.isfinite(self.time)) or np.any(~np.isfinite(self.flux)):
+            raise ValueError("time and flux must be finite")
         self.k = float(k)
         self.emin = float(emin)
         if not math.isfinite(self.k) or self.k <= 0.0:

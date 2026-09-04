@@ -1,6 +1,6 @@
 """Backend-neutral one-dimensional priors.
 
-Priors live in physical parameter space.  A :class:`~moasarc.Model` may use a
+Priors live in physical parameter space.  A :class:`~moasarc.BayesModel` may use a
 different optimizer-space coordinate and adds that coordinate transform's
 Jacobian exactly once.
 """
@@ -85,6 +85,8 @@ class Uniform(Prior):
     def __init__(self, lower=-1.0e15, upper=1.0e15):
         self.lower = float(lower)
         self.upper = float(upper)
+        if not (math.isfinite(self.lower) and math.isfinite(self.upper)):
+            raise ValueError("Uniform bounds must be finite")
         if not self.lower < self.upper:
             raise ValueError("Uniform upper bound must exceed lower bound")
         self._log_norm = -math.log(self.upper - self.lower)
@@ -94,7 +96,7 @@ class Uniform(Prior):
 
     def log_prob(self, value):
         value = float(value)
-        if value < self.lower or value > self.upper:
+        if not math.isfinite(value) or value < self.lower or value > self.upper:
             return float("-inf")
         return self._log_norm
 
@@ -111,6 +113,8 @@ class Normal(Prior):
     def __init__(self, mean, sigma):
         self.mean = float(mean)
         self.sigma = float(sigma)
+        if not math.isfinite(self.mean):
+            raise ValueError("Normal mean must be finite")
         if not math.isfinite(self.sigma) or self.sigma <= 0.0:
             raise ValueError("Normal sigma must be finite and positive")
         self._log_norm = -math.log(self.sigma) - 0.5 * math.log(2.0 * math.pi)
@@ -119,7 +123,10 @@ class Normal(Prior):
         return self.mean - 10.0 * self.sigma, self.mean + 10.0 * self.sigma
 
     def log_prob(self, value):
-        z = (float(value) - self.mean) / self.sigma
+        value = float(value)
+        if not math.isfinite(value):
+            return float("-inf")
+        z = (value - self.mean) / self.sigma
         return self._log_norm - 0.5 * z * z
 
     def jax_log_prob(self, value):
@@ -138,6 +145,8 @@ class LogUniform(Prior):
     def __init__(self, lower, upper):
         self.lower = float(lower)
         self.upper = float(upper)
+        if not (math.isfinite(self.lower) and math.isfinite(self.upper)):
+            raise ValueError("LogUniform bounds must be finite")
         if self.lower <= 0.0:
             raise ValueError("LogUniform lower bound must be positive")
         if not self.lower < self.upper:
@@ -149,7 +158,7 @@ class LogUniform(Prior):
 
     def log_prob(self, value):
         value = float(value)
-        if value < self.lower or value > self.upper:
+        if not math.isfinite(value) or value < self.lower or value > self.upper:
             return float("-inf")
         return self._log_norm - math.log(value)
 

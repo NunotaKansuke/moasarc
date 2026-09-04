@@ -1,4 +1,4 @@
-"""Compilation of a physical :class:`moasarc.Model` into a JAX HMC target."""
+"""Compilation of a :class:`moasarc.BayesModel` into a JAX HMC target."""
 
 from __future__ import annotations
 
@@ -133,6 +133,29 @@ class CompiledTarget:
             parameter.name: _prior_initial(parameter.prior)
             for parameter in parameters
         }
+        requested_initial = {}
+        sampled_names = {parameter.name for parameter in parameters}
+        if initial_values:
+            available_initial = sampled_names
+            unknown = sorted(set(initial_values) - available_initial)
+            if unknown:
+                raise ValueError(
+                    "initial values refer to unknown model parameters: "
+                    + ", ".join(unknown)
+                )
+            requested_initial = {name: float(value) for name, value in initial_values.items()}
+            nonfinite = sorted(
+                name for name, value in requested_initial.items() if not np.isfinite(value)
+            )
+            if nonfinite:
+                raise ValueError(
+                    "initial values must be finite: " + ", ".join(nonfinite)
+                )
+            effective_initial.update(requested_initial)
+        # Give initialization-aware components (notably the joint photometric
+        # likelihood) the requested physical initial values before they suggest
+        # dependent values such as source/blend fluxes. Explicit values for a
+        # dependent parameter still win over the suggestion below.
         initialization_values = {**model._fixed, **effective_initial}
         for term in sorted(model._terms, key=lambda item: item.priority):
             method = getattr(
@@ -140,10 +163,22 @@ class CompiledTarget:
             )
             if method is not None:
                 suggested = method(initialization_values)
-                effective_initial.update(suggested)
-                initialization_values.update(suggested)
-        if initial_values:
-            effective_initial.update(initial_values)
+                for name, value in suggested.items():
+                    if name in requested_initial:
+                        continue
+                    if name not in sampled_names:
+                        raise ValueError(
+                            f"initialization component suggested unknown sampled "
+                            f"parameter {name!r}"
+                        )
+                    numeric = float(value)
+                    if not np.isfinite(numeric):
+                        raise ValueError(
+                            f"suggested initial value for {name!r} must be finite"
+                        )
+                    effective_initial[name] = numeric
+                    initialization_values[name] = numeric
+        self._initial_values = dict(effective_initial)
         self.model = model
         self.parameterization = build_parameterization(
             parameters,
@@ -153,8 +188,14 @@ class CompiledTarget:
             initial_values=effective_initial,
             source_flux_chart=getattr(model, "_source_flux_chart", None),
         )
+        # Materialize once so invalid initial values fail at compile time rather
+        # than only when NUTS first asks for its initial position.
+        self._initial_position = np.asarray(
+            self.parameterization.initial_position, dtype=float
+        )
         self._parameters = parameters
         self._fixed = dict(model._fixed)
+        self._has_galactic_prior = model._galactic_prior_term is not None
         self._guards = tuple(model._guards)
         available = {parameter.name for parameter in parameters} | set(self._fixed)
         for term in model._terms:
@@ -163,6 +204,12 @@ class CompiledTarget:
             )
             missing = [name for name in required if name not in available]
             if missing:
+                if getattr(term, "label", None) == "galactic_prior":
+                    raise ValueError(
+                        "galactic_prior requires model parameters: "
+                        + ", ".join(missing)
+                        + ". Declare them with model.prior() or model.fixed()."
+                    )
                 raise ValueError(
                     "the light-curve likelihood requires model parameters: "
                     + ", ".join(missing)
@@ -195,7 +242,7 @@ class CompiledTarget:
 
     @property
     def initial_position(self):
-        return np.asarray(self.parameterization.initial_position, dtype=float)
+        return self._initial_position.copy()
 
     def _build_decode(self):
         fixed = self._fixed
@@ -259,6 +306,7 @@ class CompiledTarget:
         return {
             name: np.asarray(value).reshape(leading + np.asarray(value).shape[1:])
             for name, value in decoded.items()
+            if name in self.physical_names
         }
 
     def check_gradients(self, position=None):
@@ -271,6 +319,8 @@ class CompiledTarget:
             "dimension": self.dimension,
             "parameterization": self.parameterization.metadata(),
             "terms": [label for _priority, label, _term in self._terms],
+            "galactic_prior": self._has_galactic_prior,
+            "initial_values": dict(self._initial_values),
         }
 
 

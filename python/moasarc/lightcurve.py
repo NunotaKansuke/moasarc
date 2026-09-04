@@ -2,41 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
 
 import numpy as np
 
-from .engines import Engine
 from .model import LightCurvePrediction
-from .obs import Event, LightCurveData
-from .physics import LimbDarkening, Microlensing, Numerics
-
-
-def _datasets(data):
-    if isinstance(data, LightCurveData):
-        result = (data,)
-    elif isinstance(data, Event):
-        result = tuple(data)
-    else:
-        try:
-            result = tuple(data)
-        except TypeError as error:
-            raise TypeError("data must be LightCurveData, Event, or an iterable") from error
-    if not result:
-        raise ValueError("a light-curve likelihood requires at least one dataset")
-    if any(not isinstance(item, LightCurveData) for item in result):
-        raise TypeError("all light-curve datasets must be moasarc.LightCurveData")
-    names = [item.name for item in result]
-    if len(names) != len(set(names)):
-        raise ValueError("light-curve dataset names must be unique")
-    return result
-
-
-@dataclass(frozen=True)
-class _DatasetTerm:
-    data: LightCurveData
-    curve: object
+from .obs import LightCurveData
+from .photometry import _PhotometricNoise
+from .physics import MicrolensModel
 
 
 class LightCurveLikelihood:
@@ -49,49 +22,47 @@ class LightCurveLikelihood:
         data,
         *,
         engine="auto",
-        physics=None,
+        microlensing=None,
         numerics=None,
         likelihood="gaussian",
-        base=None,
+        reference=None,
+        _noise=None,
+        curves=None,
     ):
         if likelihood not in {"profile", "gaussian"}:
             raise ValueError("likelihood must be 'profile' or 'gaussian'")
-        self.data = _datasets(data)
+        self.microlensing = microlensing or MicrolensModel()
+        self._terms = tuple(
+            curves
+            if curves is not None
+            else self.microlensing.curves(data, engine=engine, numerics=numerics)
+        )
+        self.data = tuple(term.data for term in self._terms)
         names = tuple(dataset.name for dataset in self.data)
         if likelihood == "profile":
-            if base is not None:
-                raise TypeError("base is only used by joint likelihoods")
+            if reference is not None:
+                raise TypeError("reference is only used by joint likelihoods")
         else:
-            if base is None:
+            if reference is None:
                 if len(names) != 1:
                     raise ValueError(
-                        "joint Gaussian likelihoods require base='<dataset>'"
+                        "joint Gaussian likelihoods require reference='<dataset>'"
                     )
-                base = names[0]
-            if base not in names:
+                reference = names[0]
+            if reference not in names:
                 raise ValueError(
-                    f"base dataset {base!r} is not present; choose one of "
+                    f"reference dataset {reference!r} is not present; choose one of "
                     + ", ".join(names)
                 )
-        self.engine = engine if isinstance(engine, Engine) else Engine(engine)
-        self.physics = physics or Microlensing()
-        self.numerics = numerics or Numerics()
         self.likelihood = likelihood
-        self.base = base
-        terms = []
-        for dataset in self.data:
-            profile = dataset.limb_darkening or LimbDarkening.none()
-            terms.append(
-                _DatasetTerm(
-                    dataset,
-                    self.engine.curve(
-                        limb_darkening=profile,
-                        physics=self.physics,
-                        numerics=self.numerics,
-                    ),
-                )
-            )
-        self._terms = tuple(terms)
+        self.reference = reference
+        # A standalone/profile likelihood has no latent photometric model;
+        # keep the data-level error scale fixed in that case.  Model-level
+        # Joint model construction supplies the internal residual-scale
+        # component; a standalone/profile likelihood keeps data errors fixed.
+        self.noise = (
+            _PhotometricNoise(scale_prior=None) if _noise is None else _noise
+        )
 
     @property
     def selected_engines(self):
@@ -110,15 +81,20 @@ class LightCurveLikelihood:
     @property
     def required_parameters(self):
         physical = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
-        return physical + self.required_flux_parameters
+        return (
+            physical
+            + self.required_flux_parameters
+            + self.noise.required_parameters(tuple(data.name for data in self.data))
+        )
 
     def diagnostics(self, *, reset=False):
         del reset
         return {
             "engines": self.selected_engines,
             "likelihood": self.likelihood,
-            "base": self.base,
+            "reference": self.reference,
             "flux": "profile" if self.likelihood == "profile" else "joint",
+            "noise": self.noise.metadata(),
         }
 
     def suggest_initial_values(self, values):
@@ -133,27 +109,58 @@ class LightCurveLikelihood:
                 term.curve.magnification(data.time, values), dtype=float
             )
             design = np.column_stack((magnification, np.ones_like(magnification)))
-            normal = design.T @ (data.weight[:, None] * design)
-            rhs = design.T @ (data.weight * data.flux)
-            try:
-                source, blend = np.linalg.solve(normal, rhs)
-            except np.linalg.LinAlgError:
-                continue
+            error = np.asarray(self.noise.error(data, values), dtype=float)
+            if (
+                error.shape != data.flux.shape
+                or np.any(~np.isfinite(error))
+                or np.any(error <= 0.0)
+            ):
+                raise ValueError(
+                    f"fiducial photometric errors for {data.name!r} must be finite and positive"
+                )
+            weighted_design = design / error[:, None]
+            weighted_flux = data.flux / error
+            coefficients, _residuals, rank, _singular = np.linalg.lstsq(
+                weighted_design, weighted_flux, rcond=None
+            )
+            source, blend = coefficients
+            if rank < 2:
+                raise ValueError(
+                    f"cannot initialize Fs/Fb for dataset {data.name!r}: "
+                    "the fiducial magnification is rank deficient"
+                )
+            # A featureless/synthetic dataset can have its constrained optimum
+            # at Fs <= 0, outside the positive source-flux chart.  In that case
+            # retain the prior-derived positive start while still using the
+            # fitted blend.  Informative microlensing data take the fitted path.
             if np.isfinite(source) and source > 0.0:
                 suggestions[f"Fs_{data.name}"] = float(source)
-            if np.isfinite(blend):
-                suggestions[f"Fb_{data.name}"] = float(blend)
+            if not np.isfinite(blend):
+                raise ValueError(
+                    f"cannot initialize Fb_{data.name}: the conditional fit at "
+                    "the requested initial model is non-finite"
+                )
+            suggestions[f"Fb_{data.name}"] = float(blend)
         return suggestions
 
     @staticmethod
     def _fitted_flux(magnification, flux, weight):
         import jax.numpy as jnp
 
-        design = jnp.stack((magnification, jnp.ones_like(magnification)), axis=1)
-        normal = design.T @ (weight[:, None] * design)
-        rhs = design.T @ (weight * flux)
-        coefficients = jnp.linalg.solve(normal, rhs)
-        return coefficients[0], coefficients[1]
+        weight_sum = jnp.sum(weight)
+        mean_magnification = jnp.sum(weight * magnification) / weight_sum
+        mean_flux = jnp.sum(weight * flux) / weight_sum
+        centered_magnification = magnification - mean_magnification
+        variance = jnp.sum(weight * centered_magnification**2)
+        covariance = jnp.sum(
+            weight * centered_magnification * (flux - mean_flux)
+        )
+        scale = jnp.maximum(jnp.sum(weight * magnification**2), 1.0)
+        identifiable = variance > jnp.finfo(variance.dtype).eps * scale
+        safe_variance = jnp.where(identifiable, variance, 1.0)
+        source = jnp.where(identifiable, covariance / safe_variance, 0.0)
+        blend = mean_flux - source * mean_magnification
+        return source, blend
 
     def _prediction(self, term, values):
         import jax.numpy as jnp
@@ -161,7 +168,7 @@ class LightCurveLikelihood:
         data = term.data
         time = jnp.asarray(data.time, dtype=jnp.float64)
         observed = jnp.asarray(data.flux, dtype=jnp.float64)
-        error = jnp.asarray(data.effective_flux_err, dtype=jnp.float64)
+        error = self.noise.error(data, values)
         weight = 1.0 / error**2
         mag = term.curve.magnification(time, values)
         if self.likelihood == "gaussian":

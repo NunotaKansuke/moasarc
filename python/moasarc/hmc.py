@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from collections.abc import Mapping
+import math
 from typing import Any
 
 import numpy as np
@@ -36,6 +38,7 @@ class NUTSConfig:
     max_retries: int = 1
     divergence_threshold: float = 0.01
     retry_target_accept_step: float = 0.05
+    init_param: Mapping[str, float] | None = None
 
     def __post_init__(self):
         for name in ("num_warmup", "num_samples", "num_chains"):
@@ -46,6 +49,10 @@ class NUTSConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or int(value) != value or int(value) < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
+        for name in ("seed", "max_tree_depth"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or int(value) != value:
+                raise ValueError(f"{name} must be an integer")
         if not 0.5 < self.target_accept < 1.0:
             raise ValueError("target_accept must be between 0.5 and 1")
         if not 1 <= self.max_tree_depth <= 15:
@@ -58,6 +65,28 @@ class NUTSConfig:
             raise ValueError("retry_target_accept_step must be in (0, 0.5)")
         if not isinstance(self.parameterization, ParameterizationConfig):
             raise TypeError("parameterization must be ParameterizationConfig")
+        if self.init_param is None:
+            normalized = {}
+        elif not isinstance(self.init_param, Mapping):
+            raise TypeError("init_param must be a mapping of physical values")
+        else:
+            normalized = {}
+            for raw_name, raw_value in self.init_param.items():
+                name = str(raw_name)
+                if not name:
+                    raise ValueError("init_param names must be non-empty")
+                try:
+                    value = float(raw_value)
+                except (TypeError, ValueError) as error:
+                    raise TypeError(
+                        f"init_param value for {name!r} must be a scalar number"
+                    ) from error
+                if not math.isfinite(value):
+                    raise ValueError(
+                        f"init_param value for {name!r} must be finite"
+                    )
+                normalized[name] = value
+        object.__setattr__(self, "init_param", normalized)
 
 
 @dataclass
@@ -205,7 +234,7 @@ class NUTS:
         parameterization = config.parameterization
         attempts = []
         conditional = None
-        initial_values = None
+        requested_initial = dict(config.init_param)
 
         is_precompiled = isinstance(self.subject, CompiledTarget)
         parameter_names = (
@@ -213,6 +242,12 @@ class NUTS:
             if is_precompiled
             else {parameter.name for parameter in self.subject._parameters}
         )
+        unknown_initial = sorted(set(requested_initial) - parameter_names)
+        if unknown_initial:
+            raise ValueError(
+                "init_param refers to unknown model parameters: "
+                + ", ".join(unknown_initial)
+            )
         event = None if is_precompiled else getattr(self.subject, "event", None)
         sky = getattr(event, "sky", None)
         needs_parallax_pilot = (
@@ -226,7 +261,10 @@ class NUTS:
 
         if needs_parallax_pilot:
             direct_config = replace(parameterization, parallax="direct")
-            pilot_target = self._compile(direct_config)
+            pilot_target = self._compile(
+                direct_config,
+                initial_values=requested_initial or None,
+            )
             pilot = self._run_once(
                 pilot_target,
                 role="parallax-pilot",
@@ -252,22 +290,46 @@ class NUTS:
                 production_config = replace(parameterization, parallax="lb_conditional")
             else:
                 production_config = replace(parameterization, parallax="direct")
-            initial_values = {
+            pilot_initial = {
                 name: float(np.median(values))
                 for name, values in pilot.samples.items()
-                if np.asarray(values).ndim == 2
+                if name in parameter_names and np.asarray(values).ndim == 2
             }
+            initial_values = pilot_initial
+            if requested_initial:
+                # Source/blend fluxes and theta_star depend on the nonlinear
+                # physical start.  Recompute those suggestions at an explicit
+                # init_param instead of pairing them with pilot medians from a
+                # different lens model.  Independent error-scale starts can
+                # safely be retained.
+                nonlinear_requested = any(
+                    not name.startswith(("Fs_", "Fb_", "log_k_"))
+                    for name in requested_initial
+                )
+                if nonlinear_requested:
+                    initial_values = {
+                        name: value
+                        for name, value in initial_values.items()
+                        if not name.startswith(("Fs_", "Fb_"))
+                        and name != "theta_star"
+                    }
+                initial_values.update(requested_initial)
         else:
             production_config = parameterization
             if production_config.parallax == "auto":
                 production_config = replace(production_config, parallax="direct")
+            initial_values = requested_initial or None
 
         target = self._compile(
             production_config,
             conditional=conditional,
             initial_values=initial_values,
         )
-        initial = target.initial_position
+        initial = (
+            target.encode(requested_initial)
+            if is_precompiled and requested_initial
+            else target.initial_position
+        )
         production = self._run_once(
             target,
             role="production",

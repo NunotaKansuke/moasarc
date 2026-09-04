@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Optional
+from typing import Any, Optional
 
 
 @dataclass(frozen=True)
@@ -109,11 +109,16 @@ class Numerics:
 
 
 @dataclass(frozen=True)
-class Microlensing:
-    """Physical modes independent of a particular magnification backend.
+class MicrolensModel:
+    """Physical microlensing model and its deterministic curve evaluation.
 
     Numerical parameter values (piEN/piEE, orbital coefficients, xallarap
-    coefficients, and lens parameters) remain ordinary Model parameters.
+    coefficients, and lens parameters) remain ordinary
+    :class:`~moasarc.BayesModel` parameters.
+
+    The one object owns the lens/source configuration and all higher-order
+    effect switches. Its curve and prediction methods are used both by
+    plotting code and by the Bayesian likelihood.
     """
 
     lens: str = "binary"
@@ -143,8 +148,101 @@ class Microlensing:
             raise ValueError("t_ref must be finite")
         if self.terrestrial and not self.parallax:
             raise ValueError("terrestrial parallax requires parallax=True")
-        if (self.parallax or self.orbital_motion != "static") and self.t_ref is None:
-            raise ValueError("parallax/orbital motion requires t_ref")
+        if (
+            self.parallax
+            or self.orbital_motion != "static"
+            or self.xallarap != "none"
+        ) and self.t_ref is None:
+            raise ValueError("parallax/orbital motion/xallarap requires t_ref")
+
+    def curves(self, data, *, engine="auto", numerics=None):
+        """Build one frozen magnification curve for each observed dataset."""
+
+        from .engines import Engine
+
+        datasets = _datasets(data)
+        selected = engine if isinstance(engine, Engine) else Engine(engine)
+        numerics = numerics or Numerics()
+        return tuple(
+            _MicrolensingDataset(
+                dataset,
+                selected.curve(
+                    limb_darkening=dataset.limb_darkening or LimbDarkening.none(),
+                    microlensing=self,
+                    numerics=numerics,
+                ),
+            )
+            for dataset in datasets
+        )
+
+    def predict(self, data, values, *, engine="auto", numerics=None, curves=None):
+        """Return deterministic predictions for the supplied physical values."""
+
+        from .model import LightCurvePrediction
+
+        terms = tuple(
+            curves
+            if curves is not None
+            else self.curves(data, engine=engine, numerics=numerics)
+        )
+        predictions = {}
+        for term in terms:
+            dataset = term.data
+            magnification = term.curve.magnification(dataset.time, values)
+            source = values.get(f"Fs_{dataset.name}")
+            blend = values.get(f"Fb_{dataset.name}")
+            flux = None
+            if source is not None and blend is not None:
+                flux = source * magnification + blend
+            predictions[dataset.name] = LightCurvePrediction(
+                dataset.time, magnification, flux, source, blend
+            )
+        return predictions
+
+    def diagnostics(self, data, *, engine="auto"):
+        """Report dataset-local backend selection without evaluating a curve."""
+
+        from .engines import Engine
+
+        selected = engine if isinstance(engine, Engine) else Engine(engine)
+        return {
+            "engines": {
+                dataset.name: selected.resolve(
+                    dataset.limb_darkening or LimbDarkening.none()
+                )
+                for dataset in _datasets(data)
+            }
+        }
 
 
-__all__ = ["LimbDarkening", "Microlensing", "Numerics"]
+@dataclass(frozen=True)
+class _MicrolensingDataset:
+    data: Any
+    curve: Any
+
+
+def _datasets(data):
+    from .obs import Event, LightCurveData
+
+    if isinstance(data, LightCurveData):
+        result = (data,)
+    elif isinstance(data, Event):
+        result = tuple(data)
+    else:
+        try:
+            result = tuple(data)
+        except TypeError as error:
+            raise TypeError(
+                "data must be LightCurveData, Event, or an iterable"
+            ) from error
+    if not result:
+        raise ValueError("a microlensing model requires at least one dataset")
+    if any(not isinstance(item, LightCurveData) for item in result):
+        raise TypeError("all datasets must be moasarc.LightCurveData")
+    names = [item.name for item in result]
+    if len(names) != len(set(names)):
+        raise ValueError("dataset names must be unique")
+    return result
+
+
+__all__ = ["LimbDarkening", "MicrolensModel", "Numerics"]

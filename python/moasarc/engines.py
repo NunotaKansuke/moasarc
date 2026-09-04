@@ -7,7 +7,7 @@ import importlib
 from pathlib import Path
 import sys
 
-from .physics import LimbDarkening, Microlensing, Numerics
+from .physics import LimbDarkening, MicrolensModel, Numerics
 
 
 _ENGINE_NAMES = {"auto", "vbm", "lcbinint"}
@@ -44,20 +44,22 @@ class Engine:
             )
         return selected
 
-    def curve(self, *, limb_darkening=None, physics=None, numerics=None):
+    def curve(self, *, limb_darkening=None, microlensing=None, numerics=None):
         limb_darkening = limb_darkening or LimbDarkening.none()
-        physics = physics or Microlensing()
+        microlensing = microlensing or MicrolensModel()
         numerics = numerics or Numerics()
         selected = self.resolve(limb_darkening)
         if selected == "vbm":
-            return _VbmCurve(physics, numerics)
-        return _LcbinintCurve(physics, numerics, limb_darkening)
+            return _VbmCurve(microlensing, numerics)
+        return _LcbinintCurve(microlensing, numerics, limb_darkening)
 
     def magnification(
-        self, times, values, *, limb_darkening=None, physics=None, numerics=None
+        self, times, values, *, limb_darkening=None, microlensing=None, numerics=None
     ):
         return self.curve(
-            limb_darkening=limb_darkening, physics=physics, numerics=numerics
+            limb_darkening=limb_darkening,
+            microlensing=microlensing,
+            numerics=numerics,
         ).magnification(times, values)
 
 
@@ -92,18 +94,18 @@ def _import_backend(module_name):
     )
 
 
-def _require_static_binary_single(physics, engine):
+def _require_static_binary_single(microlensing, engine):
     unsupported = []
-    if physics.lens != "binary":
-        unsupported.append(f"lens={physics.lens!r}")
-    if physics.source != "single":
-        unsupported.append(f"source={physics.source!r}")
-    if physics.parallax:
+    if microlensing.lens != "binary":
+        unsupported.append(f"lens={microlensing.lens!r}")
+    if microlensing.source != "single":
+        unsupported.append(f"source={microlensing.source!r}")
+    if microlensing.parallax:
         unsupported.append("parallax=True")
-    if physics.orbital_motion != "static":
-        unsupported.append(f"orbital_motion={physics.orbital_motion!r}")
-    if physics.xallarap != "none":
-        unsupported.append(f"xallarap={physics.xallarap!r}")
+    if microlensing.orbital_motion != "static":
+        unsupported.append(f"orbital_motion={microlensing.orbital_motion!r}")
+    if microlensing.xallarap != "none":
+        unsupported.append(f"xallarap={microlensing.xallarap!r}")
     if unsupported:
         raise NotImplementedError(
             f"the {engine} adapter currently supports static binary-lens, "
@@ -114,8 +116,8 @@ def _require_static_binary_single(physics, engine):
 class _VbmCurve:
     name = "vbm"
 
-    def __init__(self, physics, numerics):
-        _require_static_binary_single(physics, self.name)
+    def __init__(self, microlensing, numerics):
+        _require_static_binary_single(microlensing, self.name)
         module = _import_backend("autodiff_vbm")
         self._curve = module.AutodiffVBM()
         if numerics.tol is not None:
@@ -153,8 +155,8 @@ class _VbmCurve:
 class _LcbinintCurve:
     name = "lcbinint"
 
-    def __init__(self, physics, numerics, limb_darkening):
-        _require_static_binary_single(physics, self.name)
+    def __init__(self, microlensing, numerics, limb_darkening):
+        _require_static_binary_single(microlensing, self.name)
         module = _import_backend("lcbinint")
         options = numerics._engine_options()
         options.pop("finite_source", None)
@@ -182,7 +184,7 @@ def magnification(
     *,
     engine="auto",
     limb_darkening=None,
-    physics=None,
+    microlensing=None,
     numerics=None,
 ):
     """Evaluate a differentiable magnification curve in physical parameters."""
@@ -192,7 +194,7 @@ def magnification(
         times,
         values,
         limb_darkening=limb_darkening,
-        physics=physics,
+        microlensing=microlensing,
         numerics=numerics,
     )
 

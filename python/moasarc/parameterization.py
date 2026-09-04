@@ -42,7 +42,11 @@ class ParameterizationConfig:
             )
         if self.orbit not in {"auto", "linear", "q"}:
             raise ValueError("orbit must be 'auto', 'linear', or 'q'")
-        if not 1 <= int(self.conditional_harmonics) <= 12:
+        if (
+            isinstance(self.conditional_harmonics, bool)
+            or int(self.conditional_harmonics) != self.conditional_harmonics
+            or not 1 <= int(self.conditional_harmonics) <= 12
+        ):
             raise ValueError("conditional_harmonics must be between 1 and 12")
 
 
@@ -57,6 +61,12 @@ class ConditionalParallaxModel:
     harmonics: int
 
     def __post_init__(self):
+        if (
+            isinstance(self.harmonics, bool)
+            or int(self.harmonics) != self.harmonics
+            or int(self.harmonics) < 1
+        ):
+            raise ValueError("harmonics must be a positive integer")
         basis = np.asarray(self.basis_lb_from_ne, dtype=float)
         mean = np.asarray(self.mean_coefficients, dtype=float)
         scale = np.asarray(self.log_scale_coefficients, dtype=float)
@@ -113,7 +123,10 @@ class _IdentityBlock(_Block):
         return {self.names[0]: coordinates[0]}, jnp.asarray(0.0)
 
     def encode(self, values):
-        return np.asarray([float(values[self.names[0]])])
+        value = float(values[self.names[0]])
+        if not math.isfinite(value):
+            raise ValueError(f"initial {self.names[0]} must be finite")
+        return np.asarray([value])
 
 
 class _AffineBlock(_Block):
@@ -130,7 +143,10 @@ class _AffineBlock(_Block):
         return {self.names[0]: value}, jnp.log(abs(self.scale))
 
     def encode(self, values):
-        return np.asarray([(float(values[self.names[0]]) - self.center) / self.scale])
+        value = float(values[self.names[0]])
+        if not math.isfinite(value):
+            raise ValueError(f"initial {self.names[0]} must be finite")
+        return np.asarray([(value - self.center) / self.scale])
 
     def metadata(self):
         result = super().metadata()
@@ -154,8 +170,8 @@ class _LogBlock(_Block):
 
     def encode(self, values):
         value = float(values[self.names[0]])
-        if value <= 0.0:
-            raise ValueError(f"{self.names[0]} must be positive")
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError(f"initial {self.names[0]} must be finite and positive")
         return np.asarray([(math.log(value) - self.center) / self.scale])
 
     def metadata(self):
@@ -165,36 +181,55 @@ class _LogBlock(_Block):
 
 
 class _SourceFluxRatioBlock(_Block):
-    """Positive source fluxes represented by an anchor and log ratios."""
+    """Positive source fluxes represented by a reference and log ratios."""
 
-    def __init__(self, names, base_name, initial):
+    def __init__(self, names, reference_name, initial):
         self.names = tuple(names)
-        if base_name not in self.names:
-            raise ValueError(f"base source flux {base_name!r} is not declared")
-        self.base_name = base_name
-        self.other_names = tuple(name for name in self.names if name != base_name)
-        base = float(initial[base_name])
-        if not math.isfinite(base) or base <= 0.0:
-            raise ValueError(f"initial {base_name} must be finite and positive")
-        self.log_base_center = math.log(base)
+        if reference_name not in self.names:
+            raise ValueError(
+                f"reference source flux {reference_name!r} is not declared"
+            )
+        self.reference_name = reference_name
+        self.other_names = tuple(
+            name for name in self.names if name != reference_name
+        )
+        reference = float(initial[reference_name])
+        if not math.isfinite(reference) or reference <= 0.0:
+            raise ValueError(
+                f"initial {reference_name} must be finite and positive"
+            )
+        self.log_reference_center = math.log(reference)
+        invalid = [
+            name
+            for name in self.other_names
+            if not math.isfinite(float(initial[name])) or float(initial[name]) <= 0.0
+        ]
+        if invalid:
+            raise ValueError(
+                "initial source fluxes must be finite and positive: "
+                + ", ".join(invalid)
+            )
         self.log_ratio_centers = {
-            name: math.log(float(initial[name]) / base)
+            name: math.log(float(initial[name]) / reference)
             for name in self.other_names
         }
         self.coordinate_names = (
-            f"z_log_{base_name}",
-            *(f"z_log_ratio_{name}_to_{base_name}" for name in self.other_names),
+            f"z_log_{reference_name}",
+            *(
+                f"z_log_ratio_{name}_to_{reference_name}"
+                for name in self.other_names
+            ),
         )
 
     def decode(self, coordinates):
         import jax.numpy as jnp
 
-        log_base = self.log_base_center + coordinates[0]
-        values = {self.base_name: jnp.exp(log_base)}
-        log_values = [log_base]
+        log_reference = self.log_reference_center + coordinates[0]
+        values = {self.reference_name: jnp.exp(log_reference)}
+        log_values = [log_reference]
         for index, name in enumerate(self.other_names, start=1):
             log_value = (
-                log_base + self.log_ratio_centers[name] + coordinates[index]
+                log_reference + self.log_ratio_centers[name] + coordinates[index]
             )
             values[name] = jnp.exp(log_value)
             log_values.append(log_value)
@@ -202,17 +237,19 @@ class _SourceFluxRatioBlock(_Block):
         return values, jnp.sum(jnp.stack(log_values))
 
     def encode(self, values):
-        base = float(values[self.base_name])
-        if not math.isfinite(base) or base <= 0.0:
-            raise ValueError(f"{self.base_name} must be finite and positive")
-        log_base = math.log(base)
-        coordinates = [log_base - self.log_base_center]
+        reference = float(values[self.reference_name])
+        if not math.isfinite(reference) or reference <= 0.0:
+            raise ValueError(
+                f"{self.reference_name} must be finite and positive"
+            )
+        log_reference = math.log(reference)
+        coordinates = [log_reference - self.log_reference_center]
         for name in self.other_names:
             value = float(values[name])
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive")
             coordinates.append(
-                math.log(value / base) - self.log_ratio_centers[name]
+                math.log(value / reference) - self.log_ratio_centers[name]
             )
         return np.asarray(coordinates)
 
@@ -220,8 +257,8 @@ class _SourceFluxRatioBlock(_Block):
         return {
             "kind": "source_flux_ratios",
             "physical": list(self.names),
-            "base": self.base_name,
-            "log_base_center": self.log_base_center,
+            "reference": self.reference_name,
+            "log_reference_center": self.log_reference_center,
             "log_ratio_centers": dict(self.log_ratio_centers),
         }
 
@@ -250,8 +287,12 @@ class _IntervalBlock(_Block):
 
     def encode(self, values):
         value = float(values[self.names[0]])
+        if not math.isfinite(value) or not self.lower < value < self.upper:
+            raise ValueError(
+                f"initial {self.names[0]} must be finite and strictly inside "
+                f"({self.lower}, {self.upper})"
+            )
         probability = (value - self.lower) / (self.upper - self.lower)
-        probability = float(np.clip(probability, 1e-12, 1.0 - 1e-12))
         return np.asarray([math.log(probability) - math.log1p(-probability)])
 
     def metadata(self):
@@ -286,12 +327,16 @@ class _LogIntervalBlock(_Block):
 
     def encode(self, values):
         value = float(values[self.names[0]])
-        if value <= 0.0:
-            raise ValueError(f"{self.names[0]} must be positive")
+        lower = math.exp(self.log_lower)
+        upper = math.exp(self.log_upper)
+        if not math.isfinite(value) or not lower < value < upper:
+            raise ValueError(
+                f"initial {self.names[0]} must be finite and strictly inside "
+                f"({lower}, {upper})"
+            )
         probability = (math.log(value) - self.log_lower) / (
             self.log_upper - self.log_lower
         )
-        probability = float(np.clip(probability, 1e-12, 1.0 - 1e-12))
         return np.asarray([math.log(probability) - math.log1p(-probability)])
 
     def metadata(self):
@@ -303,8 +348,8 @@ class _LogIntervalBlock(_Block):
 class _LBLogPolarBlock(_Block):
     def __init__(self, basis_lb_from_ne, initial):
         basis = np.asarray(basis_lb_from_ne, dtype=float)
-        if basis.shape != (2, 2):
-            raise ValueError("Galactic tangent basis must be 2x2")
+        if basis.shape != (2, 2) or not np.all(np.isfinite(basis)):
+            raise ValueError("Galactic tangent basis must be a finite 2x2 matrix")
         self.names = _PARALLAX_NAMES
         self.coordinate_names = ("z_log_piE", "z_piE_phi_lb")
         self.basis = basis
@@ -312,20 +357,30 @@ class _LBLogPolarBlock(_Block):
         radius = max(float(np.hypot(*pi_lb)), 1e-6)
         phi = float(np.arctan2(pi_lb[1], pi_lb[0]))
         self.eta_center = math.log(radius)
-        self.xi_center = radius * phi
+        # Put the chart seam opposite the fiducial angle.  A logistic angular
+        # coordinate covers exactly one turn, avoiding the infinitely repeated
+        # modes produced by the former unbounded ``radius * phi`` coordinate.
+        self.angle_cut = phi - math.pi
         self.eta_scale = 0.5
-        self.xi_scale = max(0.03, 0.25 * radius)
 
     def decode(self, coordinates):
+        import jax
         import jax.numpy as jnp
 
         eta = self.eta_center + self.eta_scale * coordinates[0]
-        xi = self.xi_center + self.xi_scale * coordinates[1]
         radius = jnp.exp(eta)
-        phi = xi / radius
+        angle_logit = coordinates[1]
+        probability = jax.nn.sigmoid(angle_logit)
+        phi = self.angle_cut + 2.0 * jnp.pi * probability
         pi_lb = radius * jnp.stack((jnp.cos(phi), jnp.sin(phi)))
         pi_ne = jnp.asarray(self.basis.T) @ pi_lb
-        logdet = eta + math.log(abs(self.eta_scale * self.xi_scale))
+        logdet = (
+            2.0 * eta
+            + math.log(abs(self.eta_scale))
+            + math.log(2.0 * math.pi)
+            + jax.nn.log_sigmoid(angle_logit)
+            + jax.nn.log_sigmoid(-angle_logit)
+        )
         return {"piEN": pi_ne[0], "piEE": pi_ne[1]}, logdet
 
     def encode(self, values):
@@ -336,10 +391,16 @@ class _LBLogPolarBlock(_Block):
         if radius <= 0.0:
             raise ValueError("lb_logpolar requires nonzero parallax")
         eta = math.log(radius)
-        xi = radius * math.atan2(pi_lb[1], pi_lb[0])
+        phi = math.atan2(pi_lb[1], pi_lb[0])
+        fraction = float(np.remainder(phi - self.angle_cut, 2.0 * math.pi)) / (
+            2.0 * math.pi
+        )
+        if not 0.0 < fraction < 1.0:
+            raise ValueError("parallax lies on the lb_logpolar angular seam")
+        angle_logit = math.log(fraction) - math.log1p(-fraction)
         return np.asarray([
             (eta - self.eta_center) / self.eta_scale,
-            (xi - self.xi_center) / self.xi_scale,
+            angle_logit,
         ])
 
     def metadata(self):
@@ -348,9 +409,8 @@ class _LBLogPolarBlock(_Block):
             kind="lb_logpolar",
             basis_lb_from_ne=self.basis.tolist(),
             eta_center=self.eta_center,
-            xi_center=self.xi_center,
+            angle_cut=self.angle_cut,
             eta_scale=self.eta_scale,
-            xi_scale=self.xi_scale,
         )
         return result
 
@@ -581,10 +641,10 @@ def build_parameterization(
     blocks = []
     skipped = set()
     source_flux_names = ()
-    source_flux_base = None
+    source_flux_reference = None
     if source_flux_chart is not None:
         source_flux_names = tuple(source_flux_chart["names"])
-        source_flux_base = str(source_flux_chart["base"])
+        source_flux_reference = str(source_flux_chart["reference"])
         missing = [name for name in source_flux_names if name not in names]
         if missing:
             raise ValueError(
@@ -597,7 +657,7 @@ def build_parameterization(
             if lower < 0.0 or math.isfinite(upper):
                 raise ValueError(
                     f"source flux {name!r} needs a positive, unbounded prior "
-                    "for the base-ratio HMC chart; use moasarc.LogFlat()"
+                    "for the reference-ratio HMC chart; use moasarc.dist.LogFlat()"
                 )
             if getattr(
                 parameter_by_name[name].prior, "optimizer_transform", "identity"
@@ -611,7 +671,7 @@ def build_parameterization(
         if parameter.name in source_flux_names:
             blocks.append(
                 _SourceFluxRatioBlock(
-                    source_flux_names, source_flux_base, initial
+                    source_flux_names, source_flux_reference, initial
                 )
             )
             skipped.update(source_flux_names)
