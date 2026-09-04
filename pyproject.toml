@@ -26,3 +26,7 @@ where = ["python"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = [
+    "slow: end-to-end runs (real data, live NUTS); opt in with -m slow",
+]
