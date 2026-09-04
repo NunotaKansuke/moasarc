@@ -117,28 +117,30 @@ def test_joint_defaults_match_scale_invariant_flux_and_error_priors():
     assert isinstance(priors["Fs_I"], moasarc.dist.LogFlat)
     assert isinstance(priors["Fb_I"], moasarc.dist.Flat)
     # The fluxes and, by default, k are all improper: a light curve's own
-    # chi-square information already identifies k without a box.
-    log_k_prior = priors["log_k_I"]
-    assert isinstance(log_k_prior, moasarc.dist.Flat)
+    # chi-square information already identifies k without a bounded prior.
+    k_prior = priors["k_I"]
+    assert isinstance(k_prior, moasarc.dist.LogFlat)
 
     assert not hasattr(moasarc, "PhotometricNoise")
     assert not hasattr(moasarc, "SourcePhotometry")
 
 
-def test_joint_error_scale_box_is_configurable_and_must_straddle_unity():
+def test_joint_error_scale_prior_is_configurable_per_dataset():
     data = moasarc.LightCurveData(
         np.linspace(-0.1, 0.1, 4), np.ones(4), np.full(4, 0.03), name="I"
     )
     model = moasarc.BayesModel(data=data, engine="vbm")
-    model.photometry(reference="I", k_bounds=(0.5, 2.0))
+    model.photometry(reference="I")
+    model.photometry.k("I", moasarc.dist.LogUniform(0.5, 2.0))
     model.likelihood("gaussian")
     priors = {parameter.name: parameter.prior for parameter in model._parameters}
-    lower, upper = priors["log_k_I"].bounds()
-    assert (lower, upper) == pytest.approx((np.log(0.5), np.log(2.0)))
+    lower, upper = priors["k_I"].bounds()
+    assert (lower, upper) == pytest.approx((0.5, 2.0))
 
     bad = moasarc.BayesModel(data=data, engine="vbm")
-    with pytest.raises(ValueError, match="straddle unity|k_min < 1 < k_max"):
-        bad.photometry(reference="I", k_bounds=(1.5, 5.0))
+    bad.photometry(reference="I")
+    with pytest.raises(ValueError, match="lower bound must be positive"):
+        bad.photometry.k("I", moasarc.dist.LogUniform(-0.5, 5.0))
 
 
 def test_profile_likelihood_is_differentiable_without_flux_parameters():
@@ -250,7 +252,7 @@ def test_photometry_registers_default_error_scale_and_conditional_theta_star():
 
     model.likelihood("gaussian")
     target = model.compile()
-    assert "log_k_I" in target.physical_names
+    assert "k_I" in target.physical_names
     values = target.decode(target.initial_position)
     assert "theta_star" in target.physical_names
     assert values["theta_star"] == pytest.approx(float(values["Fs_I"]))

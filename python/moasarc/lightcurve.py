@@ -61,7 +61,7 @@ class LightCurveLikelihood:
         # Joint model construction supplies the internal residual-scale
         # component; a standalone/profile likelihood keeps data errors fixed.
         self.noise = (
-            _PhotometricNoise(scale_prior=None) if _noise is None else _noise
+            _PhotometricNoise.disabled(names) if _noise is None else _noise
         )
 
     @property

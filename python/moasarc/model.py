@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from collections.abc import Mapping
 from typing import Any
@@ -44,6 +45,146 @@ class _ObjectTerm:
         self.component = component
         self.priority = int(priority)
         self.label = str(label or type(component).__name__)
+
+
+class _PhotometryNamespace:
+    """Callable per-dataset photometry configuration surface.
+
+    ``model.photometry(reference=...)`` declares the reference dataset and
+    seeds every dataset with the default residual-noise behaviour (``k``
+    sampled under an improper, scale-invariant prior; jitter off).
+    ``model.photometry.k(dataset, prior)`` / ``.jitter(dataset, prior)``
+    then override individual datasets -- with ``fix=value`` in place of a
+    prior to hold that dataset's parameter fixed instead of sampling it.
+    This keeps per-dataset configuration declarative and open to future
+    per-dataset knobs (e.g. a source-magnitude relation) without growing
+    ``photometry()``'s own keyword surface.
+    """
+
+    def __init__(self, model):
+        self._model = model
+
+    def __call__(self, *, reference):
+        from .photometry import _PhotometricNoise, _SourcePhotometry
+
+        model = self._model
+        if model.data is None:
+            raise RuntimeError("model.photometry() requires configured Event data")
+        if model._likelihood_configured:
+            raise RuntimeError(
+                "photometry must be configured before the light-curve likelihood"
+            )
+        if model._photometry_spec is not None:
+            raise RuntimeError("photometry has already been configured")
+        names = tuple(model.dataset_names)
+        source = _SourcePhotometry(reference)
+        source.validate(names)
+        noise = _PhotometricNoise.defaults(names)
+        model._photometry_spec = {"source": source, "noise": noise}
+        return model
+
+    def _active_noise(self):
+        model = self._model
+        spec = model._photometry_spec
+        if spec is None:
+            raise RuntimeError(
+                "call model.photometry(reference='<dataset>') before "
+                "model.photometry.k()/.jitter()"
+            )
+        if model._likelihood_configured:
+            raise RuntimeError(
+                "photometry must be configured before the light-curve likelihood"
+            )
+        return spec["noise"]
+
+    def _resolve_dataset(self, dataset):
+        names = self._model.dataset_names
+        dataset = str(dataset)
+        if dataset not in names:
+            raise ValueError(
+                f"dataset {dataset!r} is not present; choose one of "
+                + ", ".join(names)
+            )
+        return dataset
+
+    def _dataset_data(self, dataset):
+        for item in self._model._datasets():
+            if item.name == dataset:
+                return item
+        raise AssertionError(f"dataset {dataset!r} was validated but not found")
+
+    def _sigma_star(self, dataset):
+        import numpy as np
+
+        data = self._dataset_data(dataset)
+        errs = np.asarray(data.effective_flux_err, dtype=float)
+        positive = errs[errs > 0]
+        if positive.size == 0:
+            raise ValueError(
+                f"dataset {dataset!r} has no positive effective_flux_err; "
+                "cannot form sigma_star for jitter"
+            )
+        return math.exp(float(np.mean(np.log(positive))))
+
+    def k(self, dataset, prior=None, *, fix=None):
+        """Configure dataset's error-rescale ``k_<dataset>`` parameter.
+
+        Pass a :mod:`moasarc.dist` prior to sample it (default when a
+        dataset is never mentioned: ``LogFlat()``), or ``fix=value`` to hold
+        it fixed instead -- ``fix=1.0`` is mathematically identical to
+        disabling the rescale entirely.
+        """
+
+        dataset = self._resolve_dataset(dataset)
+        noise = self._active_noise()
+        if prior is not None and fix is not None:
+            raise ValueError("photometry.k() takes a prior or fix=, not both")
+        if fix is not None:
+            value = float(fix)
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(
+                    f"k fix value for {dataset!r} must be a positive finite number"
+                )
+            self._model.fixed(f"k_{dataset}", value)
+        else:
+            from .photometry import _default_k_prior
+
+            noise.set_scale_prior(dataset, prior if prior is not None else _default_k_prior())
+        return self._model
+
+    def jitter(self, dataset, prior=None, *, fix=None):
+        """Activate dataset's additive noise floor via ``phi_<dataset>``.
+
+        Pass a :mod:`moasarc.dist` prior on ``phi`` to sample it (omit for
+        the default ``Uniform(0, pi/2)``, equivalent to a Half-Cauchy(1)
+        prior on the floor-to-scale ratio -- see ``docs/core-design.md``
+        section 5.5), or ``fix=value`` (radians, in ``[0, pi/2)``) to hold
+        it fixed instead.  Datasets never mentioned here get no jitter
+        parameter and no additive floor at all.
+        """
+
+        dataset = self._resolve_dataset(dataset)
+        noise = self._active_noise()
+        if prior is not None and fix is not None:
+            raise ValueError("photometry.jitter() takes a prior or fix=, not both")
+        sigma_star = self._sigma_star(dataset)
+        if fix is not None:
+            value = float(fix)
+            if not (0.0 <= value < math.pi / 2.0):
+                raise ValueError(
+                    f"jitter fix value for {dataset!r} must be in [0, pi/2)"
+                )
+            noise.set_jitter_sigma_star(dataset, sigma_star)
+            self._model.fixed(f"phi_{dataset}", value)
+        else:
+            from .photometry import _default_phi_prior
+
+            noise.set_jitter_prior(
+                dataset,
+                prior if prior is not None else _default_phi_prior(),
+                sigma_star=sigma_star,
+            )
+        return self._model
 
 
 class BayesModel:
@@ -112,6 +253,7 @@ class BayesModel:
         self._theta_star_configured = False
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
         self._reparams = []
+        self.photometry = _PhotometryNamespace(self)
 
     @property
     def magnification_engine(self):
@@ -155,92 +297,6 @@ class BayesModel:
             values,
             curves=self._microlensing_terms(),
         )
-
-    def photometry(
-        self,
-        *,
-        reference,
-        k=True,
-        k_bounds=None,
-        jitter=False,
-    ):
-        """Attach joint photometry using one reference dataset.
-
-        The observed arrays remain owned by :class:`Event`.  This method only
-        declares which dataset anchors the internal source-flux ratios.  The
-        joint Gaussian likelihood supplies unbounded flat-in-log source-flux
-        priors and unbounded flat-in-linear blend priors internally.
-
-        ``k`` and ``jitter`` are independent opt-in/opt-out toggles over two
-        orthogonal noise dimensions; neither is required, and both default to
-        the choice that keeps existing models' behaviour unchanged.
-
-        When ``k=True`` (the default), the per-dataset error rescale is
-        sampled in ``log(k)``.  By default this is an improper ``Flat()``
-        prior, matching the flux priors' philosophy -- a light curve's own
-        chi-square information already identifies its own error rescale, and
-        even alongside a residual GP the GP's own weakly-informative
-        amplitude hyperprior keeps the joint posterior proper.  ``k_bounds``
-        opts into a bounded box ``(k_min, k_max)`` instead (must straddle
-        unity, ``0 < k_min < 1 < k_max``) as optional, dataset-scale-dependent
-        tuning -- not a default.  ``k=False`` fixes the scale at 1 (no
-        ``log_k_<dataset>`` is sampled) for when the quoted errors are
-        already trusted as-is; ``k_bounds`` may not be given together with
-        ``k=False``.
-
-        ``jitter=True`` additionally samples a per-dataset additive error
-        floor, non-dimensionalized against that dataset's own quoted-error
-        scale ``sigma_star`` (geometric mean of ``effective_flux_err``) and
-        expressed as a mixing angle ``phi_<dataset> ~ Uniform(0, pi/2)``
-        rather than an additive scale directly: writing the additive floor as
-        ``S = k*sigma_star*tan(phi)``, ``phi``'s flat prior is exactly a
-        Half-Cauchy(1) prior on ``S/(k*sigma_star)`` reparameterized onto a
-        bounded, HMC-friendly coordinate (the standard trick for placing a
-        Half-Cauchy prior under NUTS).  This is independent of ``k`` -- it
-        combines with either ``k=True`` or ``k=False``, and defaults to off.
-        """
-
-        from .photometry import _PhotometricNoise, _SourcePhotometry
-
-        if self.data is None:
-            raise RuntimeError("model.photometry() requires configured Event data")
-        if self._likelihood_configured:
-            raise RuntimeError(
-                "photometry must be configured before the light-curve likelihood"
-            )
-        if self._photometry_spec is not None:
-            raise RuntimeError("photometry has already been configured")
-        if k_bounds is not None and not k:
-            raise ValueError("k_bounds requires k=True")
-        names = tuple(self.dataset_names)
-        source = _SourcePhotometry(reference)
-        source.validate(names)
-
-        kwargs = {"k": k, "jitter": jitter}
-        if k_bounds is not None:
-            kwargs["k_bounds"] = tuple(k_bounds)
-        if jitter:
-            import math
-
-            import numpy as np
-
-            sigma_star = {}
-            for dataset in self._datasets():
-                errs = np.asarray(dataset.effective_flux_err, dtype=float)
-                positive = errs[errs > 0]
-                if positive.size == 0:
-                    raise ValueError(
-                        f"dataset {dataset.name!r} has no positive effective_flux_err; "
-                        "cannot form sigma_star for jitter"
-                    )
-                sigma_star[dataset.name] = math.exp(float(np.mean(np.log(positive))))
-            kwargs["sigma_star"] = sigma_star
-        noise = _PhotometricNoise.sampled(**kwargs)
-        self._photometry_spec = {
-            "source": source,
-            "noise": noise,
-        }
-        return self
 
     def theta_star(self, relation=None, *, name="theta_star"):
         """Add a sampled angular source radius and a supplied relation.

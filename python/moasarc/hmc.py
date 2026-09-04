@@ -310,7 +310,7 @@ class NUTS:
                 # different lens model.  Independent error-scale starts can
                 # safely be retained.
                 nonlinear_requested = any(
-                    not name.startswith(("Fs_", "Fb_", "log_k_"))
+                    not name.startswith(("Fs_", "Fb_", "k_", "phi_"))
                     for name in requested_initial
                 )
                 if nonlinear_requested:

@@ -156,10 +156,10 @@ def _joint_gaussian_model(k_bounds=None):
         "tE": 1.0, "u0": 0.2, "alpha": 0.3, "s": 1.2, "q": 0.1, "rho": 0.01
     }.items():
         model.fixed(name, value)
-    if k_bounds is None:
-        model.photometry(reference="I")
-    else:
-        model.photometry(reference="I", k_bounds=k_bounds)
+    model.photometry(reference="I")
+    if k_bounds is not None:
+        k_min, k_max = k_bounds
+        model.photometry.k("I", moasarc.dist.LogUniform(k_min, k_max))
     model.likelihood("gaussian")
     return model
 
@@ -172,13 +172,14 @@ def test_joint_flux_priors_are_invariant_and_error_scale_is_improper_by_default(
     # blend is flat-in-linear (a location parameter that may go negative).  No
     # weak Normal prior is allowed to leak onto a flux or error-scale coordinate.
     # k is improper by default too -- a light curve's own chi-square
-    # information already identifies it; the box is opt-in tuning, not default.
+    # information already identifies it; a bounded prior is opt-in tuning,
+    # not default.
     for dataset in ("I", "H"):
         assert isinstance(priors[f"Fs_{dataset}"], moasarc.dist.LogFlat)
         assert isinstance(priors[f"Fb_{dataset}"], moasarc.dist.Flat)
         assert not isinstance(priors[f"Fb_{dataset}"], moasarc.dist.Normal)
-        log_k = priors[f"log_k_{dataset}"]
-        assert isinstance(log_k, moasarc.dist.Flat)
+        k_prior = priors[f"k_{dataset}"]
+        assert isinstance(k_prior, moasarc.dist.LogFlat)
 
     try:
         target = model.compile()
@@ -204,15 +205,15 @@ def test_joint_flux_priors_are_invariant_and_error_scale_is_improper_by_default(
 
 
 def test_joint_error_scale_box_must_straddle_unity():
-    with pytest.raises(ValueError, match="k_min < 1 < k_max|straddle"):
-        _joint_gaussian_model(k_bounds=(1.2, 4.0))
+    with pytest.raises(ValueError, match="lower bound must be positive|must exceed"):
+        _joint_gaussian_model(k_bounds=(-0.2, 4.0))
     model = _joint_gaussian_model(k_bounds=(0.5, 2.0))
     priors = {parameter.name: parameter.prior for parameter in model._parameters}
-    lower, upper = priors["log_k_I"].bounds()
-    assert (lower, upper) == pytest.approx((np.log(0.5), np.log(2.0)))
+    lower, upper = priors["k_I"].bounds()
+    assert (lower, upper) == pytest.approx((0.5, 2.0))
 
 
-def _joint_gaussian_model_with_errs(errs, jitter=True):
+def _joint_gaussian_model_with_errs(errs, jitter=True, configure=None):
     times = np.linspace(-0.15, 0.15, 6)
     event = moasarc.Event("jitter")
     for name, err in errs.items():
@@ -227,7 +228,12 @@ def _joint_gaussian_model_with_errs(errs, jitter=True):
         "tE": 1.0, "u0": 0.2, "alpha": 0.3, "s": 1.2, "q": 0.1, "rho": 0.01
     }.items():
         model.fixed(name, value)
-    model.photometry(reference=next(iter(errs)), jitter=jitter)
+    model.photometry(reference=next(iter(errs)))
+    if jitter:
+        for name in errs:
+            model.photometry.jitter(name)
+    if configure is not None:
+        configure(model)
     model.likelihood("gaussian")
     return model
 
@@ -237,7 +243,7 @@ def test_jitter_off_by_default_keeps_k_improper_and_unbounded():
     names = set(model.param_names)
     assert "phi_I" not in names and "phi_H" not in names
     priors = {parameter.name: parameter.prior for parameter in model._parameters}
-    assert isinstance(priors["log_k_I"], moasarc.dist.Flat)
+    assert isinstance(priors["k_I"], moasarc.dist.LogFlat)
 
 
 def test_jitter_adds_independent_per_dataset_phi_with_uniform_prior():
@@ -251,8 +257,18 @@ def test_jitter_adds_independent_per_dataset_phi_with_uniform_prior():
         lower, upper = prior.bounds()
         assert (lower, upper) == pytest.approx((0.0, math.pi / 2.0))
     # k stays improper and untouched by the addition of phi.
-    for name in ("log_k_I", "log_k_H"):
-        assert isinstance(priors[name], moasarc.dist.Flat)
+    for name in ("k_I", "k_H"):
+        assert isinstance(priors[name], moasarc.dist.LogFlat)
+
+
+def test_jitter_can_be_configured_independently_per_dataset():
+    model = _joint_gaussian_model_with_errs(
+        {"I": 0.03, "H": 0.05},
+        jitter=False,
+        configure=lambda model: model.photometry.jitter("H"),
+    )
+    assert "phi_H" in model.param_names
+    assert "phi_I" not in model.param_names
 
 
 def _single_dataset_model():
@@ -262,32 +278,55 @@ def _single_dataset_model():
     return moasarc.BayesModel(data=data, engine="vbm")
 
 
-def test_k_can_be_disabled_and_bounded_box_is_still_opt_in():
+def test_k_can_be_fixed_and_bounded_prior_is_still_opt_in():
     model_off = _single_dataset_model()
-    model_off.photometry(reference="I", k=False)
-    assert "log_k_I" not in model_off.param_names
+    model_off.photometry(reference="I")
+    model_off.photometry.k("I", fix=1.0)
+    assert "k_I" not in model_off.param_names
+    assert model_off._fixed["k_I"] == pytest.approx(1.0)
 
-    with pytest.raises(ValueError, match="k_bounds requires k=True"):
-        _single_dataset_model().photometry(reference="I", k=False, k_bounds=(0.5, 2.0))
+    with pytest.raises(ValueError, match="not both"):
+        bad = _single_dataset_model()
+        bad.photometry(reference="I")
+        bad.photometry.k("I", moasarc.dist.LogUniform(0.5, 2.0), fix=1.0)
+
+    with pytest.raises(ValueError, match="not present"):
+        stray = _single_dataset_model()
+        stray.photometry(reference="I")
+        stray.photometry.k("nope", fix=1.0)
 
     model_boxed = _joint_gaussian_model(k_bounds=(0.5, 2.0))
     priors = {parameter.name: parameter.prior for parameter in model_boxed._parameters}
-    log_k = priors["log_k_I"]
-    assert isinstance(log_k, moasarc.dist.Uniform)
-    lower, upper = log_k.bounds()
-    assert (lower, upper) == pytest.approx((np.log(0.5), np.log(2.0)))
+    k_prior = priors["k_I"]
+    assert isinstance(k_prior, moasarc.dist.LogUniform)
+    lower, upper = k_prior.bounds()
+    assert (lower, upper) == pytest.approx((0.5, 2.0))
+
+
+def test_k_per_dataset_configuration_is_independent():
+    model = _joint_gaussian_model_with_errs(
+        {"I": 0.03, "H": 0.03},
+        jitter=False,
+        configure=lambda model: model.photometry.k(
+            "H", moasarc.dist.LogUniform(0.5, 2.0)
+        ),
+    )
+    priors = {parameter.name: parameter.prior for parameter in model._parameters}
+    assert isinstance(priors["k_I"], moasarc.dist.LogFlat)
+    assert isinstance(priors["k_H"], moasarc.dist.LogUniform)
 
 
 def test_jitter_error_reduces_exactly_to_k_scaling_at_phi_zero():
     from moasarc.photometry import _PhotometricNoise
 
-    noise = _PhotometricNoise.sampled(jitter=True, sigma_star={"I": 0.03})
+    noise = _PhotometricNoise.defaults(("I",))
+    noise.set_jitter_prior("I", moasarc.dist.Uniform(0.0, math.pi / 2.0), sigma_star=0.03)
 
     class _Data:
         name = "I"
         effective_flux_err = np.array([0.03, 0.03, 0.03])
 
-    values = {"log_k_I": math.log(1.7), "phi_I": 0.0}
+    values = {"k_I": 1.7, "phi_I": 0.0}
     result = np.asarray(noise.error(_Data(), values))
     expected = 1.7 * _Data.effective_flux_err
     np.testing.assert_allclose(result, expected, rtol=1e-12)
@@ -296,7 +335,9 @@ def test_jitter_error_reduces_exactly_to_k_scaling_at_phi_zero():
 def test_jitter_is_genuinely_independent_across_datasets():
     from moasarc.photometry import _PhotometricNoise
 
-    noise = _PhotometricNoise.sampled(jitter=True, sigma_star={"I": 0.02, "H": 0.02})
+    noise = _PhotometricNoise.defaults(("I", "H"))
+    noise.set_jitter_prior("I", moasarc.dist.Uniform(0.0, math.pi / 2.0), sigma_star=0.02)
+    # H never gets a jitter prior at all -- no phi_H parameter, no floor.
 
     class _Data:
         def __init__(self, name):
@@ -304,23 +345,22 @@ def test_jitter_is_genuinely_independent_across_datasets():
             self.effective_flux_err = np.array([0.02, 0.02])
 
     values = {
-        "log_k_I": 0.0, "phi_I": math.pi / 3.0,
-        "log_k_H": 0.0, "phi_H": 0.0,
+        "k_I": 1.0, "phi_I": math.pi / 3.0,
+        "k_H": 1.0,
     }
     err_i = np.asarray(noise.error(_Data("I"), values))
     err_h = np.asarray(noise.error(_Data("H"), values))
-    # H's phi=0 must be unaffected by I's large phi -- no cross-talk.
+    # H has no phi at all -- unaffected by I's large phi, no cross-talk.
     np.testing.assert_allclose(err_h, [0.02, 0.02], rtol=1e-12)
     assert np.all(err_i > err_h)
 
 
-def test_jitter_requires_nonempty_sigma_star():
-    from moasarc.photometry import _PhotometricNoise
-
+def test_jitter_requires_positive_effective_errors_to_form_sigma_star():
+    model = _single_dataset_model()
+    model.data.effective_flux_err = np.zeros_like(model.data.effective_flux_err)
+    model.photometry(reference="I")
     with pytest.raises(ValueError, match="sigma_star"):
-        _PhotometricNoise.sampled(jitter=True, sigma_star={})
-    with pytest.raises(ValueError, match="sigma_star"):
-        _PhotometricNoise.sampled(jitter=True)
+        model.photometry.jitter("I")
 
 
 def test_numerics_hardens_contour_tolerance_only_where_unset():
@@ -384,7 +424,7 @@ def test_gp_likelihood_declares_hypers_and_has_a_finite_gradient():
     # Fluxes keep the invariant priors; the GP does not disturb them.
     priors = {p.name: p.prior for p in model._parameters}
     assert isinstance(priors["Fs_I"], moasarc.dist.LogFlat)
-    assert isinstance(priors["log_k_I"], moasarc.dist.Flat)
+    assert isinstance(priors["k_I"], moasarc.dist.LogFlat)
 
     try:
         target = model.compile()

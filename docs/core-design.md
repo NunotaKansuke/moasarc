@@ -123,6 +123,9 @@ MB21333 `flux_coordinate_names`：
 ```
 log_Fs_<ref>, log_Fs_ratio_<i> (i≠ref), baseline_z_<i> (全 ds), log_k_<i> (全 ds)
 ```
+（moasarc 側のパラメータ名は `k_<i>`／`phi_<i>` — §5.4/§5.6 で訂正した通り、線形空間の
+`k` に直接 `LogFlat`/`LogUniform` などの prior を付ける設計に変わったため、
+`log_` 接頭辞は付かない。）
 
 moasarc も同じ並び。block 構成：
 
@@ -136,8 +139,10 @@ moasarc も同じ並び。block 構成：
   相当の「座標スケール」として保持し、`_AffineBlock(loc=median_i - Fs_i0, scale=sigma_i)`
   で `Fb` を表現すれば、白色化された座標のスケールは MB21333 と同じままで
   事前分布だけ improper flat にできる。
-- `k` → `log_k_<i>` を `_IdentityBlock` で座標に置く（`exp` は
-  `_PhotometricNoise.error` 側）。既存。
+- `k` → `k_<i>`（線形空間の誤差スケール）に直接 prior を付ける。既定は
+  `LogFlat()`（`_LogBlock` に自動ディスパッチ）で、`log_k_<i>` のような
+  独自座標も `_PhotometricNoise.error` 側の手動 `exp()` も不要になった
+  （§5.4/§5.6 で訂正）。
 
 ### 2.3 差分の要点
 
@@ -150,13 +155,17 @@ moasarc ではこれを **全部 `Flat` / `LogFlat` に置換**：
 | `log_Fs_ref` | `Normal(·, flux_logfs_prior_scale=2)` | `LogFlat`（物理空間 `Fs_ref`、`-log Fs` が log Jacobian と相殺 → 座標上 flat） |
 | `log_Fs_ratio_i` | `Normal(·, flux_logratio_prior_scale=1)` | `_SourceFluxRatioBlock` の unit Jacobian のみ → 絶対 log flux が全バンド flat-in-log |
 | `Fb_i` / baseline | `Normal(·, flux_baseline_prior_scale=5)` | `Flat`（location、shift 不変、difference photometry で負も許容） |
-| `log_k_i` | `Uniform(log k_min, log k_max)`, `0<k_min<1<k_max` 必須 | `Flat()`（improper）が既定。箱は `photometry(k_bounds=...)` でオプトイン（§5.4で訂正） |
+| `k_i`（旧 `log_k_i`） | `Uniform(log k_min, log k_max)`, `0<k_min<1<k_max` 必須 | `LogFlat()`（improper, 線形空間の `k_i` に直接）が既定。データセットごとに `model.photometry.k(dataset, prior)`／`fix=` でオプトイン（§5.4/§5.6で訂正） |
 
 現状の `BayesModel.likelihood("gaussian")` は `Fs_*→LogFlat`, `Fb_*→Flat` まで一致。
 （**訂正・§5.4 参照**：当初は HANDOFF §5 に倣い `log_k_*` を
 `Uniform(log 0.2, log 5.0)` の箱付きにしていたが、GP との縮退はGPの
 amplitude 側の弱情報事前だけで proper 化されると判明したため、**箱はデフォルトを
-外し、`log_k_*` も `Flat()` に戻した**。箱は `photometry(k_bounds=...)` で
+外し、`k_*` も `LogFlat()` にした**（**さらに§5.6で訂正**：`log_k_*` という
+座標そのものを廃止し、線形空間の `k_*` に直接 `LogFlat`/`LogUniform` prior を
+付ける設計に変更。`Flat()` on `log_k` と `LogFlat()` on `k` は変数変換で
+数学的に同一の密度を誘導するため、デフォルト挙動は変わらない）。箱は
+`model.photometry.k(dataset, moasarc.dist.LogUniform(...))` で
 明示的にオプトインするデータセット依存のチューニングとして残す。）
 それ以外は「MB21333 の弱情報 Normal を持ち込まない」ことをテストで固定するだけ。
 
@@ -266,7 +275,7 @@ moasarc では `_ResidualGPTerm.gp_log_tau_bounds(values)` として実装。
 model.likelihood("gp", kernel="matern32", common_latent=True, source_magnified=False)
 ```
 内部で `_ResidualGPTerm`（`hmc_compatible=True`,
-`required_parameters = LC params + Fs_* + log_k_* + gp hypers`）を登録。
+`required_parameters = LC params + Fs_* + k_* + gp hypers`）を登録。
 `log_density(values)` が上記 logL を返す。`profile` との違いは Fs/Fb を
 解析消去しないこと（GP があると weighted LSQ が閉じない）。
 
@@ -294,21 +303,36 @@ HANDOFF §5 / MB21333 は `k` を箱 `[k_min, k_max]`（`Uniform(log k_min, log 
      （= サンプラー幾何のための実務的チューニングであって、propriety の
      保険ではない、という位置づけに訂正）。
 
-実装：`model.photometry(reference=..., k=True, k_bounds=None, jitter=False)`。
+実装（**§5.6 でさらに訂正**、以下は現行の設計）：
+`model.photometry(reference=...)` はデータセットの束を確定させるだけで、
+`k`/`jitter` 用のキーワードは持たない。個々のデータセットの誤差モデルは
+`model.photometry` に生えた per-dataset の名前空間メソッドで宣言的に構成する：
 
-- `k=True`（既定）・`k_bounds=None`（既定）→ `log_k_<ds> ~ Flat()`（improper）。
-- `k=True` かつ `k_bounds=(k_min, k_max)` を明示 → 従来通り
-  `Uniform(log k_min, log k_max)`、`0<k_min<1<k_max` 必須。データセット固有の
-  誤差スケールに依存するチューニングとして扱う（デフォルトにしない）。
-  MB21333 の値を使いたければ `k_bounds=(0.2, 5.0)` を明示すればよい
-  （`photometry.DEFAULT_K_MIN` / `DEFAULT_K_MAX` として残置）。
-- `k=False` → `log_k_<ds>` を一切サンプルしない（`scale=1` 固定）。
-  `k_bounds` と同時指定はエラー。
+```python
+model.photometry(reference="I")
+model.photometry.k("H", moasarc.dist.LogUniform(0.2, 5.0))
+model.photometry.jitter("H", moasarc.dist.LogUniform(0.2, 5.0))
+model.photometry.jitter("I", fix=1.5)
+```
+
+- `model.photometry.k(dataset, prior=None, *, fix=None)` — 何も呼ばなければ
+  全データセットが既定で `k_<ds> ~ LogFlat()`（improper）を持つ。`prior=` で
+  そのデータセットだけ別の prior（`LogUniform` で箱を付けるなど）に差し替え、
+  `fix=value`（`value>0`）で `model.fixed(f"k_{ds}", value)` に固定する。
+  `fix=1.0` は旧 `k=False`（誤差スケールなし）と数学的・数値的に同一。
+  `k` は常に「有効」——off という特別な状態はなく、サンプルされているか
+  固定されているかの二択のみ。
+- `model.photometry.jitter(dataset, prior=None, *, fix=None)` — こちらは
+  データセットごとに完全にオプトイン。一度も呼ばれていないデータセットには
+  `phi_<ds>` パラメータ自体が存在せず、加法的フロアの計算も一切走らない
+  （§5.5）。呼ばれた場合の既定 prior は `Uniform(0, pi/2)`、`fix=value`
+  （`0<=value<pi/2`）で固定も可能。
 
 ### 5.5 任意の追加ノイズ次元：`phi_<ds>`（乗法的 k と加法的フロアの混合角）
 
-`model.photometry(..., jitter=True)` で**オプトイン**（既定 `False`、既存挙動に
-一切影響しない）。`k` の on/off・箱の有無（§5.4）とは完全に独立な次元。動機：
+`model.photometry.jitter(dataset, ...)` を呼んだデータセットだけ**オプトイン**
+（呼ばなければ既定で無効、既存挙動に一切影響しない）。`k` の prior・固定値
+（§5.4）とは完全に独立な次元。動機：
 `k` だけでは表現できない加法的な誤差フロア（jitter / excess noise）を追加したい。
 
 素朴に `sigma_eff,i^2 = k^2 sigma_i^2 + S^2` として `S`（加法項）を直接
@@ -339,11 +363,36 @@ sigma_eff,i = k * sqrt(sigma_i^2 + (sigma_star * tan(phi))^2)
 `effective_flux_err`（`LightCurveData.k`/`emin` 適用後の固定値、jitter とは
 無関係な既存の固定リノーマライズ）から一度だけ計算する。
 
-実装：`photometry.py` の `_phi_prior()` / `_PhotometricNoise.jitter_prior`
-/ `sigma_star` フィールド、`model.py` の `photometry(jitter=...)`。
+実装：`photometry.py` の `_default_phi_prior()` / `_PhotometricNoise.jitter_priors`
+（データセット名 → prior のマッピング）/ `sigma_star` フィールド、
+`model.py` の `_PhotometryNamespace.jitter()`。
 既存 `_scalar_block`（`Uniform` の汎用ディスパッチ）がそのまま `phi_<ds>` を
 処理するため、新しい `_Block` サブクラスは不要。テストは
 `tests/test_hmc_core.py` の `test_jitter_*`。
+
+### 5.6 `k` を線形空間で直接サンプルする設計への訂正（§5.4 のさらなる訂正）
+
+§5.4 の当初実装は `log_k_<ds>` という対数座標を用意し、`_PhotometricNoise.error`
+側で手動 `exp()` していた。しかしこの `log()`/`exp()` の往復は不要と判明した：
+`priors.py` の `LogUniform(lower, upper)` は**線形空間**の境界を取り、
+`optimizer_transform="log"` を持つため、`parameterization.py` の
+`_scalar_block` ディスパッチで `_LogIntervalBlock` に落ちる——つまり decode
+された値は最初から線形空間の `k` そのものになる（`LogFlat()` も同様に
+`_LogBlock` へ落ち、線形空間で正）。したがって `k_<ds>` という**線形空間の
+パラメータ名**に `LogFlat`/`LogUniform` prior を直接付ければ、`log_k_<ds>`
+という独自座標も `error()` 内の手動 `exp()` も丸ごと不要になる。
+
+さらに、`k` に関しては「サンプルする」か「固定する」かの二択に一本化した
+（§5.4 の `k=True`/`k=False`/`k_bounds=` という 3 系統のキーワードは廃止）。
+`fix=1.0` は旧 `k=False` と数値的に完全に等価であるため、`_PhotometricNoise`
+に「off」という別状態を持たせる必要がなくなり、`disabled_datasets`
+（profile 尤度専用の「常に scale=1」パス）だけを特別扱いすれば済む。
+
+これに伴い、per-dataset の宣言的 API（`model.photometry.k(dataset, ...)`
+`model.photometry.jitter(dataset, ...)`）を `model.py` の
+`_PhotometryNamespace` として導入した。将来的に光源等級のような他の
+per-dataset な設定（例：`model.photometry.SourceMagnitude(dataset, ...)`）も
+同じ名前空間にメソッドを足すだけで拡張できる設計。
 
 ---
 
@@ -432,8 +481,8 @@ PB24160 から採るのはこの 2 点のみ：
 
 | Phase | 内容 | 触るファイル | 状態 |
 |---|---|---|---|
-| 0 | `likelihood("gaussian")` の `log_k_*` を `Flat()` → `Uniform(log 0.2, log 5.0)` に変更 + 挙動固定テスト（flux は `LogFlat`/`Flat` で座標上 flat、`_SourceFluxRatioBlock` の Jacobian、k は箱内フラット） | `photometry.py`, `model.py`, `tests/test_hmc_core.py` | ✅ 完了 |
-| 1 | HMC 尤度に入る曲線の輪郭 tol を強制硬化：`Numerics.hardened_for_hmc()` / `Numerics.for_hmc()`（未設定の `tol`→`3e-3`、`reltol`→`1e-3`）を追加し、`likelihood()` 経路のみ `_hmc_numerics()` / `_likelihood_terms()` で適用。`predict`/作図は user の `Numerics` を素通し。**k バウンドは `Numerics` に足さない**（数値精度オブジェクトに prior 境界を混ぜない ＝ 「サンプリング領域 vs 事前」混同の回避、`photometry(k_bounds=)` に一本化）。残：`_LcbinintCurve` の `finite_source`/輪郭マスク固定は lcbinint API 未調査で未着手、`engines.py._import_backend` の worktree fallback バグは既知・未修正（PYTHONPATH で回避中） | `physics.py`, `model.py`, `tests/test_hmc_core.py` | 🟡 tol 硬化のみ完了 |
+| 0 | `likelihood("gaussian")` の `log_k_*` を `Flat()` → `Uniform(log 0.2, log 5.0)` に変更 + 挙動固定テスト（flux は `LogFlat`/`Flat` で座標上 flat、`_SourceFluxRatioBlock` の Jacobian、k は箱内フラット）。**その後 §5.4/§5.6 の訂正を経て、`log_k_*`（改名 `k_*`）は既定 `LogFlat()`・箱はデータセットごとに `model.photometry.k(dataset, moasarc.dist.LogUniform(...))` でオプトインする per-dataset 名前空間 API（`model.photometry.k()`/`.jitter()`）に再設計済み** | `photometry.py`, `model.py`, `tests/test_hmc_core.py` | ✅ 完了 |
+| 1 | HMC 尤度に入る曲線の輪郭 tol を強制硬化：`Numerics.hardened_for_hmc()` / `Numerics.for_hmc()`（未設定の `tol`→`3e-3`、`reltol`→`1e-3`）を追加し、`likelihood()` 経路のみ `_hmc_numerics()` / `_likelihood_terms()` で適用。`predict`/作図は user の `Numerics` を素通し。**k バウンドは `Numerics` に足さない**（数値精度オブジェクトに prior 境界を混ぜない ＝ 「サンプリング領域 vs 事前」混同の回避、データセットごとの `model.photometry.k(dataset, prior)` に一本化）。残：`_LcbinintCurve` の `finite_source`/輪郭マスク固定は lcbinint API 未調査で未着手、`engines.py._import_backend` の worktree fallback バグは既知・未修正（PYTHONPATH で回避中） | `physics.py`, `model.py`, `tests/test_hmc_core.py` | 🟡 tol 硬化のみ完了 |
 | 2 | `_TEHubBlock`（tE-hub、`tE*u0`/`tE*rho`/`tE*q`/`log(tE*Fs_ref)` 不変量、**必須**）+ `_HubFluxRatioBlock`（hub 経由フラックス参照の log-ratio 座標）を parameterization に追加。事前分布は無変更、Jacobian のみ厳密補正（アローヘッド行列の余因子展開）。境界付き companion（`Uniform`/`LogUniform`）もシアー付き sigmoid でハードカット無しに対応。GAPMOE 有効時は `rho`/`q` を強制 log ペアリング | `parameterization.py`, `target.py`, `tests/test_hmc_core.py` | ✅ 完了 |
 | 3 | `_ResidualGPTerm`（common latent, tinygp quasisep, D 割り + `-Σ log D`）と `model.likelihood("gp", ...)` の実装。GP は Gaussian 尤度を **置換**（観測モデルそのもの）、`LightCurveLikelihood` を内部合成して曲線選択 / profile-solve 初期化 / mean 予測を再利用。kernel = `matern32`/`matern52`/`exp`/`sho`、GP hyper（`gp_log_amp`/`gp_log_scale`[/`gp_log_quality`]）は弱情報 `Normal`（§11）。`source_magnified`（既定 True、`D_i=Fs_i·A_i`）/`common_latent`（True のみ）/`jitter` オプション。連結時刻のソート順は build 時に静的計算（hot path に argsort なし・再コンパイル回避）。残：`activity_tau` 縮小は未実装（opt-in 予定） | `gp.py`（新規）, `model.py`, `tests/test_hmc_core.py` | 🟡 activity_tau 以外完了 |
 | 4 | `compute_fisher_transform(target, position)`（jitted target の autodiff Hessian → 固有値フロア射影 → `chol(M^-1)` 下三角）+ `ParameterizationPlan.whitening`（`_WhitenBlock` 相当のプラン先頭線形前処理 `z = centre + L·w`、logdet = `Σ log|diag L|`、既定 None で挙動不変）+ `NUTS.run()` の Fisher pilot（`NUTSConfig.fisher_pilot=True`、pilot 中央値位置で Fisher 計算 → whitening 付きで production 再コンパイル、gradient 有限性を probe してから採用、失敗時 None にフォールバック）。full FD Hessian は取らない（PB24160 OOM 教訓） | `parameterization.py`, `hmc.py`, `target.py`, `model.py`, `tests/test_hmc_core.py` | 🟡 単一ブロック whitening 完了、LC/flux・GP のブロック対角分割は未実装（現状フル autodiff Hessian で足りている） |
