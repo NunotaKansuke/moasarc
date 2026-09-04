@@ -6,13 +6,19 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from .priors import Uniform
+from .priors import Flat, Uniform
 
 
-#: MB21333 keeps the per-dataset error rescale ``k`` inside a box as insurance:
-#: the likelihood identifies it, but an improper prior lets it degenerate with a
-#: residual GP.  The box is flat in ``log(k)`` and, following MB21333, must
-#: straddle unity (``0 < k_min < 1 < k_max``).
+#: ``log(k)`` defaults to an improper ``Flat()`` prior, matching the flux
+#: priors' philosophy: a light curve's own chi-square information already
+#: identifies its error rescale (the profile likelihood in k is a proper,
+#: single-peaked function of k alone, diverging to -inf as k -> 0 or k -> inf).
+#: Even alongside a residual GP, the GP's own weakly-informative hyperprior on
+#: its amplitude already makes the joint posterior proper along whatever
+#: near-degenerate ridge exists between k and the GP amplitude -- pulling a
+#: proper prior through an invertible reparameterization keeps it proper.  A
+#: box on k is therefore not required for propriety; it is optional, dataset-
+#: scale-dependent tuning (see :func:`_log_k_prior`), not a default.
 DEFAULT_K_MIN = 0.2
 DEFAULT_K_MAX = 5.0
 
@@ -71,23 +77,31 @@ class _PhotometricNoise:
     """Internal residual error model layered on fixed data renormalization.
 
     The public model does not expose this object.  Joint models sample
-    ``log(k)`` under a flat box prior (``dist.Uniform`` on ``log(k)``, straddling
-    unity); profile models construct the fixed-scale variant with
-    ``scale_prior=None``.  ``flux`` and blend priors are improper on purpose, but
-    ``k`` deliberately keeps its box (see :data:`DEFAULT_K_MIN`).
+    ``log(k)`` under an improper ``Flat()`` prior by default, matching the
+    flux priors' philosophy; ``k_bounds`` opts into a bounded box instead
+    (dataset-scale-dependent tuning, not a default -- see
+    :data:`DEFAULT_K_MIN`).  Profile models construct the fixed-scale variant
+    with ``scale_prior=None``.
     """
 
-    scale_prior: Any = field(default_factory=_log_k_prior)
+    scale_prior: Any = field(default_factory=Flat)
     jitter_prior: Any = None
     sigma_star: Mapping[str, float] = field(default_factory=dict)
 
     @classmethod
-    def sampled(cls, *, k_min=DEFAULT_K_MIN, k_max=DEFAULT_K_MAX, jitter=False, sigma_star=None):
+    def sampled(cls, *, k=True, k_bounds=None, jitter=False, sigma_star=None):
+        if not k:
+            scale_prior = None
+        elif k_bounds is None:
+            scale_prior = Flat()
+        else:
+            k_min, k_max = k_bounds
+            scale_prior = _log_k_prior(k_min, k_max)
         jitter_prior = _phi_prior() if jitter else None
         if jitter and not sigma_star:
             raise ValueError("jitter=True requires a non-empty sigma_star mapping")
         return cls(
-            scale_prior=_log_k_prior(k_min, k_max),
+            scale_prior=scale_prior,
             jitter_prior=jitter_prior,
             sigma_star=dict(sigma_star) if jitter else {},
         )
@@ -130,7 +144,8 @@ class _PhotometricNoise:
         meta = {"scale": self.scale_prior is not None, "jitter": self.jitter_prior is not None}
         if self.scale_prior is not None:
             lower, upper = self.scale_prior.bounds()
-            meta["log_k_bounds"] = (float(lower), float(upper))
+            if math.isfinite(lower) and math.isfinite(upper):
+                meta["log_k_bounds"] = (float(lower), float(upper))
         if self.jitter_prior is not None:
             lower, upper = self.jitter_prior.bounds()
             meta["phi_bounds"] = (float(lower), float(upper))

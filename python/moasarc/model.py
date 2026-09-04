@@ -160,6 +160,7 @@ class BayesModel:
         self,
         *,
         reference,
+        k=True,
         k_bounds=None,
         jitter=False,
     ):
@@ -170,11 +171,22 @@ class BayesModel:
         joint Gaussian likelihood supplies unbounded flat-in-log source-flux
         priors and unbounded flat-in-linear blend priors internally.
 
-        The per-dataset error rescale ``k`` is sampled in ``log(k)`` under a
-        flat box prior.  ``k_bounds`` overrides its ``(k_min, k_max)``; the
-        bounds must straddle unity (``0 < k_min < 1 < k_max``).  The box is
-        deliberate insurance -- unlike the fluxes it is not made improper,
-        because an unbounded ``k`` degenerates with a residual GP.
+        ``k`` and ``jitter`` are independent opt-in/opt-out toggles over two
+        orthogonal noise dimensions; neither is required, and both default to
+        the choice that keeps existing models' behaviour unchanged.
+
+        When ``k=True`` (the default), the per-dataset error rescale is
+        sampled in ``log(k)``.  By default this is an improper ``Flat()``
+        prior, matching the flux priors' philosophy -- a light curve's own
+        chi-square information already identifies its own error rescale, and
+        even alongside a residual GP the GP's own weakly-informative
+        amplitude hyperprior keeps the joint posterior proper.  ``k_bounds``
+        opts into a bounded box ``(k_min, k_max)`` instead (must straddle
+        unity, ``0 < k_min < 1 < k_max``) as optional, dataset-scale-dependent
+        tuning -- not a default.  ``k=False`` fixes the scale at 1 (no
+        ``log_k_<dataset>`` is sampled) for when the quoted errors are
+        already trusted as-is; ``k_bounds`` may not be given together with
+        ``k=False``.
 
         ``jitter=True`` additionally samples a per-dataset additive error
         floor, non-dimensionalized against that dataset's own quoted-error
@@ -184,8 +196,8 @@ class BayesModel:
         ``S = k*sigma_star*tan(phi)``, ``phi``'s flat prior is exactly a
         Half-Cauchy(1) prior on ``S/(k*sigma_star)`` reparameterized onto a
         bounded, HMC-friendly coordinate (the standard trick for placing a
-        Half-Cauchy prior under NUTS).  ``k`` keeps its box unchanged; this
-        adds a genuinely separate, independent per-dataset dimension.
+        Half-Cauchy prior under NUTS).  This is independent of ``k`` -- it
+        combines with either ``k=True`` or ``k=False``, and defaults to off.
         """
 
         from .photometry import _PhotometricNoise, _SourcePhotometry
@@ -198,18 +210,16 @@ class BayesModel:
             )
         if self._photometry_spec is not None:
             raise RuntimeError("photometry has already been configured")
+        if k_bounds is not None and not k:
+            raise ValueError("k_bounds requires k=True")
         names = tuple(self.dataset_names)
         source = _SourcePhotometry(reference)
         source.validate(names)
-        if k_bounds is None:
-            k_min, k_max = None, None
-        else:
-            k_min, k_max = k_bounds
-        if not jitter:
-            noise = _PhotometricNoise() if k_bounds is None else _PhotometricNoise.sampled(
-                k_min=k_min, k_max=k_max
-            )
-        else:
+
+        kwargs = {"k": k, "jitter": jitter}
+        if k_bounds is not None:
+            kwargs["k_bounds"] = tuple(k_bounds)
+        if jitter:
             import math
 
             import numpy as np
@@ -224,11 +234,8 @@ class BayesModel:
                         "cannot form sigma_star for jitter"
                     )
                 sigma_star[dataset.name] = math.exp(float(np.mean(np.log(positive))))
-            kwargs = {"jitter": True, "sigma_star": sigma_star}
-            if k_min is not None:
-                kwargs["k_min"] = k_min
-                kwargs["k_max"] = k_max
-            noise = _PhotometricNoise.sampled(**kwargs)
+            kwargs["sigma_star"] = sigma_star
+        noise = _PhotometricNoise.sampled(**kwargs)
         self._photometry_spec = {
             "source": source,
             "noise": noise,

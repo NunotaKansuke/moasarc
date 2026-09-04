@@ -116,13 +116,10 @@ def test_joint_defaults_match_scale_invariant_flux_and_error_priors():
     priors = {parameter.name: parameter.prior for parameter in model._parameters}
     assert isinstance(priors["Fs_I"], moasarc.dist.LogFlat)
     assert isinstance(priors["Fb_I"], moasarc.dist.Flat)
-    # The fluxes are improper on purpose; k keeps its MB21333 box, flat in
-    # log(k) and straddling unity.
+    # The fluxes and, by default, k are all improper: a light curve's own
+    # chi-square information already identifies k without a box.
     log_k_prior = priors["log_k_I"]
-    assert isinstance(log_k_prior, moasarc.dist.Uniform)
-    lower, upper = log_k_prior.bounds()
-    assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
-    assert lower < 0.0 < upper
+    assert isinstance(log_k_prior, moasarc.dist.Flat)
 
     assert not hasattr(moasarc, "PhotometricNoise")
     assert not hasattr(moasarc, "SourcePhotometry")

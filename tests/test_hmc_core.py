@@ -164,22 +164,21 @@ def _joint_gaussian_model(k_bounds=None):
     return model
 
 
-def test_joint_flux_priors_are_invariant_and_error_scale_keeps_its_box():
+def test_joint_flux_priors_are_invariant_and_error_scale_is_improper_by_default():
     model = _joint_gaussian_model()
     priors = {parameter.name: parameter.prior for parameter in model._parameters}
 
     # Source fluxes and their ratios are flat-in-log (scale parameters); the
     # blend is flat-in-linear (a location parameter that may go negative).  No
     # weak Normal prior is allowed to leak onto a flux or error-scale coordinate.
+    # k is improper by default too -- a light curve's own chi-square
+    # information already identifies it; the box is opt-in tuning, not default.
     for dataset in ("I", "H"):
         assert isinstance(priors[f"Fs_{dataset}"], moasarc.dist.LogFlat)
         assert isinstance(priors[f"Fb_{dataset}"], moasarc.dist.Flat)
         assert not isinstance(priors[f"Fb_{dataset}"], moasarc.dist.Normal)
         log_k = priors[f"log_k_{dataset}"]
-        assert isinstance(log_k, moasarc.dist.Uniform)
-        lower, upper = log_k.bounds()
-        assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
-        assert lower < 0.0 < upper  # box straddles k = 1
+        assert isinstance(log_k, moasarc.dist.Flat)
 
     try:
         target = model.compile()
@@ -233,14 +232,12 @@ def _joint_gaussian_model_with_errs(errs, jitter=True):
     return model
 
 
-def test_jitter_off_by_default_keeps_k_box_unchanged():
+def test_jitter_off_by_default_keeps_k_improper_and_unbounded():
     model = _joint_gaussian_model_with_errs({"I": 0.03, "H": 0.03}, jitter=False)
     names = set(model.param_names)
     assert "phi_I" not in names and "phi_H" not in names
     priors = {parameter.name: parameter.prior for parameter in model._parameters}
-    log_k = priors["log_k_I"]
-    lower, upper = log_k.bounds()
-    assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
+    assert isinstance(priors["log_k_I"], moasarc.dist.Flat)
 
 
 def test_jitter_adds_independent_per_dataset_phi_with_uniform_prior():
@@ -253,10 +250,32 @@ def test_jitter_adds_independent_per_dataset_phi_with_uniform_prior():
         assert isinstance(prior, moasarc.dist.Uniform)
         lower, upper = prior.bounds()
         assert (lower, upper) == pytest.approx((0.0, math.pi / 2.0))
-    # k keeps its own box untouched by the addition of phi.
+    # k stays improper and untouched by the addition of phi.
     for name in ("log_k_I", "log_k_H"):
-        lower, upper = priors[name].bounds()
-        assert (lower, upper) == pytest.approx((np.log(0.2), np.log(5.0)))
+        assert isinstance(priors[name], moasarc.dist.Flat)
+
+
+def _single_dataset_model():
+    data = moasarc.LightCurveData(
+        np.linspace(-0.1, 0.1, 4), np.ones(4), np.full(4, 0.03), name="I"
+    )
+    return moasarc.BayesModel(data=data, engine="vbm")
+
+
+def test_k_can_be_disabled_and_bounded_box_is_still_opt_in():
+    model_off = _single_dataset_model()
+    model_off.photometry(reference="I", k=False)
+    assert "log_k_I" not in model_off.param_names
+
+    with pytest.raises(ValueError, match="k_bounds requires k=True"):
+        _single_dataset_model().photometry(reference="I", k=False, k_bounds=(0.5, 2.0))
+
+    model_boxed = _joint_gaussian_model(k_bounds=(0.5, 2.0))
+    priors = {parameter.name: parameter.prior for parameter in model_boxed._parameters}
+    log_k = priors["log_k_I"]
+    assert isinstance(log_k, moasarc.dist.Uniform)
+    lower, upper = log_k.bounds()
+    assert (lower, upper) == pytest.approx((np.log(0.5), np.log(2.0)))
 
 
 def test_jitter_error_reduces_exactly_to_k_scaling_at_phi_zero():
@@ -365,7 +384,7 @@ def test_gp_likelihood_declares_hypers_and_has_a_finite_gradient():
     # Fluxes keep the invariant priors; the GP does not disturb them.
     priors = {p.name: p.prior for p in model._parameters}
     assert isinstance(priors["Fs_I"], moasarc.dist.LogFlat)
-    assert isinstance(priors["log_k_I"], moasarc.dist.Uniform)
+    assert isinstance(priors["log_k_I"], moasarc.dist.Flat)
 
     try:
         target = model.compile()

@@ -41,10 +41,11 @@ PB24160 の emcee/gapmoe 実装自体は洗練されておらず、参照実装�
 
 HANDOFF.md §5 の方針：source flux `fs_ref` と band 比率 `log(fs_i/fs_ref)` →
 flat-in-log improper（scale, Jeffreys）；baseline / total flux → flat-in-linear
-improper（location, ゼロ点加法不定・`f_b` 負可）；**`k` は箱 `[k_min, k_max]` 維持**
-（保険、尤度も識別する）。fiducial モデルは座標変換（`ctx.centre` / `scales`）と
-初期化にのみ使い、事前の中心には使わない（循環回避）。現 driver の
-`flux_original_log_density`（Normal σ=2/1/5）を差し替える形。
+improper（location, ゼロ点加法不定・`f_b` 負可）；`k` も**デフォルトでは
+improper**（`Flat()`、下記 §5.4 で訂正・再検討済み——箱はオプトイン）。
+fiducial モデルは座標変換（`ctx.centre` / `scales`）と初期化にのみ使い、
+事前の中心には使わない（循環回避）。現 driver の`flux_original_log_density`
+（Normal σ=2/1/5）を差し替える形。
 
 ---
 
@@ -149,12 +150,15 @@ moasarc ではこれを **全部 `Flat` / `LogFlat` に置換**：
 | `log_Fs_ref` | `Normal(·, flux_logfs_prior_scale=2)` | `LogFlat`（物理空間 `Fs_ref`、`-log Fs` が log Jacobian と相殺 → 座標上 flat） |
 | `log_Fs_ratio_i` | `Normal(·, flux_logratio_prior_scale=1)` | `_SourceFluxRatioBlock` の unit Jacobian のみ → 絶対 log flux が全バンド flat-in-log |
 | `Fb_i` / baseline | `Normal(·, flux_baseline_prior_scale=5)` | `Flat`（location、shift 不変、difference photometry で負も許容） |
-| `log_k_i` | `Uniform(log k_min, log k_max)`, `0<k_min<1<k_max` 必須 | 同じ（箱維持）。既存 `priors.Uniform(log k_min, log k_max)`、既定 0.2–5.0（§5.4） |
+| `log_k_i` | `Uniform(log k_min, log k_max)`, `0<k_min<1<k_max` 必須 | `Flat()`（improper）が既定。箱は `photometry(k_bounds=...)` でオプトイン（§5.4で訂正） |
 
 現状の `BayesModel.likelihood("gaussian")` は `Fs_*→LogFlat`, `Fb_*→Flat` まで一致。
-**差分は `log_k_*` を現行の `Flat()`（improper）から `Uniform(log 0.2, log 5.0)`
-（箱付きフラット）に変える**こと（HANDOFF §5：k は箱を維持）。それ以外は
-「MB21333 の弱情報 Normal を持ち込まない」ことをテストで固定するだけ。
+（**訂正・§5.4 参照**：当初は HANDOFF §5 に倣い `log_k_*` を
+`Uniform(log 0.2, log 5.0)` の箱付きにしていたが、GP との縮退はGPの
+amplitude 側の弱情報事前だけで proper 化されると判明したため、**箱はデフォルトを
+外し、`log_k_*` も `Flat()` に戻した**。箱は `photometry(k_bounds=...)` で
+明示的にオプトインするデータセット依存のチューニングとして残す。）
+それ以外は「MB21333 の弱情報 Normal を持ち込まない」ことをテストで固定するだけ。
 
 ---
 
@@ -266,21 +270,46 @@ model.likelihood("gp", kernel="matern32", common_latent=True, source_magnified=F
 `log_density(values)` が上記 logL を返す。`profile` との違いは Fs/Fb を
 解析消去しないこと（GP があると weighted LSQ が閉じない）。
 
-### 5.4 k は箱を維持（HANDOFF §5）
+### 5.4 k はデフォルト improper、箱はオプトイン（HANDOFF §5 からの訂正）
 
-HANDOFF §5：**`k` は箱 `[k_min, k_max]` を維持する**（保険。GP と縮退しやすいので
-flux のような improper 化はしない）。MB21333 は `Uniform(log k_min, log k_max)` で
-`0<k_min<1<k_max` を要求。moasarc も同じく `log_k` に**一様（フラット）密度 + 箱**
-＝ `LogUniform` 相当ではなく「箱内フラット」を採る。実装は `log_k_<ds>` の prior を
-`Uniform(log k_min, log k_max)`（既存 `priors.Uniform`）にするだけ。
-MB21333 既定 `k_min=0.2, k_max=5.0` を踏襲（`Numerics` / `photometry` で調整可）。
-= flux（improper flat）と k（箱付きフラット）で扱いが違う点に注意。
+HANDOFF §5 / MB21333 は `k` を箱 `[k_min, k_max]`（`Uniform(log k_min, log k_max)`,
+`0<k_min<1<k_max`）に固定していた。moasarc も当初これを踏襲したが、以下の再検討を
+経て**デフォルトを外し、`log_k_<ds>` も flux 同様 `Flat()`（improper）にした**：
+
+1. **GP なしの場合**：純粋なガウス尤度で `k` に関する対数尤度は
+   `-N log(k) - (1/(2k^2)) Σ(rᵢ/σᵢ)^2` の形になり、`k→0`・`k→∞` どちらでも
+   `-∞` に発散する単峰関数。MLE は `k^2 = (1/N)Σ(rᵢ/σᵢ)^2` で一意に定まる
+   （分散推定と同じ形）。つまり**尤度自体が `k` を締め上げるので、箱が
+   なくても事後は proper** になる。
+2. **GP ありの場合**：`k` と GP amplitude（`gp_log_amp`）の間に縮退方向が
+   あっても、`gp_log_amp` には既に弱情報 `Normal` 事前が乗っている
+   （§5.3・`gp.py` の `_kernel_priors`）。退化方向に沿って積分すると
+   実質動くのは `gp_log_amp` 側であり、そこに乗っている proper な事前
+   （たとえ弱くても）を可逆な再パラメータ化で引き戻せば、`k` 側が
+   improper でも**同時事後は proper**になる（ガウス積分の平行移動不変性で
+   有限に収束することが確認できる）。
+   - ただし「事後が proper」と「NUTS がそこを効率よく探索できる」は別の話：
+     弱情報 Normal は退化方向にかなり広い谷を残しうるので、実運用で
+     divergence が増えるようなら、その時に初めて `k_bounds` で箱を絞る
+     （= サンプラー幾何のための実務的チューニングであって、propriety の
+     保険ではない、という位置づけに訂正）。
+
+実装：`model.photometry(reference=..., k=True, k_bounds=None, jitter=False)`。
+
+- `k=True`（既定）・`k_bounds=None`（既定）→ `log_k_<ds> ~ Flat()`（improper）。
+- `k=True` かつ `k_bounds=(k_min, k_max)` を明示 → 従来通り
+  `Uniform(log k_min, log k_max)`、`0<k_min<1<k_max` 必須。データセット固有の
+  誤差スケールに依存するチューニングとして扱う（デフォルトにしない）。
+  MB21333 の値を使いたければ `k_bounds=(0.2, 5.0)` を明示すればよい
+  （`photometry.DEFAULT_K_MIN` / `DEFAULT_K_MAX` として残置）。
+- `k=False` → `log_k_<ds>` を一切サンプルしない（`scale=1` 固定）。
+  `k_bounds` と同時指定はエラー。
 
 ### 5.5 任意の追加ノイズ次元：`phi_<ds>`（乗法的 k と加法的フロアの混合角）
 
 `model.photometry(..., jitter=True)` で**オプトイン**（既定 `False`、既存挙動に
-一切影響しない）。動機：`k` だけでは表現できない加法的な誤差フロア（jitter /
-excess noise）を、`k` の箱を壊さずに追加したい。
+一切影響しない）。`k` の on/off・箱の有無（§5.4）とは完全に独立な次元。動機：
+`k` だけでは表現できない加法的な誤差フロア（jitter / excess noise）を追加したい。
 
 素朴に `sigma_eff,i^2 = k^2 sigma_i^2 + S^2` として `S`（加法項）を直接
 サンプルすると `k` と `S` が強く相関する。これを避けるため、各データセット
@@ -301,8 +330,9 @@ sigma_eff,i = k * sqrt(sigma_i^2 + (sigma_star * tan(phi))^2)
 ```
 
 `phi=0` で厳密に今日の `k*sigma_i` に一致する（後方互換の境界確認済み）。
-`k` 自身の箱（§5.4）は変更しない——`phi` は k とは独立な、データセットごとに
-独立な新しい次元として追加する（`phi_I`, `phi_H`, ... が互いに無関係に効く。
+`k` 側の設定（§5.4、on/off・箱の有無いずれも）は変更しない——`phi` は k とは
+独立な、データセットごとに独立な新しい次元として追加する
+（`phi_I`, `phi_H`, ... が互いに無関係に効く。
 複数バンド間で jitter の大きさを共有する必要が出てきた場合は、将来
 `shared=True` のような明示的なオプトインを別途検討する）。
 `sigma_star` は `model.photometry()` 呼び出し時に実データの
