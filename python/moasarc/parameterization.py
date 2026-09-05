@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from .priors import Flat, LogFlat, LogUniform, Normal, Uniform
+from .priors import Flat, LogFlat, LogNormal, LogUniform, Normal, Uniform
 
 
 _PARALLAX_NAMES = ("piEN", "piEE")
@@ -559,6 +559,8 @@ def _prior_initial(prior):
         return 0.5 * (prior.lower + prior.upper)
     if isinstance(prior, LogFlat):
         return 1.0
+    if isinstance(prior, LogNormal):
+        return prior.scale
     if isinstance(prior, Flat):
         return 0.0
     initial = getattr(prior, "initial", None)
@@ -585,6 +587,8 @@ def _scalar_block(parameter):
         return _IntervalBlock(name, prior.lower, prior.upper)
     if isinstance(prior, LogFlat):
         return _LogBlock(name)
+    if isinstance(prior, LogNormal):
+        return _LogBlock(name, center=math.log(prior.scale))
     if isinstance(prior, Flat):
         return _IdentityBlock(name)
 
@@ -657,7 +661,7 @@ def build_parameterization(
             if lower < 0.0 or math.isfinite(upper):
                 raise ValueError(
                     f"source flux {name!r} needs a positive, unbounded prior "
-                    "for the reference-ratio HMC chart; use moasarc.dist.LogFlat()"
+                    "for the reference-ratio HMC chart"
                 )
             if getattr(
                 parameter_by_name[name].prior, "optimizer_transform", "identity"

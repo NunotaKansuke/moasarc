@@ -137,6 +137,72 @@ class Normal(Prior):
         return jnp.where(jnp.isfinite(value), density, -jnp.inf)
 
 
+class LogNormal(Prior):
+    """Normalized log-normal density in the physical variable."""
+
+    optimizer_transform = "log"
+
+    def __init__(self, scale, sigma_log):
+        self.scale = float(scale)
+        self.sigma_log = float(sigma_log)
+        if not math.isfinite(self.scale) or self.scale <= 0.0:
+            raise ValueError("LogNormal scale must be finite and positive")
+        if not math.isfinite(self.sigma_log) or self.sigma_log <= 0.0:
+            raise ValueError("LogNormal sigma_log must be finite and positive")
+        self._log_norm = -math.log(self.sigma_log) - 0.5 * math.log(2.0 * math.pi)
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def initial(self):
+        return self.scale
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value) or value <= 0.0:
+            return float("-inf")
+        z = math.log(value / self.scale) / self.sigma_log
+        return self._log_norm - 0.5 * z * z - math.log(value)
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        valid = jnp.isfinite(value) & (value > 0.0)
+        safe = jnp.where(valid, value, 1.0)
+        z = jnp.log(safe / self.scale) / self.sigma_log
+        density = self._log_norm - 0.5 * z * z - jnp.log(safe)
+        return jnp.where(valid, density, -jnp.inf)
+
+
+class CmdFluxSupport(Prior):
+    """Positive log-coordinate support for a jointly modelled CMD flux.
+
+    This is intentionally not a source-flux prior: its zero log-density only
+    declares the positive, unbounded physical variable needed by the
+    reference/ratio sampler chart.  A ``joint_cmd`` Galactic provider supplies
+    the normalized source density and flux-to-magnitude Jacobian instead.
+    """
+
+    optimizer_transform = "log"
+    galactic_cmd_support = True
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def initial(self):
+        return 1.0
+
+    def log_prob(self, value):
+        value = float(value)
+        return 0.0 if math.isfinite(value) and value > 0.0 else float("-inf")
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        valid = jnp.isfinite(value) & (value > 0.0)
+        return jnp.where(valid, 0.0, -jnp.inf)
+
+
 class LogUniform(Prior):
     """Jeffreys density on a positive interval, sampled in log coordinates."""
 
@@ -175,4 +241,4 @@ class LogUniform(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
-__all__ = ["Prior", "Flat", "LogFlat", "Uniform", "Normal", "LogUniform"]
+__all__ = ["Prior", "Flat", "LogFlat", "LogNormal", "CmdFluxSupport", "Uniform", "Normal", "LogUniform"]

@@ -364,15 +364,210 @@ parameters perturbed in log space. A case with no adjacent stable pair is
 classified `NONSMOOTH_OR_UNRESOLVED`, not silently omitted. Caustic contact is
 reported separately from numerical branch inconsistency.
 
-## 11. Prior boundary owned by E06
+## 11. Prior and Galactic-provider contract (E06)
 
-M1 integration ultimately requires a proper posterior. The current unbounded
-`LogFlat` source-flux prior can make the joint Gaussian posterior improper as
-`Fs -> 0`. E01 records that blocker only. E06 must choose and test an explicit
-proper synthetic prior for M1 validation and separately record any unresolved
-event-specific prior, GAPMOE measure, normalisation, and double-counting
-questions. This contract does not invent a production source-flux, CMD,
-noise-scale, Galactic, or event-rate prior.
+### 11.1 Measures and ownership
+
+Every factor must declare the measure with respect to which its density is
+defined. MOASARC owns only the map from its sampler coordinates `z` to the
+sampled physical variables `theta` and adds
+`log |d theta / d z|` once. A one-dimensional prior supplied through
+`model.prior(name, prior)` is a density in the named physical variable. A
+GAPMOE provider owns its transformation from the ordered light-curve variables
+to `(ML, DL, DS, mu_N, mu_E)` and adds that physical-model Jacobian once.
+Neither side may reproduce the other's Jacobian.
+
+For a source flux represented internally by `y=log(Fs)`, for example,
+
+```text
+log target(y) = log p_phys(Fs=exp(y)) + y + all non-prior factors.
+```
+
+The `+y` is the MOASARC sampler-chart Jacobian. It is not part of a GAPMOE
+event-rate or CMD factor. The current source-flux ratio chart has determinant
+`product_b Fs_b`; the same rule applies jointly and the determinant is added
+once, independent of which dataset is the reference.
+
+GAPMOE's public meanings are distinct:
+
+- `log_density(..., magnitudes=...)` is the event density conditional on the
+  supplied CMD location, `log p(event | CMD)`. It excludes the marginal CMD
+  density and is only a factor as a function of flux. A separate proper source
+  flux prior is required and no flux-to-magnitude Jacobian is added here.
+- `log_joint_density(..., magnitudes=...)` includes the source CMD density,
+  `log p(event, CMD)`. When it is used as a density over sampled physical
+  source fluxes, the adapter must add the physical calibration Jacobian. For
+  `m_b = ZP_b - 2.5 log10(Fs_b/F_unit,b)`, this is
+  `sum_b[log(2.5/log(10)) - log(Fs_b)]`, followed by the unit-determinant map
+  from the two independent named magnitudes to
+  `(reference_magnitude, blue-red)`. No independent CMD/Fs prior may then be
+  added for those two degrees of freedom.
+
+The M1 joint-CMD route requires exactly two independent calibrated source
+magnitudes and requires the reference band to equal either the blue or red
+colour band. If all three names are distinct, the CMD chart has only two
+coordinates and its map from three fluxes is not invertible; the remaining
+flux degree of freedom needs an explicit proper conditional model and is not
+supported by this M1 adapter. Additional datasets in the same band likewise
+need an explicit cross-calibration/colour relation or their own proper Fs
+prior. Dataset labels must never be assumed to be photometric band names.
+
+The provider is the sole owner of its `include_event_rate` choice. Its metadata
+must state whether the factor is present; MOASARC and user factors must not add
+it again. The same exclusivity applies to source information:
+
+- the **conditional route** uses GAPMOE `log_density`, an explicit proper Fs
+  prior, and at most one externally calibrated surface-brightness relation;
+- the **joint-CMD route** uses GAPMOE `log_joint_density` plus the calibration
+  Jacobian. If `theta_star_mas` is included through GAPMOE's CMD radius moments,
+  MOASARC must not also add its `StellarModel.surface_brightness` conditional.
+
+A hybrid that multiplies a GAPMOE CMD-derived theta-star density by the current
+surface-brightness relation is rejected until an explicit latent-star
+generative model shows that the two terms are conditionally independent.
+GAPMOE currently returns its theta-star conditional as a density with respect
+to `d log(theta_star)`. The adapter must declare that measure and either
+convert it to physical `d theta_star` by subtracting `log(theta_star)`, or use
+the existing internal `LogFlat` support measure to cancel MOASARC's positive
+log-chart Jacobian. It must do exactly one of these; the provider term plus the
+sampler chart must reduce to the normalized density in `log(theta_star)`.
+
+### 11.2 Proper synthetic photometric prior
+
+M1 validation uses normalized synthetic flux units, with the generated source
+flux `F0_b=1` in each band. It is a test model, not a production event default:
+
+```text
+log(Fs_b/F0_b) ~ Normal(0, 1)       with density relative to dFs_b
+Fb_b/F0_b      ~ Normal(0, 5)
+log_k_b        = 0                  (fixed; quoted data errors are used)
+```
+
+Thus the physical Fs prior is log-normal and includes `-log(Fs_b)`. In log-Fs
+sampler coordinates this cancels only the chart Jacobian, leaving a normalized
+Normal density. The target must tend to `-infinity` as `Fs -> 0`; it must not
+approach a constant plateau. Negative blend flux remains allowed but proper.
+All seven light-curve parameters also require explicit proper priors in the E08
+synthetic model; the engine fixture values are not implicit prior centres.
+
+For the proposed `LogNormal(scale, sigma_log)`, with
+`z=log(value/scale)/sigma_log`, the exact physical density is
+
+```text
+log p(value) = -0.5*z^2 - log(sigma_log*sqrt(2*pi)) - log(value), value > 0.
+```
+
+`scale` and `sigma_log` must be finite and positive, and invalid support returns
+`-infinity` without a NaN intermediate or gradient.
+
+MOASARC must provide a normalized log-normal physical prior (or an exactly
+equivalent custom prior), and joint Gaussian assembly must not silently fill a
+missing `Fs`, `Fb`, or noise-scale prior with `LogFlat` or `Flat`. A user must
+declare each parameter or fix it. Event-specific calibrated magnitude priors,
+blend priors, outlier/noise models, extinction, and zero points remain
+unresolved user inputs; E06 intentionally defines no production defaults.
+
+The deterministic E06 fixture records the current counterexample. With its
+three-point Gaussian likelihood and `Fb=2`, the current `LogFlat` target in
+log-Fs coordinates is `-3.2568155955` at `log Fs=-20` and
+`-3.2568155996` at `-100`, with gradients tending to zero. Under the M1
+log-normal prior the corresponding values are `-204.1757541287` and
+`-5004.1757541328`, and the gradients point back toward finite flux. The
+post-change test must also verify normalization in physical Fs and equality of
+the physical-prior-plus-chart result to a standard Normal density in log Fs.
+
+### 11.3 Provider names, context, and units
+
+A MOASARC-facing provider exposes an immutable ordered `names` tuple and a pure
+JAX `log_density(values)` method. `names` contains every sampled or fixed model
+value read by the provider, including dynamic `theta_star` and source-flux
+labels. Packing into GAPMOE's `theta` is strictly
+`[values[name] for name in param_type.names]`; it must never reuse the E01
+seven-vector positionally. Duplicate, missing, or extra semantic aliases fail
+at compile time. Static event configuration is immutable provider metadata,
+while dynamic context is constructed from declared names.
+
+The required unit contract is:
+
+| quantity | unit / convention |
+| --- | --- |
+| `t0`, `tE` | MOASARC event time coordinate and days |
+| `u0`, `rho`, `piEN`, `piEE`, `q`, `s` | dimensionless |
+| `alpha` | radians, E01 trajectory convention |
+| `DL`, `DS` | kpc |
+| `theta_star` / GAPMOE `thS`, `thetaE` | mas |
+| `ML` | solar masses |
+| `mu_N`, `mu_E`, `mu` | mas/yr, GAPMOE sky convention |
+| `vEarth` | `(N,E)` in AU/yr at the declared reference epoch |
+| `Fs_*`, `Fb_*` | the matching `LightCurveData` flux unit |
+| magnitudes | named apparent magnitudes with explicit zero point, flux unit, extinction convention, and band map |
+
+For M1 static/no-parallax source-conditioned histograms, GAPMOE currently
+requires sampled distance (`distance="sample"`): its ordered core names are
+`(t0,tE,u0,rho,DL,DS)` and dynamic context requires `thS=theta_star` in mas.
+The source-flux names needed for magnitude calibration and `theta_star` are
+additional provider requirements. Unconditioned distance-marginalized use has
+core names `(t0,tE,u0,rho)`. Parallax routes additionally require
+`(piEN,piEE)` and immutable `vEarth`; these are outside M1.
+
+GAPMOE does not currently supply priors for M1 `alpha`, `s`, `q`, `Fs_*`,
+`Fb_*`, or `log_k_*`. MOASARC must declare them separately unless an explicit
+future provider capability says it owns one. Sampled limb-darkening
+coefficients, parallax, lens orbital motion, xallarap, binary sources, triple
+lenses, GP/student-t noise, and source-selection uncertainty are unsupported by
+the M1 target. Fixed `c,d` are engine configuration, not inferred variables.
+
+### 11.4 Differentiable histogram acceptance
+
+The pinned GAPMOE `2bc90df` nearest-pair murel lookup is not acceptable when
+`DL` or `DS` is sampled. The deterministic fixture gives, at `DL=.25 kpc` and
+`mu=5 mas/yr`, `p_mu=.0112` just below `DS=1 kpc` and `.0097` just above it,
+while both reverse-mode distance gradients are zero. A provider must reject
+this capability combination at compile time until a smooth path is selected.
+Nearest lookup remains permissible when all affected distances are fixed or
+integrated out and no sampled coordinate crosses the pair boundary.
+
+The first accepted smooth implementation is a convex, available-corner
+interpolation of the normalized conditional murel marginals, extended to
+source-group histograms. Invalid triangular-grid corners receive zero weight
+and the remaining non-negative corner weights are renormalized. Source-group
+weights are also a normalized non-negative mixture. Interpolating raw log
+densities without explicit renormalization is not accepted. The existing
+product-of-marginals semantics is retained for M1; changing the mu/phi
+dependence is a separate prior change.
+
+Acceptance uses the raw histogram tables, not two wrappers around the same new
+kernel:
+
+1. all evaluated murel densities are non-negative (allowing only roundoff down
+   to `-1e-14`) and all interior value/forward/reverse gradients are finite;
+2. independent quadrature gives `abs(integral-1) <= 5e-3` separately for mu
+   and phi at every available pair centre, cell midpoint, each source-group
+   basis vector with non-zero mass, and fixed mixed weights; a zero-mass group
+   remains identically zero and is reported rather than divided by zero;
+3. at every original pair centre the smooth evaluator matches the pinned
+   nearest evaluator on the fixture evaluation grid with
+   `rtol=3e-6, atol=1e-12`;
+4. across every interior distance-cell boundary, probes displaced by
+   `1e-8` times the local grid spacing differ by at most
+   `1e-6*max(1,abs(p_left),abs(p_right))`;
+5. the distance-prior-weighted total-variation change from the pinned nearest
+   distribution, reported separately for mu and phi and for every source
+   group, is at most `0.05` on average and `0.15` at the 95th percentile.
+   These are M1 change-budget thresholds, not claims that nearest interpolation
+   is physical truth. Exceeding either threshold requires a new scientific
+   decision rather than loosening it;
+6. after integrating over mu and phi, the `(ML,DL,DS)` marginal changes by no
+   more than the `5e-3` quadrature budget. E08 must separately report the
+   posterior sensitivity of physical summaries.
+
+CMD bilinear interpolation must make denominators safe before division. For an
+out-of-range component, intermediate arithmetic, value/JVP, and reverse AD
+must remain finite; the public density is exactly zero with zero derivative.
+Log-density callers must take `log` only after replacing invalid zero operands
+by a finite safe value, then return `-infinity` for invalid support. The fixture
+counterexample `reference=-.1,color=.5` must change from `(0, NaN)` to
+`(0, 0)` without changing the in-range values/gradients at `reference=0,.1`.
 
 ## 12. Definition of contract completion
 

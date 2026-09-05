@@ -1,0 +1,141 @@
+import jax
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from types import SimpleNamespace
+
+import moasarc
+from moasarc.galactic import _GalacticPriorTerm
+
+
+class _Provider:
+    names = ("theta_star", "Fs_V", "Fs_I")
+
+    def __init__(self, *, mode="joint_cmd", interpolation="bilinear", sampled_distance=True):
+        self._mode = mode
+        self._interpolation = interpolation
+        self._sampled_distance = sampled_distance
+
+    def metadata(self):
+        result = {
+            "mode": self._mode,
+            "include_event_rate": True,
+            "theta_star_owned": self._mode == "joint_cmd",
+            "murel_interpolation": self._interpolation,
+            "sampled_distance": self._sampled_distance,
+            "units": {"theta_star": "mas", "Fs_V": "flux", "Fs_I": "flux"},
+        }
+        if self._mode == "joint_cmd":
+            result["calibration"] = {
+                "bands": {
+                    "V": {"flux_name": "Fs_V", "zero_point": 25.0, "flux_unit": 1.0, "extinction_convention": "apparent"},
+                    "I": {"flux_name": "Fs_I", "zero_point": 24.0, "flux_unit": 1.0, "extinction_convention": "apparent"},
+                },
+                "reference_band": "I", "color_bands": ("V", "I"),
+            }
+        return result
+
+    def log_density(self, values):
+        return -0.5 * values["theta_star"] ** 2
+
+
+def _joint_model(source_prior):
+    event = moasarc.Event("joint")
+    event.add(moasarc.LightCurveData(np.array([0.0, 0.1]), np.ones(2), np.ones(2), name="V"))
+    event.add(moasarc.LightCurveData(np.array([0.0, 0.1]), np.ones(2), np.ones(2), name="I"))
+    model = moasarc.BayesModel(event=event, engine="vbm")
+    for name, value in {"t0": 0.0, "tE": 1.0, "u0": 0.1, "alpha": 0.2, "s": 1.0, "q": 0.1, "rho": 0.01}.items():
+        model.fixed(name, value)
+    model.photometry(reference="I")
+    model.prior("Fs_V", source_prior)
+    model.prior("Fs_I", source_prior)
+    for dataset in ("V", "I"):
+        model.prior(f"Fb_{dataset}", moasarc.Normal(0.0, 1.0))
+        model.fixed(f"log_k_{dataset}", 0.0)
+    model.galactic_prior(_Provider())
+    model.theta_star(provider_owned=True)
+    # The compile-time Galactic ownership check is independent of a native
+    # magnification engine.  A minimal already-assembled Gaussian marker keeps
+    # this test runnable in the contract-only checkout.
+    model._pending_light_curve = SimpleNamespace(likelihood="gaussian")
+    model._likelihood_configured = True
+    model._source_flux_chart = {"reference": "Fs_I", "names": ("Fs_V", "Fs_I")}
+    return model
+
+
+def test_joint_cmd_requires_neutral_cmd_flux_support_not_independent_prior():
+    with pytest.raises(ValueError, match="independent Fs/CMD prior: Fs_I, Fs_V"):
+        _joint_model(moasarc.LogNormal(1.0, 1.0)).compile(jit=False)
+
+    target = _joint_model(moasarc.CmdFluxSupport()).compile(jit=False)
+    assert "galactic_prior" in target.metadata()["terms"]
+    assert "theta_star_relation" not in target.metadata()["terms"]
+
+
+def test_provider_normalizes_smooth_alias_and_rejects_sampled_nearest():
+    term = _GalacticPriorTerm(_Provider(interpolation="smooth"))
+    assert term.provider_metadata["murel_interpolation"] == "bilinear"
+    with pytest.raises(ValueError, match="bilinear murel"):
+        _GalacticPriorTerm(_Provider(interpolation="nearest", sampled_distance=True))
+    # Marginalized distances do not cross an interpolation pair boundary.
+    _GalacticPriorTerm(_Provider(interpolation="nearest", sampled_distance=False))
+
+
+def test_provider_rejects_unknown_units_and_non_square_cmd_map():
+    class BadUnit(_Provider):
+        def metadata(self):
+            result = super().metadata()
+            result["units"]["theta_star"] = "furlong"
+            return result
+
+    with pytest.raises(ValueError, match="unknown unit"):
+        _GalacticPriorTerm(BadUnit())
+
+    class ThreeFlux(_Provider):
+        names = ("theta_star", "Fs_V", "Fs_I", "Fs_R")
+
+        def metadata(self):
+            result = super().metadata()
+            result["units"]["Fs_R"] = "flux"
+            result["calibration"]["bands"]["R"] = {
+                "flux_name": "Fs_R", "zero_point": 23.0,
+                "flux_unit": 1.0, "extinction_convention": "apparent",
+            }
+            return result
+
+    with pytest.raises(ValueError, match="exactly two CMD bands"):
+        _GalacticPriorTerm(ThreeFlux())
+
+
+def test_provider_term_has_finite_reverse_gradient_in_named_values():
+    term = _GalacticPriorTerm(_Provider())
+    derivative = jax.grad(
+        lambda theta: term.log_density({"theta_star": theta, "Fs_V": 1.0, "Fs_I": 1.0})
+    )(jnp.asarray(0.3))
+    assert float(derivative) == pytest.approx(-0.3)
+
+
+def test_conditional_provider_cannot_claim_theta_star_ownership():
+    class InvalidConditionalOwner(_Provider):
+        def __init__(self):
+            super().__init__(mode="conditional", sampled_distance=False)
+
+        def metadata(self):
+            result = super().metadata()
+            result["theta_star_owned"] = True
+            return result
+
+    event = moasarc.Event("conditional-owner")
+    event.add(moasarc.LightCurveData(np.array([0.0]), np.ones(1), np.ones(1), name="I"))
+    model = moasarc.BayesModel(event=event)
+    model.photometry(reference="I")
+    model.prior("Fs_I", moasarc.LogNormal(1.0, 1.0))
+    model.prior("Fb_I", moasarc.Normal(0.0, 1.0))
+    model.fixed("log_k_I", 0.0)
+    model.galactic_prior(InvalidConditionalOwner())
+    model.theta_star(provider_owned=True)
+    model._pending_light_curve = SimpleNamespace(likelihood="gaussian")
+    model._source_flux_chart = {"reference": "Fs_I", "names": ("Fs_I",)}
+    with pytest.raises(ValueError, match="only for a joint_cmd"):
+        model.compile(jit=False)

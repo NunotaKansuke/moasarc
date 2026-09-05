@@ -5,9 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .priors import Flat
-
-
 @dataclass(frozen=True)
 class _SourcePhotometry:
     """Internal source-flux configuration selected by ``BayesModel.photometry``."""
@@ -35,11 +32,11 @@ class _SourcePhotometry:
 class _PhotometricNoise:
     """Internal residual error model layered on fixed data renormalization.
 
-    The public model does not expose this object.  Joint models use ``Flat``
-    on ``log(k)`` by default; profile models construct the fixed-scale variant.
+    The public model does not expose this object. Joint models require every
+    ``log(k)`` to be explicitly fixed or assigned a prior.
     """
 
-    scale_prior: Any = field(default_factory=Flat)
+    scale_prior: Any = None
 
     def required_parameters(self, dataset_names):
         names = []
@@ -47,13 +44,6 @@ class _PhotometricNoise:
             if self.scale_prior is not None:
                 names.append(f"log_k_{dataset}")
         return tuple(names)
-
-    def register(self, model, dataset_names):
-        for dataset in dataset_names:
-            if self.scale_prior is not None:
-                name = f"log_k_{dataset}"
-                if name not in model.param_names and name not in model._fixed:
-                    model.prior(name, self.scale_prior)
 
     def error(self, data, values):
         import jax.numpy as jnp
@@ -66,7 +56,7 @@ class _PhotometricNoise:
 
     def metadata(self):
         return {
-            "scale": self.scale_prior is not None,
+            "scale": "explicit",
         }
 
 
