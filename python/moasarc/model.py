@@ -166,7 +166,9 @@ class BayesModel:
         source.validate(names)
         self._photometry_spec = {
             "source": source,
-            "noise": _PhotometricNoise(),
+            # Marker: Gaussian assembly consumes explicit log_k parameters;
+            # unlike the profile route it must not silently create a prior.
+            "noise": _PhotometricNoise(scale_prior="explicit"),
         }
         return self
 

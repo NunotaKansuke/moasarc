@@ -13,6 +13,14 @@ PARAMETERS = {
 }
 
 
+def _declare_m1_photometry(model):
+    """Explicit proper synthetic priors required by E06 joint photometry."""
+    for dataset in model.dataset_names:
+        model.prior(f"Fs_{dataset}", moasarc.LogNormal(1.0, 1.0))
+        model.prior(f"Fb_{dataset}", moasarc.Normal(0.0, 5.0))
+        model.fixed(f"log_k_{dataset}", 0.0)
+
+
 def test_engine_selection_is_simple_and_frozen_by_source_profile():
     assert moasarc.Engine().resolve() == "vbm"
     assert moasarc.Engine().resolve(moasarc.LimbDarkening.linear(0.4)) == "lcbinint"
@@ -88,6 +96,7 @@ def test_joint_gaussian_selects_engines_and_uses_reference_flux_ratios():
             if name != "t0":
                 model.fixed(name, value)
         model.photometry(reference="I")
+        _declare_m1_photometry(model)
         component = model.likelihood("gaussian")
     except ModuleNotFoundError as error:
         pytest.skip(str(error))
@@ -105,18 +114,14 @@ def test_joint_gaussian_selects_engines_and_uses_reference_flux_ratios():
     assert target.check_gradients().finite
 
 
-def test_joint_defaults_match_scale_invariant_flux_and_error_priors():
+def test_joint_gaussian_refuses_implicit_flux_and_error_priors():
     data = moasarc.LightCurveData(
         np.linspace(-0.1, 0.1, 4), np.ones(4), np.full(4, 0.03), name="I"
     )
     model = moasarc.BayesModel(data=data, engine="vbm")
     model.photometry(reference="I")
-    model.likelihood("gaussian")
-
-    priors = {parameter.name: parameter.prior for parameter in model._parameters}
-    assert isinstance(priors["Fs_I"], moasarc.dist.LogFlat)
-    assert isinstance(priors["Fb_I"], moasarc.dist.Flat)
-    assert isinstance(priors["log_k_I"], moasarc.dist.Flat)
+    with pytest.raises(ValueError, match=r"Fs_I, Fb_I, log_k_I"):
+        model.likelihood("gaussian")
 
     assert not hasattr(moasarc, "PhotometricNoise")
     assert not hasattr(moasarc, "SourcePhotometry")
@@ -146,6 +151,7 @@ def test_profile_likelihood_is_differentiable_without_flux_parameters():
     for name, value in PARAMETERS.items():
         joint.fixed(name, value)
     joint.photometry(reference="I")
+    _declare_m1_photometry(joint)
     joint.likelihood("gaussian")
     target = joint.compile()
     initial = target.decode(target.initial_position)
@@ -177,6 +183,7 @@ def test_initial_values_drive_the_joint_flux_fit_used_for_hmc_initialization():
         if name != "t0":
             model.fixed(name, value)
     model.photometry(reference="MOA_Red")
+    _declare_m1_photometry(model)
     model.likelihood("gaussian")
 
     target = model.compile(initial_values={"t0": fiducial["t0"]})
@@ -215,13 +222,14 @@ def test_microlensing_predictions_are_available_without_a_bayesian_likelihood():
     assert model.engine_diagnostics()["engines"] == {"I": "vbm"}
 
 
-def test_photometry_registers_default_error_scale_and_conditional_theta_star():
+def test_photometry_uses_explicit_fixed_error_scale_and_conditional_theta_star():
     times = np.linspace(-0.1, 0.1, 4)
     data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
     model = moasarc.BayesModel(data=data, engine="vbm")
     for name, value in PARAMETERS.items():
         model.fixed(name, value)
     model.photometry(reference="I")
+    _declare_m1_photometry(model)
 
     @model.theta_star
     def theta_star(source_flux):
@@ -229,7 +237,7 @@ def test_photometry_registers_default_error_scale_and_conditional_theta_star():
 
     model.likelihood("gaussian")
     target = model.compile()
-    assert "log_k_I" in target.physical_names
+    assert "log_k_I" not in target.physical_names
     values = target.decode(target.initial_position)
     assert "theta_star" in target.physical_names
     assert values["theta_star"] == pytest.approx(float(values["Fs_I"]))
@@ -295,6 +303,12 @@ def test_galactic_prior_activates_joint_physical_route():
     class GalacticPrior:
         names = ("DS",)
 
+        def metadata(self):
+            return {
+                "mode": "conditional", "include_event_rate": True,
+                "murel_interpolation": "none", "units": {"DS": "kpc"},
+            }
+
         def log_density(self, values):
             return -0.5 * ((values["DS"] - 8.0) / 1.0) ** 2
 
@@ -308,6 +322,7 @@ def test_galactic_prior_activates_joint_physical_route():
     # The physical route can be declared before photometry and theta_star.
     model.galactic_prior(GalacticPrior())
     model.photometry(reference="I")
+    _declare_m1_photometry(model)
 
     @model.theta_star
     def theta_star(source_flux):
@@ -324,6 +339,12 @@ def test_galactic_prior_requires_theta_star_and_joint_photometry():
     class GalacticPrior:
         names = ("DS",)
 
+        def metadata(self):
+            return {
+                "mode": "conditional", "include_event_rate": True,
+                "murel_interpolation": "none", "units": {"DS": "kpc"},
+            }
+
         def log_density(self, values):
             return -0.5 * (values["DS"] - 8.0) ** 2
 
@@ -333,6 +354,7 @@ def test_galactic_prior_requires_theta_star_and_joint_photometry():
     model.prior("DS", moasarc.dist.Normal(8.0, 1.0))
     model.galactic_prior(GalacticPrior())
     model.photometry(reference="I")
+    _declare_m1_photometry(model)
     model.likelihood("gaussian")
     with pytest.raises(ValueError, match="theta_star"):
         model.compile()

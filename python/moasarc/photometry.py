@@ -49,7 +49,8 @@ class _PhotometricNoise:
         import jax.numpy as jnp
 
         scale = jnp.asarray(1.0, dtype=jnp.float64)
-        scale = jnp.exp(values[f"log_k_{data.name}"])
+        if self.scale_prior is not None:
+            scale = jnp.exp(values[f"log_k_{data.name}"])
         fixed = jnp.asarray(data.effective_flux_err, dtype=jnp.float64)
         return scale * fixed
 
