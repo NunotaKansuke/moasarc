@@ -114,3 +114,28 @@ def test_provider_term_has_finite_reverse_gradient_in_named_values():
         lambda theta: term.log_density({"theta_star": theta, "Fs_V": 1.0, "Fs_I": 1.0})
     )(jnp.asarray(0.3))
     assert float(derivative) == pytest.approx(-0.3)
+
+
+def test_conditional_provider_cannot_claim_theta_star_ownership():
+    class InvalidConditionalOwner(_Provider):
+        def __init__(self):
+            super().__init__(mode="conditional", sampled_distance=False)
+
+        def metadata(self):
+            result = super().metadata()
+            result["theta_star_owned"] = True
+            return result
+
+    event = moasarc.Event("conditional-owner")
+    event.add(moasarc.LightCurveData(np.array([0.0]), np.ones(1), np.ones(1), name="I"))
+    model = moasarc.BayesModel(event=event)
+    model.photometry(reference="I")
+    model.prior("Fs_I", moasarc.LogNormal(1.0, 1.0))
+    model.prior("Fb_I", moasarc.Normal(0.0, 1.0))
+    model.fixed("log_k_I", 0.0)
+    model.galactic_prior(InvalidConditionalOwner())
+    model.theta_star(provider_owned=True)
+    model._pending_light_curve = SimpleNamespace(likelihood="gaussian")
+    model._source_flux_chart = {"reference": "Fs_I", "names": ("Fs_I",)}
+    with pytest.raises(ValueError, match="only for a joint_cmd"):
+        model.compile(jit=False)

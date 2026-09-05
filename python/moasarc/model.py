@@ -367,6 +367,10 @@ class BayesModel:
             return
         provider_meta = self._galactic_prior_term.provider_metadata
         provider_owns_theta = bool(provider_meta.get("theta_star_owned", False))
+        if provider_owns_theta and provider_meta["mode"] != "joint_cmd":
+            raise ValueError(
+                "theta_star_owned is valid only for a joint_cmd Galactic provider"
+            )
         if not self._theta_star_configured:
             raise ValueError("galactic_prior requires theta_star configuration")
         if provider_owns_theta and not getattr(self, "_theta_star_provider_owned", False):
