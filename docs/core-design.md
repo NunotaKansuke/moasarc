@@ -330,6 +330,24 @@ moasarc 側の対応：
   同時関数であり `model.prior()` の 1 パラメータ 1 事前分布という
   declarative な枠組みでは表現できないため（必要なら `sigma` を十分
   小さく選ぶなど、ペナルティなしで済む prior を選ぶ想定）。
+- **既知の特異点（`e2=0.0` 厳密値）:** `eccentricity_chart` のモードに
+  関わらず、物理的な離心率ベクトルの `e2` 成分がちょうど `0.0`（`e1` は
+  任意）になる点は、勾配が NaN になる真の座標特異点。理由：
+  `_lom_kepler_rates_from_q_chart` の
+  `v0 = speed*(one_plus_e1*t_hat - e2*r_hat)` では `e2` は基準時刻
+  `t_ref` における動径方向速度の係数そのもの——`e2=0` は `t_ref` が
+  近点／遠点通過の瞬間であることの物理的な必要十分条件であり、そこでは
+  離心近点角が厳密に `0` か `π` になる。VBM 側の Kepler 軌道計算
+  （`autodiff_vbm/_orbital.py: kepler_trajectory`）はこれを
+  `arccos` で再計算しており、その引数がちょうど `±1` に乗るため
+  微分が発散し、連鎖律で `0×∞=NaN` になる（`e2=1e-6` 等の微小非零値
+  では通常通り有限）。MB21333 driver 自身の `_kepler_v0` も同一の式
+  構造を持つため、これは moasarc の移植バグではなく driver 由来の
+  物理的特異点であり、`uniform_e`/root-e の写像式を直しても解消しない。
+  HMC の連続サンプリングが `e2=0.0` を厳密に踏む確率は測度ゼロなので
+  通常運用への実害はないが、**`e1,e2`（`"direct"` モードでは物理的な
+  離心率ベクトル自体）を手動で初期化・`model.fixed()` する際に `e2=0.0`
+  ちょうどを選ばないこと**。
 - `_VbmCurve` は `parallax=True` のとき `Event.sky`（`SkyCoord`）から
   VBM の `"hr:mn:sc deg:pr:sc"` 座標文字列を組み立てて
   `SetObjectCoordinates` に渡し、`t0_par_fixed=1, t0_par=t_ref`

@@ -289,6 +289,29 @@ def _lom_kepler_rates_from_q_chart(
     At ``e1_raw = e2_raw = 0`` this reduces exactly to
     :func:`_lom_rates_from_q_chart` for the same ``q1, q2`` (verified in
     ``tests/test_lightcurve.py``).
+
+    WARNING -- ``e2 = 0.0`` exactly is a genuine physical coordinate
+    singularity, for every ``eccentricity_chart`` mode (including
+    ``"direct"``): below, ``e2`` is literally the coefficient of the radial
+    (``r_hat``) component of the instantaneous velocity ``v0`` at the
+    reference epoch. ``e2 = 0`` therefore means ``v0`` is purely tangential
+    at ``t_ref``, which is the exact geometric definition of periapsis or
+    apoapsis passage -- and downstream VBM Kepler-trajectory code
+    (``autodiff_vbm/_orbital.py``) recomputes the eccentric anomaly there as
+    ``arccos`` of a quantity that lands exactly on its +-1 boundary, whose
+    derivative diverges, giving a NaN gradient (not just a large one) at
+    that exact floating-point value. This is inherited from MB21333's own
+    ``_kepler_v0`` chart (identical ``speed*(one_plus_e1*t_hat - e2*r_hat)``
+    structure), not a moasarc porting bug, and is unrelated to the
+    ``uniform_e``/root-e squash formula -- it is not fixable by changing
+    :func:`_kepler_squash_evec`. It is not a continuous blow-up (gradients
+    at tiny nonzero ``e2``, e.g. ``1e-6``, are finite and normal-magnitude);
+    it only bites at the literal exact value. Never initialize or
+    ``model.fixed()`` ``e1, e2`` (or, for ``"direct"``, the physical
+    eccentricity vector itself) at a point with ``e2 = 0.0`` exactly under
+    ``orbital_motion="kepler"``. In practice this is not a concern for
+    ordinary continuous HMC sampling (hitting ``e2 = 0`` exactly has measure
+    zero), only for manual/debug initialization.
     """
 
     import jax.numpy as jnp
