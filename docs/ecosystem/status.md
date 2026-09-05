@@ -1,0 +1,24 @@
+# Ecosystem execution status
+
+| ID | State | Owner / model | Worktree | Base SHA | Result SHA | Dependencies | Verification | Next action |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| E00 | verified-local | Terra / medium | `/rogue1_8/nunota/moasarc-ecosystem/tasks/E00/moasarc` | `2a886d6b992a80017f36d8bbb7e87718eca5fbb1` | pending local commit | none | [baseline log](../../../../../artifacts/e00-baseline.log), [import log](../../../../../artifacts/e00-import-provenance.log) | Commit, then locally merge only into `eco-system/integration`. |
+| E01 | todo | Sol / high then Terra / medium | not created | pending E00 integration | — | E00 | — | Establish the value/JVP, coordinate, error, failure and batch contract. |
+| E02 | todo | Terra / medium | not created | `lcbinint` `10504ce971c98c11d7b8630200e7be5ef185b9b1` | — | E00 | — | Use the algebraic-boundary base only; see `tasks/E02.md`. |
+| E03–E08 | todo | per playbook | not created | pending dependencies | — | see playbook | — | Do not start automatically from E00. |
+
+## E00 evidence
+
+The first MOASARC baseline in the dedicated environment was `20 passed, 7
+failed`: all failures were the explicit autodiff-vbm error that its native FFI
+had not yet been built.  The documented native build entry point was then run
+in the isolated autodiff-vbm checkout.  Repeating the same baseline produced
+`27 passed`; the four package imports and the autodiff-vbm native import also
+succeeded.  This is environment bootstrap evidence, not numerical acceptance.
+
+The `lcbinint` editable build initially failed before `GSL_ROOT` was set.
+It succeeded with `GSL_ROOT` and `CMAKE_PREFIX_PATH` set to
+`/rogue1_8/nunota/local/gsl`; the installed extension links to that GSL.
+
+The original checkouts remain untouched.  Their observed dirty states and the
+verified clean integration worktrees are retained in `ecosystem-lock.json`.
