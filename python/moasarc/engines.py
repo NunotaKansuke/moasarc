@@ -220,6 +220,68 @@ def _lom_rates_from_q_chart(*, theta_star, rho, pi_en, pi_ee, ds, s, q1, q2):
     return w1, w2, w3
 
 
+def _lom_kepler_rates_from_q_chart(
+    *, theta_star, rho, pi_en, pi_ee, ds, s, alpha, q1, q2, e1_raw, e2_raw
+):
+    """Eccentric-LOM chart (MB21333's ``_kepler_natural5``).
+
+    Anchors an in-plane eccentricity vector on top of the circular q-chart's
+    instantaneous state at the reference epoch. ``e1_raw, e2_raw`` are
+    unconstrained sampler coordinates (again an ordinary ``Normal(0, sigma)``
+    prior, no box); MB21333's "thermal" squash maps them onto the open
+    eccentricity disk (``e1_raw = e2_raw = 0`` <=> circular, ``|a| -> inf``
+    <=> the ``|e_vec| = 1`` wall). Returns VBM's ``(w1, w2, w3, szs, ar)``
+    Kepler quintuple, computed in closed form (no time propagation): ``ar =
+    a / |r0| = (1 + e1) / (1 - e1**2 - e2**2)``.
+
+    At ``e1_raw = e2_raw = 0`` this reduces exactly to
+    :func:`_lom_rates_from_q_chart` for the same ``q1, q2`` (verified in
+    ``tests/test_lightcurve.py``).
+    """
+
+    import jax.numpy as jnp
+
+    theta_e = theta_star / rho
+    pi_e = jnp.hypot(pi_en, pi_ee)
+    ml = theta_e / _KAPPA_MAS_PER_MSUN / pi_e
+    orbital_scale = pi_e + 1.0 / (ds * theta_e)
+    rate_squared = orbital_scale**3 * ml * _GAUSS_K_SQUARED / s**3
+    omega0 = jnp.sqrt(rate_squared)
+    x = -q1 / omega0
+
+    g1, g2, g3 = _lom_rates_from_q_chart(
+        theta_star=theta_star, rho=rho, pi_en=pi_en, pi_ee=pi_ee,
+        ds=ds, s=s, q1=q1, q2=q2,
+    )
+    ca, sa = jnp.cos(alpha), jnp.sin(alpha)
+    sinh_x = jnp.sinh(x)
+    r0 = jnp.stack([s * ca, s * sa, s * sinh_x])
+    r0m = s * jnp.cosh(x)
+    v0_circ = s * jnp.stack([g1 * ca - g2 * sa, g1 * sa + g2 * ca, g3])
+    gm = rate_squared * s**3
+
+    r2 = e1_raw**2 + e2_raw**2
+    safe_r2 = jnp.where(r2 > 1e-12, r2, 1.0)
+    factor = jnp.where(r2 > 1e-12, -jnp.expm1(-0.5 * r2) / safe_r2, 0.5)
+    scale = jnp.sqrt(factor)
+    e1 = e1_raw * scale
+    e2 = e2_raw * scale
+
+    r_hat = r0 / r0m
+    t_raw = v0_circ - jnp.dot(v0_circ, r_hat) * r_hat
+    t_hat = t_raw / jnp.linalg.norm(t_raw)
+    one_plus_e1 = 1.0 + e1
+    speed = jnp.sqrt(gm / (r0m * one_plus_e1))
+    v0 = speed * (one_plus_e1 * t_hat - e2 * r_hat)
+
+    w1 = jnp.dot(r0[:2], v0[:2]) / s**2
+    w2 = (r0[0] * v0[1] - r0[1] * v0[0]) / s**2
+    w3 = v0[2] / s
+    szs = sinh_x
+    ar = (1.0 + e1) / (1.0 - e1**2 - e2**2)
+    return w1, w2, w3, szs, ar
+
+
 class _VbmCurve:
     """VBM-backed magnification.
 
@@ -301,6 +363,23 @@ class _VbmCurve:
         # orbital_motion != "static" implies parallax=True (enforced at
         # MicrolensModel construction), so pai1/pai2 are always real here.
         pai_en, pai_ee = values["piEN"], values["piEE"]
+        if self._orbital_motion == "kepler":
+            w1, w2, w3, szs, ar = _lom_kepler_rates_from_q_chart(
+                theta_star=values["theta_star"],
+                rho=values["rho"],
+                pi_en=pai_en,
+                pi_ee=pai_ee,
+                ds=values["ds"],
+                s=values["s"],
+                alpha=values["alpha"],
+                q1=values["q1"],
+                q2=values["q2"],
+                e1_raw=values["e1"],
+                e2_raw=values["e2"],
+            )
+            orbital = base + (pai_en, pai_ee, w1, w2, w3, szs, ar)
+            parameters = jnp.asarray(orbital, dtype=jnp.float64)
+            return self._curve.BinaryLightCurveKepler(parameters, times)[0]
         w1, w2, w3 = _lom_rates_from_q_chart(
             theta_star=values["theta_star"],
             rho=values["rho"],

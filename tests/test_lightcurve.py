@@ -421,12 +421,48 @@ def test_vbm_orbital_motion_reduces_to_static_at_zero_rates():
     assert jnp.isfinite(gradient)
 
 
-def test_kepler_orbital_motion_is_not_yet_supported():
-    with pytest.raises(NotImplementedError, match="kepler"):
-        moasarc.MicrolensModel(
-            lens="binary", source="single", parallax=True,
-            orbital_motion="kepler", t_ref=0.0,
+def test_vbm_kepler_orbital_motion_reduces_to_circular_at_zero_eccentricity():
+    # e1 = e2 = 0 (the unconstrained sampler coordinates, not the eccentricity
+    # vector itself -- MB21333's "thermal" squash maps the origin exactly to
+    # e_vec = 0) must reproduce the circular q-chart exactly for the same
+    # q1, q2, since the Kepler chart is anchored on the circular instantaneous
+    # state at e_vec = 0 (see engines._lom_kepler_rates_from_q_chart).
+    times = jnp.linspace(-0.12, 0.12, 5)
+    circular = moasarc.MicrolensModel(
+        lens="binary", source="single", parallax=True,
+        orbital_motion="circular", t_ref=0.0,
+    )
+    kepler = moasarc.MicrolensModel(
+        lens="binary", source="single", parallax=True,
+        orbital_motion="kepler", t_ref=0.0,
+    )
+    circular_rates = {**LOM_PARAMETERS, "q1": 1.0e-3, "q2": 5.0e-4}
+    kepler_rates = {**circular_rates, "e1": 0.0, "e2": 0.0}
+
+    circular_mag = _real_magnification(
+        "vbm", times, circular_rates, microlensing=circular, sky=_SKY,
+    )
+    kepler_mag = _real_magnification(
+        "vbm", times, kepler_rates, microlensing=kepler, sky=_SKY,
+    )
+    assert jnp.allclose(circular_mag, kepler_mag, atol=1e-8)
+
+    eccentric_rates = {**circular_rates, "e1": 0.3, "e2": -0.1}
+    eccentric_mag = _real_magnification(
+        "vbm", times, eccentric_rates, microlensing=kepler, sky=_SKY,
+    )
+    assert jnp.all(jnp.isfinite(eccentric_mag))
+    assert not np.allclose(kepler_mag, eccentric_mag)
+
+    gradient = jax.grad(
+        lambda e1: jnp.sum(
+            _real_magnification(
+                "vbm", times, {**eccentric_rates, "e1": e1}, microlensing=kepler,
+                sky=_SKY,
+            )
         )
+    )(0.3)
+    assert jnp.isfinite(gradient)
 
 
 def test_orbital_motion_is_unsupported_on_lcbinint():
@@ -455,3 +491,22 @@ def test_orbital_motion_extends_required_parameters():
     assert {"piEN", "piEE", "theta_star", "q1", "q2", "ds"}.issubset(
         component.required_parameters
     )
+
+
+def test_kepler_orbital_motion_extends_required_parameters():
+    times = np.linspace(-0.1, 0.1, 4)
+    data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
+    event = moasarc.Event("test", sky=_SKY)
+    event.add(data)
+    kepler = moasarc.MicrolensModel(
+        lens="binary", source="single", parallax=True,
+        orbital_motion="kepler", t_ref=0.0,
+    )
+    try:
+        model = moasarc.BayesModel(event=event, engine="vbm", microlensing=kepler)
+        component = model.likelihood("profile")
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+    assert {
+        "piEN", "piEE", "theta_star", "q1", "q2", "ds", "e1", "e2",
+    }.issubset(component.required_parameters)

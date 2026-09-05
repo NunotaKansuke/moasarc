@@ -234,7 +234,7 @@ autodiff-vbm は `grad_tol`（エポックごとのヤコビアン誤差予算�
 `CompiledTarget` の `jnp.where(isfinite, total, -inf)` で NaN を安全に落とす。
 warmup 前に `check_gradients` を必須で 1 回走らせる。
 
-### 4.5 軌道運動（LOM）：parallax + theta_star + GAPMOE を前提とした物理チャート（実装済み、circular のみ）
+### 4.5 軌道運動（LOM）：parallax + theta_star + GAPMOE を前提とした物理チャート（circular / kepler とも実装済み）
 
 MB21333 driver の `lom_magnifications`（driver L1282）は軌道運動学
 （`microlux.circular_orbital_motion_3d` / `elliptic_lom_projected` で
@@ -279,33 +279,42 @@ distance, kpc）**——GAPMOE/銀河系モデル由来の量。`pi_rel[mas] =
 
 moasarc 側の対応：
 - `MicrolensModel.__post_init__`（`physics.py`）が
-  `orbital_motion != "static"` のとき `parallax=True` を必須とし
-  （`ValueError`）、`orbital_motion="kepler"` を明示的に
-  `NotImplementedError`（eccentric `(e1,e2)` チャートは未移植。circular
-  のみサポート）で拒否する。単一の判定箇所（ここ）が正。
+  `orbital_motion != "static"` のとき `parallax=True` を必須とする
+  （`ValueError`）。`"static"|"circular"|"kepler"` の 3 モードとも
+  サポート済み。
 - `BayesModel._validate_configuration()`（`model.py`）が
   `orbital_motion != "static"` のとき「`theta_star` 関係
   （`@model.theta_star`）と `model.galactic_prior(provider)` の両方が
   登録されていること」もコンパイル時に強制する——LOM は常に
   parallax + theta_star + GAPMOE の三点セットが揃わないと使えない、
   という思想をそのまま検証ロジックにした。
-- ユーザーが宣言する物理パラメータは `piEN, piEE, theta_star, q1, q2, ds`
-  （+ 既存の `t0,tE,u0,alpha,s,q,rho`）—— 全部「普通の」`model.prior()`/
-  `model.theta_star()` 宣言で済み、**新しい `parameterization.py` の
-  `_Block` は不要**（`_TEHubBlock` のような明示的ヤコビアン機構を
-  組む必要がない、既存の汎用スカラーブロック経由でそのまま宣言できる
-  ため）。`LightCurveLikelihood.required_parameters` が
-  `orbital_motion="circular"` のときこれらの名前を自動で要求する
-  （`lightcurve.py`）。
-- VBM が要求する `w1,w2,w3`（`gamma1,gamma2,gamma3`）は**独立パラメータ
-  としては一切宣言されない**——`_VbmCurve.magnification()`
-  （`engines.py`）の評価時に `_lom_rates_from_q_chart()` が
-  `(q1,q2,ds,s,piEN,piEE,theta_star,rho)` から都度計算する純粋な導出値。
-  `omega0=sqrt(rate_squared)`、`x=-q1/omega0, y=q2/omega0`、
+- circular で宣言する物理パラメータは `piEN, piEE, theta_star, q1, q2, ds`
+  （+ 既存の `t0,tE,u0,alpha,s,q,rho`）。kepler ではさらに `e1, e2`
+  （軌道面内離心率ベクトルの非制約サンプラー座標）を追加する。
+  全部「普通の」`model.prior()`/`model.theta_star()` 宣言で済み、
+  **新しい `parameterization.py` の `_Block` は不要**（`_TEHubBlock` の
+  ような明示的ヤコビアン機構を組む必要がない、既存の汎用スカラー
+  ブロック経由でそのまま宣言できるため）。`LightCurveLikelihood.
+  required_parameters` が `orbital_motion` に応じてこれらの名前を
+  自動で要求する（`lightcurve.py`）。
+- VBM が要求する circular の `w1,w2,w3`（`gamma1,gamma2,gamma3`）、および
+  kepler の `w1,w2,w3,szs,ar` は**独立パラメータとしては一切宣言され
+  ない**——`_VbmCurve.magnification()`（`engines.py`）の評価時に
+  `_lom_rates_from_q_chart()` / `_lom_kepler_rates_from_q_chart()` が
+  都度計算する純粋な導出値。circular は `omega0=sqrt(rate_squared)`、
+  `x=-q1/omega0, y=q2/omega0`、
   `w3=omega0*sech(y)*sech(x)/sqrt(cosh(x))`（実装は log-cosh 経由で
   数値安定化）——**`w3` が恒等的に正**なので、独立 `w1/w2/w3` 事前分布
   設計で実際に再現された `w1=w3=0` 縮退分岐の NaN 勾配
   （HMC 初期対数密度が非有限になるクラッシュ）が構造的に起こらない。
+  kepler は MB21333 の `_kepler_natural5` を移植：circular チャートの
+  基準時刻での瞬時状態 `(r0, v0_circ, GM)` を土台に、非制約座標
+  `(e1,e2)`（MB21333 の "thermal" squash：`r2=e1^2+e2^2`,
+  `scale=sqrt(-expm1(-r2/2)/r2)`）を離心率ベクトルへ写像し、楕円軌道の
+  瞬時速度から `(w1,w2,w3,szs,ar)` を閉形式で計算する
+  （`ar=(1+e1)/(1-e1^2-e2^2)`、時間積分なし）。`e1=e2=0` は恒等的に
+  circular チャートへ帰着する（テストで数値検証済み、
+  `test_vbm_kepler_orbital_motion_reduces_to_circular_at_zero_eccentricity`）。
 - `_VbmCurve` は `parallax=True` のとき `Event.sky`（`SkyCoord`）から
   VBM の `"hr:mn:sc deg:pr:sc"` 座標文字列を組み立てて
   `SetObjectCoordinates` に渡し、`t0_par_fixed=1, t0_par=t_ref`
@@ -317,10 +326,6 @@ moasarc 側の対応：
 - GAPMOE の具体的な銀河系密度・質量モデル自体（Besançon 風のモデル等）は
   引き続きユーザー側の責任——moasarc は `model.galactic_prior(provider)`
   という汎用プラグイン点を提供するだけで、具体モデルは作らない。
-- kepler（eccentric、`(e1,e2)`）は明示的に未実装のまま
-  （`NotImplementedError`）——将来 `_kepler_natural5` を移植する際も
-  同じ「circular q-chart を土台にした squashed-disk 拡張」の構造を踏襲
-  する想定。
 
 ---
 
