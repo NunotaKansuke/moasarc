@@ -79,10 +79,19 @@ def test_assertion_1_equal_mass_axis_value_symmetry_through_public_adapter():
         values=np.asarray(_public_curve(engine,case["physical"],case["times"])); np.testing.assert_allclose(values[0],values[2],rtol=1e-12,atol=0.)
 
 def test_assertion_2_shapes_dtype_order_and_promotion_scaffold():
-    Plan=_need_m1_api("EvaluationPlan","E05"); assert Plan.coordinate_contract=="moasarc-vbm-com-v1"
+    Plan=_need_m1_api("EvaluationPlan","E05") # EvaluationPlan(**fixture_plan), immutable/serialisable
+    plan=Plan(**FIXTURE["plan"]); result=plan.validate_inputs(np.ones(5,dtype=np.float32),np.ones(5,dtype=bool))
+    assert result.times.shape==(5,) and result.times.dtype==np.float64 and result.finite_mask.dtype==bool
+    for bad in (np.ones((1,5)),np.ones(5,dtype=np.complex128)):
+        with pytest.raises((TypeError,ValueError)): plan.validate_inputs(bad,np.ones(5,dtype=bool))
 
 def test_assertion_3_scalar_vs_native_batch_scaffold():
-    Batch=_need_m1_api("NativeM1Batch","E03/E04"); assert Batch.abi_version=="forward_f64_v1"
+    Batch=_need_m1_api("NativeM1Batch","E03/E04") # forward_f64_v1/value_jacobian_f64_v1(inputs)
+    case=FIXTURE["cases"]["regular_uniform"]; out=Batch.value_jacobian_f64_v1(case["physical"],np.asarray(case["times"]),FIXTURE["plan"])
+    scalar=[Batch.value_jacobian_f64_v1(case["physical"],np.array([t]),FIXTURE["plan"]) for t in case["times"]]
+    assert out.A.shape==(5,) and out.J_geom.shape==(5,5) and out.A.dtype==np.float64
+    np.testing.assert_allclose(out.A,[row.A[0] for row in scalar],rtol=2e-12,atol=2e-12)
+    assert np.array_equal(out.status,[row.status[0] for row in scalar]) and np.array_equal(out.method,[row.method[0] for row in scalar])
 
 def test_assertion_3_public_scalar_vs_batch_values_when_status_abi_is_unavailable():
     case=FIXTURE["cases"]["regular_uniform"]
@@ -111,7 +120,11 @@ def test_assertion_4_jit_and_scalar_value_and_grad_primal_are_observable():
         np.testing.assert_array_equal(eager,jitted); np.testing.assert_array_equal(eager,vg)
 
 def test_assertion_5_tight_reference_plan_scaffold():
-    Plan=_need_m1_api("EvaluationPlan","E03/E04/E05"); assert Plan(value_atol=1e-8,value_rtol=1e-8).fallback_policy_id=="none"
+    compile_curve=_need_m1_api("compile_m1_curve","E03/E04/E05")
+    case=FIXTURE["cases"]["regular_uniform"]; loose=compile_curve("vbm",case["physical"],case["times"],FIXTURE["plan"])
+    tight=compile_curve("vbm",case["physical"],case["times"],{**FIXTURE["plan"],"value_atol":1e-8,"value_rtol":1e-8,"fallback_policy_id":"none"})
+    value,reference=loose.value(),tight.value(); budget=1e-4+1e-4*np.maximum(1,np.abs(reference))
+    assert np.all(np.abs(value-reference)<=budget)
 
 def test_assertion_6_multistep_physical_fd_on_smooth_public_case():
     # Expected E05 signature: compile_m1_curve(engine, physical, times, plan)
@@ -145,15 +158,22 @@ def test_fixed_limb_darkening_values_and_geometry_jvp_are_observable(case_id):
     assert np.all(np.isfinite(value)) and np.all(np.isfinite(tangent))
 
 def test_assertion_8_native_call_count_lowering_scaffold():
-    Counters=_need_m1_api("M1NativeCallCounters","E03/E04"); assert Counters.for_epochs(257).forward==1
+    compile_curve=_need_m1_api("compile_m1_curve","E03/E04/E05")
+    for n in (1,5,257):
+        curve=compile_curve("vbm",FIXTURE["cases"]["regular_uniform"]["physical"],np.linspace(-.1,.1,n),FIXTURE["plan"])
+        assert curve.lowered_native_call_counts("ordinary")=={"forward":1,"jacobian":0}
+        assert curve.lowered_native_call_counts("jvp")=={"forward":0,"jacobian":1}
 
 @pytest.mark.parametrize("case_id",["linear_ld","square_root_ld"])
 def test_assertion_9_nonzero_limb_tangent_refusal_scaffold(case_id):
-    Tangents=_need_m1_api("FixedLimbDarkeningTangents","E04/E05")
-    with pytest.raises(NotImplementedError): Tangents.probe(FIXTURE["cases"][case_id])
+    compile_curve=_need_m1_api("compile_m1_curve","E04/E05")
+    with pytest.raises(NotImplementedError): compile_curve("lcbinint",FIXTURE["cases"]["regular_uniform"]["physical"],FIXTURE["cases"]["regular_uniform"]["times"],{**FIXTURE["plan"],"fixed_limb_darkening":FIXTURE["cases"][case_id]},tangent_ld=(1.,0.))
 
 def test_assertion_10_synthetic_failure_modes_scaffold():
-    Injection=_need_m1_api("M1FailureInjection","E03/E04"); assert Injection.strict_value_failure_is_nan()
+    Injection=_need_m1_api("M1FailureInjection","E03/E04")
+    strict=Injection.evaluate(kind="gradient",strict=True); loose=Injection.evaluate(kind="gradient",strict=False); value=Injection.evaluate(kind="value",strict=False)
+    assert strict.status!="OK" and np.isnan(strict.jacobian).all() and loose.status!="OK" and np.isfinite(loose.gradient_error).all()
+    assert value.status!="OK" and np.isnan(value.value).all() and np.isnan(value.jacobian).all()
 
 def test_mixed_mask_is_deterministic_and_native_abi_is_feature_detected():
     n=FIXTURE["cases"]["mixed_mask"]["count"]; mask=np.array([(i%4==0 or i%17==0) for i in range(n)])
