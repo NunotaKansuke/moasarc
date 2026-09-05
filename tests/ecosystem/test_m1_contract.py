@@ -558,11 +558,6 @@ def test_regular_uniform_cross_engine_parity():
     )
 
 
-@pytest.mark.xfail(
-    reason="E04: algebraic-boundary fixed-LD ordinary/JVP target is not identical",
-    raises=AssertionError,
-    strict=True,
-)
 @pytest.mark.parametrize("case_id", ["linear_ld", "square_root_ld"])
 def test_algebraic_fixed_limb_darkening_value_and_jvp_share_target(case_id):
     import jax
@@ -842,8 +837,12 @@ def test_runtime_source_and_native_build_provenance():
     import lcbinint._lcbinint as lcbinint_native
 
     provenance = FIXTURE["provenance"]
-    expected_lcbinint_build = os.environ.get("E01_EXPECT_LCBININT_BUILD", "lcbinint_e02_runtime")
-    assert expected_lcbinint_build in {"lcbinint_contract_base", "lcbinint_e02_runtime"}
+    expected_lcbinint_build = os.environ.get("E01_EXPECT_LCBININT_BUILD", "lcbinint_e04_runtime")
+    assert expected_lcbinint_build in {
+        "lcbinint_contract_base",
+        "lcbinint_e02_runtime",
+        "lcbinint_e04_runtime",
+    }
 
     autodiff_path = Path(autodiff_native.__file__).resolve()
     lcbinint_package_path = Path(lcbinint.__file__).resolve()
@@ -882,3 +881,10 @@ def test_runtime_lcbinint_is_declared_forward_compatibility_validation():
     assert runtime["first_parent"] == provenance["lcbinint_contract_base"]["source_commit"]
     assert "forward compatibility" in provenance["compatibility_note"]
     assert "contract-base native artifact" in provenance["compatibility_note"]
+
+
+def test_runtime_lcbinint_e04_is_declared_after_e02_history():
+    provenance = FIXTURE["provenance"]
+    runtime = provenance["lcbinint_e04_runtime"]
+    assert runtime["first_parent"] == provenance["lcbinint_e02_runtime"]["source_commit"]
+    assert "E04" in provenance["compatibility_note"]

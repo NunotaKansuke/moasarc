@@ -5,7 +5,9 @@
 | E00 | integrated | Terra / medium | `/rogue1_8/nunota/moasarc-ecosystem/tasks/E00/moasarc` | `2a886d6b992a80017f36d8bbb7e87718eca5fbb1` | `51c0aecda112a0df232d9870e5f1342cc674e112` | none | [baseline log](../../../../../artifacts/e00-baseline.log), [import log](../../../../../artifacts/e00-import-provenance.log) | Begin E01 only after reviewing this lock and the adopted playbook. |
 | E01 | integrated | Sol / high then Terra / medium | completed MOASARC E01 worktree | `72d5b34e248ce5d13ecf26a1f157d483a23af31d` | `d0eb3b54906e708d50e60995673530265f198959` | E00 | [E01 evidence](../../../../../artifacts/E01/) — integration full `47 passed, 34 xfailed` in 14.87 s; E02 runtime and fresh contract-base focused runs each `20 passed, 34 xfailed` | Start E03 and E04 from their pinned integration dependencies. |
 | E02 | integrated | Terra / medium | completed lcbinint E02 worktree | `519dbd3` | `bfa8b5e` | E00 | [E02 logs](../../../../../artifacts/E02/) — C++ 2/2, Python epoch 20/20, 48-condition value/state differences 0, deep certification 12 conditions at 1.13755x, integration rebuild + MOASARC 27/27 | Await E01; E04 may then use this integrated lcbinint result. |
-| E03–E08 | todo | per playbook | not created | pending dependencies | — | see playbook | — | Do not start automatically from E00. |
+| E03 | todo | Terra / high | not created | pending dependency | — | E01 | — | Complete the autodiff-vbm value/gradient driver. |
+| E04 | integrated | Terra / high | completed lcbinint E04 worktree | `25fcfb5e7bf3f79c41bf3c9ff6015c5d44f31b73` | `a43120c` | E01, E02 | [E04 logs](../../../../../artifacts/E04/) — review passed; focused 37 and JAX-IR 43 checks passed; fixed-LD ordinary/JVP closure; x64 integration full `50 passed, 32 xfailed` in 15.41 s; batch `0.822 s` vs same forced-finite scalar `1.467 s` | Await E03; then E05 joins the two engine adapters. |
+| E05–E08 | todo | per playbook | not created | pending dependencies | — | see playbook | — | Do not start automatically from this record update. |
 
 ## E00 evidence
 

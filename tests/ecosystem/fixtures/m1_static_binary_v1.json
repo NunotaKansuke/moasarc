@@ -58,7 +58,15 @@
       "native_sha256": "7319a1c3ad45d96d63a5d7fedc65e8f4649fc6a3b4a8857ce1e5dac9b848acca",
       "native_build_id": "ebc00048b959a16f523acf233a7581c1f928374e"
     },
-    "compatibility_note": "The primary runtime intentionally validates forward compatibility with the E02 integration child 25fcfb5. E01 acceptance also requires a focused run against the 10504ce contract-base native artifact (the first parent of 25fcfb5) before ecosystem-lock is updated."
+    "lcbinint_e04_runtime": {
+      "source_commit": "892ac5b568dc93cb1b8fc485b2517b9741908079",
+      "first_parent": "25fcfb5e7bf3f79c41bf3c9ff6015c5d44f31b73",
+      "result_commit": "a43120c",
+      "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "eefc4710d7d19fb8113e320dc2e529e61d2746053a09c997d7d3fc280d8b750e",
+      "native_build_id": "16a343991a3156183b763205d73b8267ecbddc12"
+    },
+    "compatibility_note": "The E02 runtime 25fcfb5 is retained as E01 forward compatibility evidence. The primary runtime is the reviewed E04 integration merge 892ac5b, whose native artifact is recorded here. E01 acceptance also requires a focused run against the 10504ce contract-base native artifact (the first parent of 25fcfb5) before ecosystem-lock is updated."
   },
   "cases": {
     "regular_uniform": {
