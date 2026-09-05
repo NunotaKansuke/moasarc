@@ -1,0 +1,67 @@
+{
+  "schema": "moasarc.e06-prior-contract.v1",
+  "provenance": {
+    "moasarc": "a219898191c8ba4f869e69b375325c4bf6572f62",
+    "gapmoe": "2bc90df06eb09a17c603ce787054a8880d5dae79",
+    "backend": "cpu",
+    "jax_enable_x64": true
+  },
+  "synthetic_photometric_prior": {
+    "flux_unit": "F0=1 in the generated dataset flux unit",
+    "source": "log(Fs/F0) ~ Normal(0, 1), density with respect to dFs",
+    "blend": "Fb/F0 ~ Normal(0, 5), density with respect to dFb",
+    "noise": "log_k=0 fixed"
+  },
+  "zero_flux_tail": {
+    "likelihood": {
+      "magnification": [1.0, 2.0, 1.0],
+      "observed_flux": [2.0, 3.0, 2.0],
+      "flux_error": [1.0, 1.0, 1.0],
+      "blend_flux": 2.0
+    },
+    "rows": [
+      {
+        "log_fs": -5.0,
+        "current_logflat_log_target": -3.2434759054051345,
+        "current_logflat_gradient": 0.013203494419596007,
+        "m1_lognormal_log_target": -16.662414438609808,
+        "m1_lognormal_gradient": 5.013203494419596
+      },
+      {
+        "log_fs": -20.0,
+        "current_logflat_log_target": -3.256815595491709,
+        "current_logflat_gradient": 4.122307273313197e-09,
+        "m1_lognormal_log_target": -204.17575412869638,
+        "m1_lognormal_gradient": 20.000000004122306
+      },
+      {
+        "log_fs": -100.0,
+        "current_logflat_log_target": -3.256815599614015,
+        "current_logflat_gradient": 0.0,
+        "m1_lognormal_log_target": -5004.175754132819,
+        "m1_lognormal_gradient": 100.0
+      }
+    ]
+  },
+  "cmd_out_of_range": {
+    "reference_centers": [0.0, 1.0],
+    "color_centers": [0.0, 1.0],
+    "positive_table": [[[1.0, 2.0], [3.0, 4.0]]],
+    "color": 0.5,
+    "rows": [
+      {"reference": -0.1, "current_value": 0.0, "current_reverse_gradient": "NaN", "required_value": 0.0, "required_reverse_gradient": 0.0},
+      {"reference": 0.0, "current_value": 1.5, "current_reverse_gradient": 2.0, "required_value": 1.5, "required_reverse_gradient": 2.0},
+      {"reference": 0.1, "current_value": 1.7, "current_reverse_gradient": 2.0, "required_value": 1.7, "required_reverse_gradient": 2.0}
+    ]
+  },
+  "murel_nearest_boundary": {
+    "fixture": "gapmoe/tests/fixtures/small_source_default",
+    "interpolation": "nearest",
+    "dl_kpc": 0.25,
+    "mu_mas_per_year": 5.0,
+    "rows": [
+      {"ds_kpc": 0.99999999, "pair_index": 0, "density": 0.011199999999999998, "gradient_ds": 0.0},
+      {"ds_kpc": 1.00000001, "pair_index": 1, "density": 0.0097, "gradient_ds": 0.0}
+    ]
+  }
+}
