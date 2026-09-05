@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "coordinate_contract": "moasarc-vbm-com-v1",
+  "dtype": "float64",
+  "physical_order": ["t0", "tE", "u0", "alpha", "s", "q", "rho"],
+  "geometry_order": ["source_x", "source_y", "rho", "q_native", "separation"],
+  "plan": {"value_atol": 0.0001, "value_rtol": 0.0001, "gradient_atol": 0.0003, "refinement_policy_id": "engine-m1-explicit", "fallback_policy_id": "none", "strict": true, "finite_mask": "all_true"},
+  "cases": {
+    "regular_uniform": {"physical": {"t0": 0.0, "tE": 1.0, "u0": 0.2, "alpha": 0.3, "s": 1.2, "q": 0.1, "rho": 0.01}, "times": [-0.12, -0.06, 0.0, 0.06, 0.12], "limb_darkening": {"c": 0.0, "d": 0.0}, "expected_vbm_pack": [[0.1737444200273406, -0.15560487302576048, 0.1], [0.11642423067980426, -0.17333608542544085, 0.1], [0.05910404133226791, -0.19106729782512122, 0.1], [0.0017838519847315562, -0.2087985102248016, 0.1], [-0.0555363373628048, -0.22652972262448196, 0.1]], "expected_lcbinint_pack": [[-0.1737444200273406, 0.15560487302576048, 10.0], [-0.11642423067980426, 0.17333608542544085, 10.0], [-0.05910404133226791, 0.19106729782512122, 10.0], [-0.0017838519847315562, 0.2087985102248016, 10.0], [0.0555363373628048, 0.22652972262448196, 10.0]]},
+    "review_value_jvp": {"physical": {"t0": 0.0, "tE": 1.0, "u0": -0.01, "alpha": 0.0, "s": 0.9, "q": 0.001, "rho": 0.01}, "times": [0.005], "historical_value_plan": {"value_atol": 0.001, "value_rtol": 0.001}, "expected_vbm_pack": [[-0.005, 0.01, 0.001]], "expected_lcbinint_pack": [[0.005, -0.01, 1000.0]], "known_vbm_ordinary_minus_jvp": -0.00852922, "owner": "E03"},
+    "signed_u0": {"u0": [-0.2, 0.2], "alpha": 0.3, "times": [-0.12, 0.0, 0.12]},
+    "q_exchange": {"points": [[0.037, -0.021], [-0.11, 0.04]], "s": 0.9, "rho": 0.007, "q": [0.02, 50.0]},
+    "equal_mass_axis": {"physical": {"t0": 0.0, "tE": 1.0, "u0": 0.0, "alpha": 0.0, "s": 1.0, "q": 1.0, "rho": 0.01}, "times": [-0.05, 0.0, 0.05]},
+    "linear_ld": {"c": 0.5, "d": 0.0, "owner": "E04"}, "square_root_ld": {"c": 0.3, "d": 0.2, "owner": "E04"},
+    "mixed_mask": {"count": 257, "start": -0.3, "stop": 0.3, "rule": "i%4==0 or i%17==0", "owner": "E03/E04"},
+    "invalid_inputs": ["tE=0", "s=0", "q=0", "rho=0", "nan_epoch", "wrong_rank", "mask_length_mismatch"], "dtype_promotion": {"input_dtype": "float32", "native_dtype": "float64"}
+  },
+  "finite_difference_relative_steps": [0.0002, 0.0001, 0.00005, 0.00002],
+  "tolerance_rationale": "Coordinate identities are analytic; general trigonometric packs allow two float64 ulps. Numerical value and gradient tolerances are the contract's fixed fixture budgets."
+}
