@@ -242,22 +242,17 @@ def _kepler_squash_evec(a1, a2, mode):
       decays before ``|e_vec| = 1`` if that matters, e.g. a small enough
       ``sigma``.
 
+    ``"uniform_e"`` is implemented as MB21333's "root-e" construction
+    directly: ``h = thermal_squash(a)`` (the same map as the ``"thermal"``
+    branch below), then ``e_vec = |h| * h``. This is the literal two-step
+    composition MB21333 settled on (verified there to sample efficiently in
+    production HMC/MCMC runs), not just a formula that happens to agree with
+    it at the level of values.
+
     Both squashed modes have ``|e_vec| -> 1`` only as ``|a| -> inf`` and
     ``a = 0 -> e_vec = 0`` exactly, so ``orbital_motion="kepler"`` always
     reduces exactly to the circular chart at ``e1 = e2 = 0`` regardless of
     ``mode``.
-
-    MB21333's later "root-e" variant of ``uniform_e`` (``h = thermal(a)``,
-    ``e_vec = |h| * h``) is algebraically identical to the formula below --
-    expanding it gives the same ``a * (1 - exp(-r**2/2)) / r``. What root-e
-    actually fixes is a bug in *that driver's own* generic autodiff chart
-    Jacobian, which double-counted the radial-square step's log-det (diverging
-    as ``a -> 0``) even though the intended target treats ``e_vec`` as a plain
-    deterministic pushforward of a Normal(0, 1) prior on ``a``, not a
-    reparameterized sample site. moasarc never computes such a Jacobian for
-    ``e1, e2`` -- they are declared with an ordinary ``model.prior()`` and
-    ``_kepler_squash_evec`` is used only inside the physics evaluation -- so
-    this formula needs no change to get the same fix.
     """
 
     import jax.numpy as jnp
@@ -266,11 +261,14 @@ def _kepler_squash_evec(a1, a2, mode):
         return a1, a2
     r2 = a1**2 + a2**2
     safe_r2 = jnp.where(r2 > 1e-12, r2, 1.0)
+    factor = jnp.where(r2 > 1e-12, -jnp.expm1(-0.5 * r2) / safe_r2, 0.5)
+    thermal_scale = jnp.sqrt(factor)
     if mode == "uniform_e":
-        scale = jnp.where(r2 > 1e-12, -jnp.expm1(-0.5 * r2) / jnp.sqrt(safe_r2), 0.0)
-    else:
-        factor = jnp.where(r2 > 1e-12, -jnp.expm1(-0.5 * r2) / safe_r2, 0.5)
-        scale = jnp.sqrt(factor)
+        h1, h2 = a1 * thermal_scale, a2 * thermal_scale
+        h2_sq = jnp.where(r2 > 1e-12, h1**2 + h2**2, 1.0)
+        h_norm = jnp.where(r2 > 1e-12, jnp.sqrt(h2_sq), 0.0)
+        return h_norm * h1, h_norm * h2
+    scale = thermal_scale
     return a1 * scale, a2 * scale
 
 
