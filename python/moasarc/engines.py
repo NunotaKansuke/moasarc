@@ -246,6 +246,18 @@ def _kepler_squash_evec(a1, a2, mode):
     ``a = 0 -> e_vec = 0`` exactly, so ``orbital_motion="kepler"`` always
     reduces exactly to the circular chart at ``e1 = e2 = 0`` regardless of
     ``mode``.
+
+    MB21333's later "root-e" variant of ``uniform_e`` (``h = thermal(a)``,
+    ``e_vec = |h| * h``) is algebraically identical to the formula below --
+    expanding it gives the same ``a * (1 - exp(-r**2/2)) / r``. What root-e
+    actually fixes is a bug in *that driver's own* generic autodiff chart
+    Jacobian, which double-counted the radial-square step's log-det (diverging
+    as ``a -> 0``) even though the intended target treats ``e_vec`` as a plain
+    deterministic pushforward of a Normal(0, 1) prior on ``a``, not a
+    reparameterized sample site. moasarc never computes such a Jacobian for
+    ``e1, e2`` -- they are declared with an ordinary ``model.prior()`` and
+    ``_kepler_squash_evec`` is used only inside the physics evaluation -- so
+    this formula needs no change to get the same fix.
     """
 
     import jax.numpy as jnp
