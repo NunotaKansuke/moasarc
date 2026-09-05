@@ -1,0 +1,134 @@
+{
+  "schema_version": 2,
+  "coordinate_contract": "moasarc-vbm-com-v1",
+  "dtype": "float64",
+  "physical_order": ["t0", "tE", "u0", "alpha", "s", "q", "rho"],
+  "geometry_order": ["source_x", "source_y", "rho", "q_native", "separation"],
+  "plan": {
+    "value_atol": 0.0001,
+    "value_rtol": 0.0001,
+    "gradient_atol": 0.0003,
+    "refinement_policy_id": "engine-m1-explicit",
+    "fallback_policy_id": "none",
+    "strict": true,
+    "finite_mask": "all_true"
+  },
+  "tight_plan_overrides": {
+    "value_atol": 1e-08,
+    "value_rtol": 1e-08,
+    "refinement_policy_id": "engine-m1-tight-reference-v1",
+    "fallback_policy_id": "none",
+    "strict": true
+  },
+  "fallback_exercise_plan_overrides": {
+    "refinement_policy_id": "engine-m1-test-forced-primary-failure-v1",
+    "fallback_policy_id": "test-only-same-engine-fallback-v1",
+    "strict": true
+  },
+  "assertion_tolerances": {
+    "scalar_batch_scaled": 2e-12,
+    "scalar_reduction_rtol": 2e-12,
+    "scalar_reduction_atol": 2e-12,
+    "gradient_scaled": 0.0003,
+    "cross_engine_rtol": 3e-05,
+    "cross_engine_atol": 8e-05
+  },
+  "diagnostic_unavailable_integer_sentinel": -1,
+  "provenance": {
+    "moasarc_contract_base": "b8f985dfa87bbbb19394526044cfc88593ed392e",
+    "contract_commit": "7d5e22ed178e5cd2470a453fd3838dbae870a208",
+    "fixture_review_parent": "49a602ca3d4b94be282ca02a47269e9ce4ee2450",
+    "autodiff_vbm": {
+      "source_commit": "9646fa379c3ff80c6636bd30ea666bc8b69f4430",
+      "native_sha256": "6a07ad8d35f3e6c7b92de1f6405c51c7ab7b66c06150d38996fc4535a9964b88",
+      "native_build_id": "52015cb895fd94f3f4758efe896ff8e286c896cd"
+    },
+    "lcbinint_contract_base": {
+      "source_commit": "10504ce971c98c11d7b8630200e7be5ef185b9b1",
+      "build_source_path": "/tmp/e01-lcbinint-base",
+      "install_root": "/tmp/e01-lcbinint-base-target",
+      "native_path": "/tmp/e01-lcbinint-base-target/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "140e538810755ea2d04224f003c127fbd1bcbdf50f0eeae40fa84299472da5a4",
+      "native_build_id": "f24979c9bdd16ab739041753bddbe739923da7a4"
+    },
+    "lcbinint_e02_runtime": {
+      "source_commit": "25fcfb5e7bf3f79c41bf3c9ff6015c5d44f31b73",
+      "first_parent": "10504ce971c98c11d7b8630200e7be5ef185b9b1",
+      "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "7319a1c3ad45d96d63a5d7fedc65e8f4649fc6a3b4a8857ce1e5dac9b848acca",
+      "native_build_id": "ebc00048b959a16f523acf233a7581c1f928374e"
+    },
+    "compatibility_note": "The primary runtime intentionally validates forward compatibility with the E02 integration child 25fcfb5. E01 acceptance also requires a focused run against the 10504ce contract-base native artifact (the first parent of 25fcfb5) before ecosystem-lock is updated."
+  },
+  "cases": {
+    "regular_uniform": {
+      "physical": {"t0": 0.0, "tE": 1.0, "u0": 0.2, "alpha": 0.3, "s": 1.2, "q": 0.1, "rho": 0.01},
+      "times": [-0.12, -0.06, 0.0, 0.06, 0.12],
+      "limb_darkening": {"c": 0.0, "d": 0.0},
+      "expected_vbm_pack": [
+        [0.1737444200273406, -0.15560487302576048, 0.1],
+        [0.11642423067980426, -0.17333608542544085, 0.1],
+        [0.05910404133226791, -0.19106729782512122, 0.1],
+        [0.0017838519847315562, -0.2087985102248016, 0.1],
+        [-0.0555363373628048, -0.22652972262448196, 0.1]
+      ],
+      "expected_lcbinint_pack": [
+        [-0.1737444200273406, 0.15560487302576048, 10.0],
+        [-0.11642423067980426, 0.17333608542544085, 10.0],
+        [-0.05910404133226791, 0.19106729782512122, 10.0],
+        [-0.0017838519847315562, 0.2087985102248016, 10.0],
+        [0.0555363373628048, 0.22652972262448196, 10.0]
+      ]
+    },
+    "review_value_jvp": {
+      "physical": {"t0": 0.0, "tE": 1.0, "u0": -0.01, "alpha": 0.0, "s": 0.9, "q": 0.001, "rho": 0.01},
+      "times": [0.005],
+      "historical_value_plan": {"value_atol": 0.001, "value_rtol": 0.001},
+      "expected_vbm_pack": [[-0.005, 0.01, 0.001]],
+      "expected_lcbinint_pack": [[0.005, -0.01, 1000.0]],
+      "known_vbm_ordinary_minus_jvp": -0.008529222178822238,
+      "owner": "E03"
+    },
+    "signed_u0": {"u0": [-0.2, 0.2], "alpha": 0.3, "times": [-0.12, 0.0, 0.12]},
+    "q_exchange": {"points": [[0.037, -0.021], [-0.11, 0.04]], "s": 0.9, "rho": 0.007, "q": [0.02, 50.0]},
+    "equal_mass_axis": {
+      "physical": {"t0": 0.0, "tE": 1.0, "u0": 0.0, "alpha": 0.0, "s": 1.0, "q": 1.0, "rho": 0.01},
+      "times": [-0.05, 0.0, 0.05]
+    },
+    "linear_ld": {"c": 0.5, "d": 0.0, "owner": "E04"},
+    "square_root_ld": {"c": 0.3, "d": 0.2, "owner": "E04"},
+    "mixed_mask": {
+      "count": 257,
+      "start": -0.3,
+      "stop": 0.3,
+      "rule": "i%4==0 or i%17==0",
+      "owner": "E03/E04"
+    },
+    "invalid_inputs": ["tE=0", "s=0", "q=0", "rho=0", "nan_epoch", "wrong_rank", "mask_length_mismatch"],
+    "dtype_promotion": {"input_dtype": "float32", "native_dtype": "float64"},
+    "lcbinint_smooth_near_caustic": {
+      "physical": {"t0": 0.0, "tE": 1.0, "u0": 0.05, "alpha": 0.0, "s": 1.0, "q": 5.0, "rho": 0.01},
+      "times": [0.1],
+      "source_coordinates": {"mode": "center_of_mass", "x": 0.1, "u0": 0.05, "s": 1.0, "q": 0.2, "rho": 0.01},
+      "source_bins": 128,
+      "expected_source_value": 5.366034638431,
+      "classification": "SMOOTH_ACCEPTED_CORPUS",
+      "source": "/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint/tests/regression/test_component_refinement.py",
+      "source_commit": "10504ce971c98c11d7b8630200e7be5ef185b9b1",
+      "source_blob": "9b362a7d988a764d3b65ef41af2ef3376ab8c6b8",
+      "case_id": "caustic_crossing"
+    },
+    "autodiff_vbm_smooth_near_caustic": {
+      "classification": "MISSING_SOURCE_DEPENDENCY",
+      "owner": "E03",
+      "reason": "pinned corpus has smooth-clear and grazing cases but no source-labelled smooth near-caustic point"
+    },
+    "contact_measure_zero": {
+      "classification": "MISSING_SOURCE_DEPENDENCY",
+      "owner": "E03/E04",
+      "reason": "pinned corpus grazing case is not evidence of an exact measure-zero contact"
+    }
+  },
+  "finite_difference_relative_steps": [0.0002, 0.0001, 0.00005, 0.00002],
+  "tolerance_rationale": "Coordinate identities are analytic; general trigonometric packs allow two float64 ulps. Numerical value and gradient tolerances are fixed fixture budgets, not production defaults."
+}
