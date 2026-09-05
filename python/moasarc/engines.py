@@ -220,19 +220,61 @@ def _lom_rates_from_q_chart(*, theta_star, rho, pi_en, pi_ee, ds, s, q1, q2):
     return w1, w2, w3
 
 
+def _kepler_squash_evec(a1, a2, mode):
+    """Map unconstrained ``(a1, a2)`` onto the open eccentricity disk.
+
+    Port of MB21333's ``_kepler_squash_evec`` / ``--kepler-e-prior``. Given
+    ``a1, a2 ~ iid Normal(0, 1)`` sampler coordinates:
+
+    - ``"thermal"`` (default): ``F_e(e) = e**2``, so ``e_vec`` has an
+      isotropic density ``p(e) = 2e`` in the disk -- smooth and linear near
+      the origin (the natural "thermal" eccentricity shrinkage prior).
+    - ``"uniform_e"``: ``F_e(e) = e``, so ``p(e) = 1`` (equivalently
+      ``p(e1, e2) ~ 1/e``) -- flat in eccentricity magnitude, with a mild
+      C1 cusp at the origin (the squash Jacobian vanishes at ``a = 0``).
+    - ``"direct"``: no squash at all -- ``(a1, a2)`` *are* ``(e1, e2)``, so
+      the user's own declared prior on ``e1, e2`` (e.g. ``Normal(0, sigma)``,
+      matching MB21333's legacy ``--kepler-e-prior rayleigh``) is the
+      physical eccentricity-vector prior directly. moasarc does not port
+      MB21333's optional soft ``|e_vec| < 1`` ceiling penalty for this mode
+      (a joint function of both components, so it cannot be expressed as a
+      per-parameter ``model.prior()`` term) -- pick a prior that already
+      decays before ``|e_vec| = 1`` if that matters, e.g. a small enough
+      ``sigma``.
+
+    Both squashed modes have ``|e_vec| -> 1`` only as ``|a| -> inf`` and
+    ``a = 0 -> e_vec = 0`` exactly, so ``orbital_motion="kepler"`` always
+    reduces exactly to the circular chart at ``e1 = e2 = 0`` regardless of
+    ``mode``.
+    """
+
+    import jax.numpy as jnp
+
+    if mode == "direct":
+        return a1, a2
+    r2 = a1**2 + a2**2
+    safe_r2 = jnp.where(r2 > 1e-12, r2, 1.0)
+    if mode == "uniform_e":
+        scale = jnp.where(r2 > 1e-12, -jnp.expm1(-0.5 * r2) / jnp.sqrt(safe_r2), 0.0)
+    else:
+        factor = jnp.where(r2 > 1e-12, -jnp.expm1(-0.5 * r2) / safe_r2, 0.5)
+        scale = jnp.sqrt(factor)
+    return a1 * scale, a2 * scale
+
+
 def _lom_kepler_rates_from_q_chart(
-    *, theta_star, rho, pi_en, pi_ee, ds, s, alpha, q1, q2, e1_raw, e2_raw
+    *, theta_star, rho, pi_en, pi_ee, ds, s, alpha, q1, q2, e1_raw, e2_raw,
+    eccentricity_chart="thermal",
 ):
     """Eccentric-LOM chart (MB21333's ``_kepler_natural5``).
 
     Anchors an in-plane eccentricity vector on top of the circular q-chart's
-    instantaneous state at the reference epoch. ``e1_raw, e2_raw`` are
-    unconstrained sampler coordinates (again an ordinary ``Normal(0, sigma)``
-    prior, no box); MB21333's "thermal" squash maps them onto the open
-    eccentricity disk (``e1_raw = e2_raw = 0`` <=> circular, ``|a| -> inf``
-    <=> the ``|e_vec| = 1`` wall). Returns VBM's ``(w1, w2, w3, szs, ar)``
-    Kepler quintuple, computed in closed form (no time propagation): ``ar =
-    a / |r0| = (1 + e1) / (1 - e1**2 - e2**2)``.
+    instantaneous state at the reference epoch. ``e1_raw, e2_raw`` are the
+    declared sampler coordinates, mapped onto the physical eccentricity
+    vector by :func:`_kepler_squash_evec` per ``eccentricity_chart``
+    (``e1_raw = e2_raw = 0`` <=> circular for every mode). Returns VBM's
+    ``(w1, w2, w3, szs, ar)`` Kepler quintuple, computed in closed form (no
+    time propagation): ``ar = a / |r0| = (1 + e1) / (1 - e1**2 - e2**2)``.
 
     At ``e1_raw = e2_raw = 0`` this reduces exactly to
     :func:`_lom_rates_from_q_chart` for the same ``q1, q2`` (verified in
@@ -260,12 +302,7 @@ def _lom_kepler_rates_from_q_chart(
     v0_circ = s * jnp.stack([g1 * ca - g2 * sa, g1 * sa + g2 * ca, g3])
     gm = rate_squared * s**3
 
-    r2 = e1_raw**2 + e2_raw**2
-    safe_r2 = jnp.where(r2 > 1e-12, r2, 1.0)
-    factor = jnp.where(r2 > 1e-12, -jnp.expm1(-0.5 * r2) / safe_r2, 0.5)
-    scale = jnp.sqrt(factor)
-    e1 = e1_raw * scale
-    e2 = e2_raw * scale
+    e1, e2 = _kepler_squash_evec(e1_raw, e2_raw, eccentricity_chart)
 
     r_hat = r0 / r0m
     t_raw = v0_circ - jnp.dot(v0_circ, r_hat) * r_hat
@@ -322,6 +359,7 @@ class _VbmCurve:
         self._curve.grad_tol = numerics.grad_tol
         self._finite_source = numerics.finite_source
         self._orbital_motion = microlensing.orbital_motion
+        self._eccentricity_chart = microlensing.eccentricity_chart
         self._parallax = bool(microlensing.parallax)
         if self._parallax:
             if sky is None:
@@ -376,6 +414,7 @@ class _VbmCurve:
                 q2=values["q2"],
                 e1_raw=values["e1"],
                 e2_raw=values["e2"],
+                eccentricity_chart=self._eccentricity_chart,
             )
             orbital = base + (pai_en, pai_ee, w1, w2, w3, szs, ar)
             parameters = jnp.asarray(orbital, dtype=jnp.float64)

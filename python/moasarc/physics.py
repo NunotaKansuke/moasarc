@@ -168,6 +168,7 @@ class MicrolensModel:
     parallax: bool = False
     terrestrial: bool = False
     orbital_motion: str = "static"
+    eccentricity_chart: str = "thermal"
     xallarap: str = "none"
     t_ref: Optional[float] = None
 
@@ -178,6 +179,10 @@ class MicrolensModel:
             raise ValueError("source must be 'single' or 'binary'")
         if self.orbital_motion not in {"static", "circular", "kepler"}:
             raise ValueError("invalid orbital_motion mode")
+        if self.eccentricity_chart not in {"thermal", "uniform_e", "direct"}:
+            raise ValueError(
+                "eccentricity_chart must be 'thermal', 'uniform_e', or 'direct'"
+            )
         if self.xallarap not in {
             "none",
             "orbital_elements",

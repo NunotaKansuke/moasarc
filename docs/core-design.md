@@ -309,12 +309,27 @@ moasarc 側の対応：
   （HMC 初期対数密度が非有限になるクラッシュ）が構造的に起こらない。
   kepler は MB21333 の `_kepler_natural5` を移植：circular チャートの
   基準時刻での瞬時状態 `(r0, v0_circ, GM)` を土台に、非制約座標
-  `(e1,e2)`（MB21333 の "thermal" squash：`r2=e1^2+e2^2`,
-  `scale=sqrt(-expm1(-r2/2)/r2)`）を離心率ベクトルへ写像し、楕円軌道の
-  瞬時速度から `(w1,w2,w3,szs,ar)` を閉形式で計算する
-  （`ar=(1+e1)/(1-e1^2-e2^2)`、時間積分なし）。`e1=e2=0` は恒等的に
-  circular チャートへ帰着する（テストで数値検証済み、
+  `(e1,e2)` を離心率ベクトルへ写像し、楕円軌道の瞬時速度から
+  `(w1,w2,w3,szs,ar)` を閉形式で計算する（`ar=(1+e1)/(1-e1^2-e2^2)`、
+  時間積分なし）。`e1=e2=0` は恒等的に circular チャートへ帰着する
+  （テストで数値検証済み、
   `test_vbm_kepler_orbital_motion_reduces_to_circular_at_zero_eccentricity`）。
+- 離心率ベクトルへの写像自体も MB21333 の `--kepler-e-prior` 3 モードを
+  すべて移植した：`MicrolensModel.eccentricity_chart`（`"thermal"|
+  "uniform_e"|"direct"`、デフォルト `"thermal"`）で選択する
+  （`engines._kepler_squash_evec`）。`"thermal"`：等方分布 `p(e)=2e`
+  （原点で滑らかに線形）。`"uniform_e"`：`p(e)=1`（`p(e1,e2)~1/e`、
+  原点にわずかな cusp）。`"direct"`：写像なし——宣言した `e1,e2` の
+  サンプラー座標が物理的な離心率ベクトルそのもの（MB21333 の旧
+  `--kepler-e-prior rayleigh` に相当。ユーザー自身の `model.prior("e1",
+  Normal(0, sigma))` 等がそのまま離心率の事前分布になる）。どのモードも
+  原点は厳密に `e_vec=0`（circular）へ写るので、`orbital_motion="kepler"`
+  はモードに関わらず `e1=e2=0` で circular に一致する。MB21333 の
+  `"rayleigh"` モードに付随するソフトな `|e_vec|<1` 天井ペナルティ
+  （`kepler_e_ceiling_log_penalty`）は意図的に未移植——`e1,e2` 両方の
+  同時関数であり `model.prior()` の 1 パラメータ 1 事前分布という
+  declarative な枠組みでは表現できないため（必要なら `sigma` を十分
+  小さく選ぶなど、ペナルティなしで済む prior を選ぶ想定）。
 - `_VbmCurve` は `parallax=True` のとき `Event.sky`（`SkyCoord`）から
   VBM の `"hr:mn:sc deg:pr:sc"` 座標文字列を組み立てて
   `SetObjectCoordinates` に渡し、`t0_par_fixed=1, t0_par=t_ref`

@@ -465,6 +465,49 @@ def test_vbm_kepler_orbital_motion_reduces_to_circular_at_zero_eccentricity():
     assert jnp.isfinite(gradient)
 
 
+def test_kepler_eccentricity_chart_modes_agree_at_the_origin_and_reject_invalid():
+    # thermal/uniform_e/direct all squash the origin to e_vec = 0, so all
+    # three modes must reduce to the identical circular-equivalent curve
+    # when e1_raw = e2_raw = 0, regardless of which chart is selected.
+    times = jnp.linspace(-0.12, 0.12, 5)
+    rates = {**LOM_PARAMETERS, "q1": 1.0e-3, "q2": 5.0e-4, "e1": 0.0, "e2": 0.0}
+    reference = None
+    for mode in ("thermal", "uniform_e", "direct"):
+        kepler = moasarc.MicrolensModel(
+            lens="binary", source="single", parallax=True,
+            orbital_motion="kepler", eccentricity_chart=mode, t_ref=0.0,
+        )
+        mag = _real_magnification("vbm", times, rates, microlensing=kepler, sky=_SKY)
+        assert jnp.all(jnp.isfinite(mag))
+        if reference is None:
+            reference = mag
+        else:
+            assert jnp.allclose(reference, mag, atol=1e-8)
+
+    # thermal and uniform_e squash the same raw (e1_raw, e2_raw) != 0
+    # differently, so away from the origin they must disagree; "direct"
+    # skips squashing entirely, so it disagrees with both.
+    moving = {**rates, "e1": 0.3, "e2": -0.1}
+    mags = {}
+    for mode in ("thermal", "uniform_e", "direct"):
+        kepler = moasarc.MicrolensModel(
+            lens="binary", source="single", parallax=True,
+            orbital_motion="kepler", eccentricity_chart=mode, t_ref=0.0,
+        )
+        mags[mode] = _real_magnification(
+            "vbm", times, moving, microlensing=kepler, sky=_SKY,
+        )
+    assert not np.allclose(mags["thermal"], mags["uniform_e"])
+    assert not np.allclose(mags["thermal"], mags["direct"])
+    assert not np.allclose(mags["uniform_e"], mags["direct"])
+
+    with pytest.raises(ValueError, match="eccentricity_chart"):
+        moasarc.MicrolensModel(
+            lens="binary", source="single", parallax=True,
+            orbital_motion="kepler", eccentricity_chart="rayleigh", t_ref=0.0,
+        )
+
+
 def test_orbital_motion_is_unsupported_on_lcbinint():
     circular = moasarc.MicrolensModel(
         lens="binary", source="single", parallax=True,
