@@ -109,6 +109,7 @@ class BayesModel:
         self._microlensing_curves = None
         self._galactic_prior_term = None
         self._theta_star_configured = False
+        self._theta_star_provider_owned = False
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
         self._reparams = []
 
@@ -145,9 +146,9 @@ class BayesModel:
 
         The observed arrays remain owned by :class:`Event`.  This method only
         declares which dataset anchors the internal source-flux ratios.  The
-        joint Gaussian likelihood supplies unbounded flat-in-log source-flux
-        priors, unbounded flat-in-linear blend priors, and its default error
-        scale internally.
+        Joint Gaussian photometry has no implicit source-flux, blend-flux, or
+        noise-scale priors. Each named variable must be explicitly declared or
+        fixed before ``likelihood('gaussian')``.
         """
 
         from .photometry import _PhotometricNoise, _SourcePhotometry
@@ -169,7 +170,7 @@ class BayesModel:
         }
         return self
 
-    def theta_star(self, relation=None, *, name="theta_star"):
+    def theta_star(self, relation=None, *, name="theta_star", provider_owned=False):
         """Add a sampled angular source radius and a supplied relation.
 
         ``theta_star`` is not assigned an independent user prior.  Instead,
@@ -201,7 +202,10 @@ class BayesModel:
                 "model.theta_star() requires model.photometry(reference='<dataset>') "
                 "before the Gaussian joint likelihood"
             )
-        selected = resolve_theta_star_relation(relation)
+        if provider_owned and relation is not None:
+            raise TypeError("provider-owned theta_star cannot also use a surface-brightness relation")
+        if not provider_owned:
+            selected = resolve_theta_star_relation(relation)
         name = str(name)
         if name in self._fixed:
             raise ValueError(f"theta-star parameter {name!r} is fixed")
@@ -222,14 +226,20 @@ class BayesModel:
         # supplies the Normal density in log(theta), yielding the intended
         # physical-space log-normal conditional distribution.
         self.prior(name, LogFlat())
-        component = _ThetaStarTerm(
-            selected,
-            name=name,
-            dataset_names=self.dataset_names,
-        )
-        self._terms.append(
-            _ObjectTerm(component, priority=110, label="theta_star_relation")
-        )
+        if provider_owned:
+            # The internal LogFlat is a support measure: its physical -log(theta)
+            # cancels the positive sampler-chart Jacobian, leaving a provider
+            # term declared with respect to d log(theta) exactly once.
+            self._theta_star_provider_owned = True
+        else:
+            component = _ThetaStarTerm(
+                selected,
+                name=name,
+                dataset_names=self.dataset_names,
+            )
+            self._terms.append(
+                _ObjectTerm(component, priority=110, label="theta_star_relation")
+            )
         self._theta_star_configured = True
         return relation if callable(relation) else self
 
@@ -353,11 +363,20 @@ class BayesModel:
 
         if self._galactic_prior_term is None:
             return
+        provider_meta = self._galactic_prior_term.provider_metadata
+        provider_owns_theta = bool(provider_meta.get("theta_star_owned", False))
         if not self._theta_star_configured:
-            raise ValueError(
-                "galactic_prior requires a registered theta_star relation; "
-                "use @model.theta_star before model.compile()"
-            )
+            raise ValueError("galactic_prior requires theta_star configuration")
+        if provider_owns_theta and not getattr(self, "_theta_star_provider_owned", False):
+            raise ValueError("GAPMOE-owned theta_star requires model.theta_star(provider_owned=True)")
+        if not provider_owns_theta and getattr(self, "_theta_star_provider_owned", False):
+            raise ValueError("provider-owned theta_star was requested but provider does not own it")
+        if provider_meta["mode"] == "conditional":
+            flux_names = [f"Fs_{dataset}" for dataset in self.dataset_names]
+            priors = {parameter.name: parameter.prior for parameter in self._parameters}
+            improper = [name for name in flux_names if name not in priors or type(priors[name]).__name__ in {"LogFlat", "Flat"}]
+            if improper:
+                raise ValueError("conditional Galactic provider requires separate proper Fs priors: " + ", ".join(improper))
         photometry = self._photometry_spec
         if photometry is None or photometry.get("source") is None:
             raise ValueError(
@@ -421,7 +440,6 @@ class BayesModel:
                 built = factory(likelihood=name, data=self.data, **options)
             else:
                 from .lightcurve import LightCurveLikelihood
-                from .priors import LogFlat
                 photometry = self._photometry_spec
                 if name == "profile":
                     if photometry is not None and photometry["source"] is not None:
@@ -457,16 +475,18 @@ class BayesModel:
                             "model.photometry(reference='<dataset>')"
                         )
                     source = photometry["source"]
-                    source_prior = LogFlat()
-                    from .priors import Flat
-
-                    blend_prior = Flat()
-                    for dataset in self.dataset_names:
-                        if f"Fs_{dataset}" not in self.param_names:
-                            self.prior(f"Fs_{dataset}", source_prior)
-                        if f"Fb_{dataset}" not in self.param_names:
-                            self.prior(f"Fb_{dataset}", blend_prior)
-                    photometry["noise"].register(self, self.dataset_names)
+                    required = tuple(
+                        f"{prefix}_{dataset}"
+                        for dataset in self.dataset_names
+                        for prefix in ("Fs", "Fb", "log_k")
+                    )
+                    declared = set(self.param_names) | set(self._fixed)
+                    missing = [item for item in required if item not in declared]
+                    if missing:
+                        raise ValueError(
+                            "joint Gaussian likelihood requires explicit priors or "
+                            "fixed values for: " + ", ".join(missing)
+                        )
                     self._source_flux_chart = {
                         "reference": f"Fs_{source.reference}",
                         "names": tuple(

@@ -5,6 +5,6 @@ physical-space density protocol required by the HMC compiler, including
 support bounds and a JAX-compatible log density.
 """
 
-from .priors import Flat, LogFlat, LogUniform, Normal, Prior, Uniform
+from .priors import Flat, LogFlat, LogNormal, LogUniform, Normal, Prior, Uniform
 
-__all__ = ["Prior", "Flat", "LogFlat", "LogUniform", "Normal", "Uniform"]
+__all__ = ["Prior", "Flat", "LogFlat", "LogNormal", "LogUniform", "Normal", "Uniform"]

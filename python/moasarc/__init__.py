@@ -16,7 +16,7 @@ from .parameterization import (
 )
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from .stellar import StellarModel
-from .dist import Flat, LogFlat, LogUniform, Normal, Prior, Uniform
+from .dist import Flat, LogFlat, LogNormal, LogUniform, Normal, Prior, Uniform
 from .target import CompiledTarget, GradientCheck
 
 __all__ = [
@@ -34,6 +34,7 @@ __all__ = [
     "LightCurvePrediction",
     "LimbDarkening",
     "LogFlat",
+    "LogNormal",
     "LogUniform",
     "MicrolensModel",
     "BayesModel",

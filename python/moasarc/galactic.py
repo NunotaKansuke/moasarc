@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 
+_PROVIDER_MODES = {"conditional", "joint_cmd"}
+
+
 class _GalacticPriorTerm:
     """Expose a Galactic prior provider as one HMC log-density term.
 
@@ -42,6 +45,33 @@ class _GalacticPriorTerm:
             raise TypeError(
                 "Galactic prior provider must expose log_density(values)"
             )
+        metadata = getattr(provider, "metadata", None)
+        metadata = metadata() if callable(metadata) else metadata
+        if not isinstance(metadata, dict):
+            raise TypeError(
+                "Galactic prior provider must expose immutable metadata() with "
+                "mode, units, event-rate ownership, and murel interpolation"
+            )
+        mode = metadata.get("mode")
+        if mode not in _PROVIDER_MODES:
+            raise ValueError("Galactic provider metadata mode must be 'conditional' or 'joint_cmd'")
+        if not isinstance(metadata.get("include_event_rate"), bool):
+            raise ValueError("Galactic provider metadata must declare include_event_rate")
+        if metadata.get("murel_interpolation") not in {"nearest", "smooth", "none"}:
+            raise ValueError("Galactic provider metadata must declare murel_interpolation")
+        units = metadata.get("units")
+        if not isinstance(units, dict) or any(name not in units for name in names):
+            raise ValueError("Galactic provider metadata units must cover every declared name")
+        if metadata.get("sampled_distance", False) and metadata["murel_interpolation"] == "nearest":
+            raise ValueError(
+                "sampled-distance Galactic providers require smooth murel interpolation; "
+                "nearest is not HMC-safe"
+            )
+        calibration = metadata.get("calibration")
+        if mode == "joint_cmd" and not isinstance(calibration, dict):
+            raise ValueError("joint_cmd provider requires magnitude calibration metadata")
+        self.provider_metadata = dict(metadata)
+        self.mode = mode
         self.provider = provider
         self.names = names
         self.required_parameters = names
