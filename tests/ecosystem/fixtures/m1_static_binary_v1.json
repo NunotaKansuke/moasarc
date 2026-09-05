@@ -14,8 +14,9 @@
     "linear_ld": {"c": 0.5, "d": 0.0, "owner": "E04"}, "square_root_ld": {"c": 0.3, "d": 0.2, "owner": "E04"},
     "mixed_mask": {"count": 257, "start": -0.3, "stop": 0.3, "rule": "i%4==0 or i%17==0", "owner": "E03/E04"},
     "invalid_inputs": ["tE=0", "s=0", "q=0", "rho=0", "nan_epoch", "wrong_rank", "mask_length_mismatch"], "dtype_promotion": {"input_dtype": "float32", "native_dtype": "float64"},
-    "smooth_near_caustic": {"physical": {"t0": 0.0, "tE": 1.0, "u0": 0.02, "alpha": 0.0, "s": 1.0, "q": 0.2, "rho": 0.01}, "times": [0.1], "classification": "SMOOTH_ACCEPTED_CORPUS", "source": "/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint/tests/regression/test_component_refinement.py", "case_id": "caustic_crossing"},
-    "contact_measure_zero": {"source_x": -0.0018142286249781168, "source_y": -0.0027263649720469462, "s": 0.7, "q": 0.003, "rho": 0.003, "classification": "NONSMOOTH_OR_UNRESOLVED", "source": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/test/test_kernel.py", "case_id": "test_unconverged_grazing_gradient_best_effort_by_default_strict_nan_optin"}
+    "lcbinint_smooth_near_caustic": {"physical": {"t0": 0.0, "tE": 1.0, "u0": 0.02, "alpha": 0.0, "s": 1.0, "q": 0.2, "rho": 0.01}, "times": [0.1], "classification": "SMOOTH_ACCEPTED_CORPUS", "source": "/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint/tests/regression/test_component_refinement.py", "case_id": "caustic_crossing"},
+    "autodiff_vbm_smooth_near_caustic": {"classification": "MISSING_SOURCE_DEPENDENCY", "owner": "E03", "reason": "pinned corpus has smooth-clear and grazing cases but no source-labelled smooth near-caustic point"},
+    "contact_measure_zero": {"classification": "MISSING_SOURCE_DEPENDENCY", "owner": "E03/E04", "reason": "pinned corpus grazing case is not evidence of an exact measure-zero contact"}
   },
   "finite_difference_relative_steps": [0.0002, 0.0001, 0.00005, 0.00002],
   "tolerance_rationale": "Coordinate identities are analytic; general trigonometric packs allow two float64 ulps. Numerical value and gradient tolerances are the contract's fixed fixture budgets."

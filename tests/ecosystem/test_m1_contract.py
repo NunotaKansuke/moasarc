@@ -50,9 +50,28 @@ def test_assertion_1_q_exchange_value_symmetry_through_public_adapter():
         for engine in ("vbm","lcbinint"):
             np.testing.assert_allclose(_public_curve(engine,left,[-x]),_public_curve(engine,right,[x]),rtol=3e-5,atol=8e-5)
 
-def test_assertion_1_q_exchange_chain_factors_are_data_backed():
-    q=FIXTURE["cases"]["q_exchange"]["q"][0]
-    np.testing.assert_array_equal(np.diag(np.diag([-1.,1.,1.,-1/q**2,1.])),[-1.,1.,1.,-2500.,1.])
+@pytest.mark.parametrize("engine",["autodiff_vbm","lcbinint"])
+def test_assertion_1_q_exchange_real_low_level_jacobian(engine):
+    """Evaluate both real engines at reciprocal/reflected smooth geometry."""
+    import jax, jax.numpy as jnp
+    z=jnp.array([.037,-.021,.007,.02,.9],dtype=jnp.float64) # x,y,rho,q,s
+    if engine=="autodiff_vbm":
+        from autodiff_vbm import binary_mag_from_trajectory
+        def value(p): return binary_mag_from_trajectory(jnp.array([p[0]]),jnp.array([p[1]]),p[2],p[3],jnp.array([p[4]]),tol=1e-4,retol=1e-4)[0]
+        tolerance=2e-8
+    else:
+        import lcbinint
+        curve=lcbinint.LightCurve(lens="binary",options=lcbinint.Options(jax=True,coordinates="vbm",tol=1e-4,reltol=1e-4))
+        # At time 0, t0=x and u0=-y expose the native VBM source coordinates.
+        def value(p): return curve.magnification(jnp.array([0.]),dict(t0=p[0],tE=1.,u0=-p[1],alpha=0.,s=p[4],q=p[3],rho=p[2]))[0]
+        tolerance=3e-4
+    reflected=z.at[0].set(-z[0]).at[3].set(1/z[3])
+    a,b=value(z),value(reflected); ja,jb=jax.jacrev(value)(z),jax.jacrev(value)(reflected)
+    np.testing.assert_allclose(a,b,rtol=tolerance,atol=tolerance)
+    np.testing.assert_allclose(ja[0],-jb[0],rtol=tolerance,atol=tolerance)
+    np.testing.assert_allclose(ja[1:3],jb[1:3],rtol=tolerance,atol=tolerance)
+    np.testing.assert_allclose(ja[4],jb[4],rtol=tolerance,atol=tolerance)
+    np.testing.assert_allclose(ja[3],-jb[3]/z[3]**2,rtol=tolerance,atol=tolerance)
 
 def test_assertion_1_equal_mass_axis_value_symmetry_through_public_adapter():
     case=FIXTURE["cases"]["equal_mass_axis"]
@@ -72,7 +91,7 @@ def test_assertion_3_public_scalar_vs_batch_values_when_status_abi_is_unavailabl
         scalar=np.array([_public_curve(engine,case["physical"],[time])[0] for time in case["times"]])
         np.testing.assert_allclose(batch,scalar,rtol=2e-12,atol=2e-12)
 
-@pytest.mark.xfail(reason="E03: pinned forward/JVP refinement-target mismatch",strict=True)
+@pytest.mark.xfail(reason="E03: pinned forward/JVP refinement-target mismatch",raises=AssertionError,strict=True)
 def test_assertion_4_review_vbm_ordinary_and_jvp_primal_are_bitwise_equal():
     """Only documented value equality is expected to fail; imports/API errors fail hard."""
     import jax
@@ -95,13 +114,23 @@ def test_assertion_5_tight_reference_plan_scaffold():
     Plan=_need_m1_api("EvaluationPlan","E03/E04/E05"); assert Plan(value_atol=1e-8,value_rtol=1e-8).fallback_policy_id=="none"
 
 def test_assertion_6_multistep_physical_fd_on_smooth_public_case():
-    import jax, jax.numpy as jnp
+    # Expected E05 signature: compile_m1_curve(engine, physical, times, plan)
+    # -> object.value_jacobian()=(A,J_phys,diagnostics), object.value().
+    compile_curve=_need_m1_api("compile_m1_curve","E03/E04/E05")
     case=FIXTURE["cases"]["regular_uniform"]; steps=FIXTURE["finite_difference_relative_steps"]
+    plan={**FIXTURE["plan"],"value_atol":1e-8,"value_rtol":1e-8,"fallback_policy_id":"none"}
     for engine in ("vbm","lcbinint"):
-        def target(u): return jnp.sum(_public_curve(engine,{**case["physical"],"u0":u},case["times"]))
-        grad=float(jax.grad(target)(.2)); fd=np.array([float((target(.2+h)-target(.2-h))/(2*h)) for h in steps])
-        assert np.any(np.abs(np.diff(fd))<=3e-4*np.maximum(1.,np.abs(fd[:-1])))
-        assert np.min(np.abs(fd-grad))<=3e-4*max(1.,np.max(np.abs(fd)))
+        curve=compile_curve(engine,case["physical"],case["times"],plan)
+        _,jac,_=curve.value_jacobian()
+        for column,name in enumerate(FIXTURE["physical_order"]):
+            values=[]
+            for h in steps:
+                plus,minus=dict(case["physical"]),dict(case["physical"])
+                if name in {"tE","s","q","rho"}: plus[name]*=np.exp(h); minus[name]*=np.exp(-h); denominator=2*h
+                else: plus[name]+=h; minus[name]-=h; denominator=2*h
+                values.append((compile_curve(engine,plus,case["times"],plan).value()-compile_curve(engine,minus,case["times"],plan).value())/denominator)
+            values=np.asarray(values); assert np.any(np.abs(np.diff(values,axis=0))<=3e-4*np.maximum(1.,np.abs(values[:-1])))
+            np.testing.assert_allclose(jac[:,column],values[np.argmin(np.max(np.abs(values-jac[:,column]),axis=1))],rtol=3e-4,atol=3e-4)
 
 def test_assertion_7_regular_cross_engine_parity():
     case=FIXTURE["cases"]["regular_uniform"]
@@ -130,6 +159,13 @@ def test_mixed_mask_is_deterministic_and_native_abi_is_feature_detected():
     n=FIXTURE["cases"]["mixed_mask"]["count"]; mask=np.array([(i%4==0 or i%17==0) for i in range(n)])
     assert mask.dtype==bool and mask.shape==(257,); _need_m1_api("EvaluationPlan","E03/E04/E05")
 
-def test_corpus_cases_have_honest_classification_and_provenance():
-    for name,classification in (("smooth_near_caustic","SMOOTH_ACCEPTED_CORPUS"),("contact_measure_zero","NONSMOOTH_OR_UNRESOLVED")):
-        case=FIXTURE["cases"][name]; assert case["classification"]==classification and Path(case["source"]).is_file() and case["case_id"]
+def test_lcbinint_corpus_smooth_case_is_evaluated_and_classified():
+    case=FIXTURE["cases"]["lcbinint_smooth_near_caustic"]
+    assert Path(case["source"]).is_file() and case["classification"]=="SMOOTH_ACCEPTED_CORPUS"
+    assert np.all(np.isfinite(_public_curve("lcbinint",case["physical"],case["times"])))
+
+@pytest.mark.parametrize("name",["autodiff_vbm_smooth_near_caustic","contact_measure_zero"])
+def test_missing_corpus_source_is_explicit_dependency(name):
+    case=FIXTURE["cases"][name]
+    if case["classification"]=="MISSING_SOURCE_DEPENDENCY": pytest.xfail(f"{case['owner']}: {case['reason']}")
+    raise AssertionError("replace missing-source fixture only with provenance-backed input")
