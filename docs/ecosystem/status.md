@@ -7,7 +7,8 @@
 | E02 | integrated | Terra / medium | completed lcbinint E02 worktree | `519dbd3` | `bfa8b5e` | E00 | [E02 logs](../../../../../artifacts/E02/) — C++ 2/2, Python epoch 20/20, 48-condition value/state differences 0, deep certification 12 conditions at 1.13755x, integration rebuild + MOASARC 27/27 | Await E01; E04 may then use this integrated lcbinint result. |
 | E03 | blocked | Terra / high, Sol review | `tasks/E03/autodiff-vbm` | `9646fa379c3ff80c6636bd30ea666bc8b69f4430` | `32dbf18e242ef59342fb26830cdca6a0cdc9f9c4` (unintegrated) | E01 | [E03 report](../../../../../artifacts/E03/e03-value-grad.md) — fixed-mask mismatch closed; fast `35 passed, 1 xfailed`; cross-call state and ordinary/JVP separation remain | Need an upstream instance-owned/reset API or an explicitly approved fork policy; do not vendor the temporary patch. |
 | E04 | integrated | Terra / high | completed lcbinint E04 worktree | `25fcfb5e7bf3f79c41bf3c9ff6015c5d44f31b73` | `a43120c` | E01, E02 | [E04 logs](../../../../../artifacts/E04/) — review passed; focused 37 and JAX-IR 43 checks passed; fixed-LD ordinary/JVP closure; x64 integration full `50 passed, 32 xfailed` in 15.41 s; batch `0.822 s` vs same forced-finite scalar `1.467 s` | Await E03; then E05 joins the two engine adapters. |
-| E05–E08 | todo | per playbook | not created | pending dependencies | — | see playbook | — | Do not start automatically from this record update. |
+| E06 | integrated | Terra / high, Sol review | completed MOASARC and GAPMOE E06 worktrees | MOASARC `a219898`; GAPMOE `2bc90df` | MOASARC `543ac3d`; GAPMOE `293c5c0` | E01 | [E06 metrics](../../../../../artifacts/E06/gapmoe-e06-murel-metrics.json) — independent raw-table NumPy oracle; review passed; integration focused MOASARC `9 passed`, GAPMOE `23 passed`; MOASARC full `59 passed, 32 xfailed`; GAPMOE full `182 passed, 5 failed`, with four baseline-identical failures and one x64-sensitive pre-existing exact-zero assertion | Await E03-dependent model assembly and posterior validation. |
+| E05, E07, E08 | blocked | per playbook | not created | pending E03 | — | E03 and later gates | — | Resolve the VBMicrolensing state-ownership policy before continuing. |
 
 ## E00 evidence
 
@@ -24,3 +25,13 @@ It succeeded with `GSL_ROOT` and `CMAKE_PREFIX_PATH` set to
 
 The original checkouts remain untouched.  Their observed dirty states and the
 verified clean integration worktrees are retained in `ecosystem-lock.json`.
+
+E06's smooth murel acceptance used an independent NumPy oracle constructed
+from the raw grouped histogram table.  Its worst distance-prior-weighted TV
+mean/p95 were `0.006609`/`0.015113`, and its worst `(ML,DL,DS)` marginal
+change was `2.0182e-05`, below the respective `0.05`/`0.15` and `5e-3`
+limits.  All normalization, positivity, node-parity, zero-group, JVP,
+reverse-gradient, and boundary checks passed.  The integration GAPMOE suite's
+fifth failure appears only with global JAX x64 enabled and is the existing
+`consistency_tol=0` precision-sensitive assertion; E06 focused tests remain
+clean and the other four failures exactly match the pinned baseline.
