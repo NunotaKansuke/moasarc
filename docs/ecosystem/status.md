@@ -4,7 +4,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | E00 | integrated | Terra / medium | `/rogue1_8/nunota/moasarc-ecosystem/tasks/E00/moasarc` | `2a886d6b992a80017f36d8bbb7e87718eca5fbb1` | `51c0aecda112a0df232d9870e5f1342cc674e112` | none | [baseline log](../../../../../artifacts/e00-baseline.log), [import log](../../../../../artifacts/e00-import-provenance.log) | Begin E01 only after reviewing this lock and the adopted playbook. |
 | E01 | todo | Sol / high then Terra / medium | not created | pending E00 integration | — | E00 | — | Establish the value/JVP, coordinate, error, failure and batch contract. |
-| E02 | todo | Terra / medium | not created | `lcbinint` `10504ce971c98c11d7b8630200e7be5ef185b9b1` | — | E00 | — | Use the algebraic-boundary base only; see `tasks/E02.md`. |
+| E02 | integrated | Terra / medium | completed lcbinint E02 worktree | `519dbd3` | `bfa8b5e` | E00 | [E02 logs](../../../../../artifacts/E02/) — C++ 2/2, Python epoch 20/20, 48-condition value/state differences 0, deep certification 12 conditions at 1.13755x, integration rebuild + MOASARC 27/27 | Await E01; E04 may then use this integrated lcbinint result. |
 | E03–E08 | todo | per playbook | not created | pending dependencies | — | see playbook | — | Do not start automatically from E00. |
 
 ## E00 evidence
