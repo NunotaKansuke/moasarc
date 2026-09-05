@@ -4,6 +4,11 @@ from __future__ import annotations
 
 
 _PROVIDER_MODES = {"conditional", "joint_cmd"}
+_MUREL_INTERPOLATIONS = {"nearest", "bilinear", "none"}
+_KNOWN_UNITS = {
+    "day", "dimensionless", "rad", "kpc", "mas", "Msun", "mas/yr",
+    "AU/yr (N,E)", "flux",
+}
 
 
 class _GalacticPriorTerm:
@@ -57,23 +62,38 @@ class _GalacticPriorTerm:
             raise ValueError("Galactic provider metadata mode must be 'conditional' or 'joint_cmd'")
         if not isinstance(metadata.get("include_event_rate"), bool):
             raise ValueError("Galactic provider metadata must declare include_event_rate")
-        if metadata.get("murel_interpolation") not in {"nearest", "smooth", "none"}:
+        interpolation = metadata.get("murel_interpolation")
+        # ``smooth`` is the design-era spelling; the accepted available-corner
+        # implementation is canonically called ``bilinear``.
+        if interpolation == "smooth":
+            interpolation = "bilinear"
+        if interpolation not in _MUREL_INTERPOLATIONS:
             raise ValueError("Galactic provider metadata must declare murel_interpolation")
         units = metadata.get("units")
         if not isinstance(units, dict) or any(name not in units for name in names):
             raise ValueError("Galactic provider metadata units must cover every declared name")
-        if metadata.get("sampled_distance", False) and metadata["murel_interpolation"] == "nearest":
+        unknown_units = [name for name in names if units.get(name) not in _KNOWN_UNITS]
+        if unknown_units:
             raise ValueError(
-                "sampled-distance Galactic providers require smooth murel interpolation; "
+                "Galactic provider metadata has unknown unit/convention for: "
+                + ", ".join(unknown_units)
+            )
+        if metadata.get("sampled_distance", False) and interpolation == "nearest":
+            raise ValueError(
+                "sampled-distance Galactic providers require bilinear murel interpolation; "
                 "nearest is not HMC-safe"
             )
         calibration = metadata.get("calibration")
-        if mode == "joint_cmd" and not isinstance(calibration, dict):
-            raise ValueError("joint_cmd provider requires magnitude calibration metadata")
-        self.provider_metadata = dict(metadata)
+        calibration_flux_names = ()
+        if mode == "joint_cmd":
+            calibration_flux_names = _validate_joint_calibration(calibration)
+        normalized_metadata = dict(metadata)
+        normalized_metadata["murel_interpolation"] = interpolation
+        self.provider_metadata = normalized_metadata
         self.mode = mode
         self.provider = provider
         self.names = names
+        self.calibration_flux_names = calibration_flux_names
         self.required_parameters = names
         self.priority = int(priority)
         self.label = "galactic_prior"
@@ -108,3 +128,35 @@ class _GalacticPriorTerm:
 
 
 __all__ = []
+
+
+def _validate_joint_calibration(calibration):
+    if not isinstance(calibration, dict):
+        raise ValueError("joint_cmd provider requires magnitude calibration metadata")
+    bands = calibration.get("bands")
+    reference = calibration.get("reference_band")
+    color_bands = calibration.get("color_bands")
+    if not isinstance(bands, dict) or not isinstance(reference, str):
+        raise ValueError("joint_cmd calibration must declare bands and reference_band")
+    if not isinstance(color_bands, (tuple, list)) or len(color_bands) != 2:
+        raise ValueError("joint_cmd calibration must declare two color_bands")
+    if reference not in color_bands:
+        raise ValueError("joint_cmd calibration reference_band must be a color band")
+    required_bands = set(color_bands) | {reference}
+    if set(bands) != required_bands:
+        raise ValueError("joint_cmd calibration must cover exactly two CMD bands")
+    flux_names = []
+    for band in required_bands:
+        item = bands[band]
+        if not isinstance(item, dict):
+            raise ValueError(f"joint_cmd calibration for {band!r} must be a mapping")
+        name = item.get("flux_name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"joint_cmd calibration for {band!r} needs flux_name")
+        flux_names.append(name)
+        for key in ("zero_point", "flux_unit", "extinction_convention"):
+            if key not in item:
+                raise ValueError(f"joint_cmd calibration for {band!r} needs {key}")
+    if len(set(flux_names)) != 2:
+        raise ValueError("joint_cmd calibration requires two independent source fluxes")
+    return tuple(flux_names)

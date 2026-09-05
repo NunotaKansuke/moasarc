@@ -174,6 +174,35 @@ class LogNormal(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
+class CmdFluxSupport(Prior):
+    """Positive log-coordinate support for a jointly modelled CMD flux.
+
+    This is intentionally not a source-flux prior: its zero log-density only
+    declares the positive, unbounded physical variable needed by the
+    reference/ratio sampler chart.  A ``joint_cmd`` Galactic provider supplies
+    the normalized source density and flux-to-magnitude Jacobian instead.
+    """
+
+    optimizer_transform = "log"
+    galactic_cmd_support = True
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def initial(self):
+        return 1.0
+
+    def log_prob(self, value):
+        value = float(value)
+        return 0.0 if math.isfinite(value) and value > 0.0 else float("-inf")
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        valid = jnp.isfinite(value) & (value > 0.0)
+        return jnp.where(valid, 0.0, -jnp.inf)
+
+
 class LogUniform(Prior):
     """Jeffreys density on a positive interval, sampled in log coordinates."""
 
@@ -212,4 +241,4 @@ class LogUniform(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
-__all__ = ["Prior", "Flat", "LogFlat", "LogNormal", "Uniform", "Normal", "LogUniform"]
+__all__ = ["Prior", "Flat", "LogFlat", "LogNormal", "CmdFluxSupport", "Uniform", "Normal", "LogUniform"]

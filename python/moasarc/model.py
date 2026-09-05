@@ -379,6 +379,26 @@ class BayesModel:
             improper = [name for name in flux_names if name not in priors or type(priors[name]).__name__ in {"LogFlat", "Flat"}]
             if improper:
                 raise ValueError("conditional Galactic provider requires separate proper Fs priors: " + ", ".join(improper))
+        else:
+            from .priors import CmdFluxSupport
+
+            expected_fluxes = {f"Fs_{dataset}" for dataset in self.dataset_names}
+            calibrated_fluxes = set(self._galactic_prior_term.calibration_flux_names)
+            if calibrated_fluxes != expected_fluxes:
+                raise ValueError(
+                    "joint_cmd Galactic provider calibration must map exactly the "
+                    "joint-photometry source fluxes; dataset labels are not bands"
+                )
+            priors = {parameter.name: parameter.prior for parameter in self._parameters}
+            conflicting = [
+                name for name in sorted(calibrated_fluxes)
+                if not isinstance(priors.get(name), CmdFluxSupport)
+            ]
+            if conflicting:
+                raise ValueError(
+                    "joint_cmd source fluxes must use CmdFluxSupport, not an "
+                    "independent Fs/CMD prior: " + ", ".join(conflicting)
+                )
         photometry = self._photometry_spec
         if photometry is None or photometry.get("source") is None:
             raise ValueError(
