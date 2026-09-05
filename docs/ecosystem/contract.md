@@ -201,7 +201,8 @@ return `A_plan`:
 1. eager ordinary evaluation;
 2. jitted ordinary evaluation;
 3. the primal returned by `jax.jvp` in every supported direction;
-4. the primal returned by `jax.value_and_grad` after likelihood composition;
+4. the scalar target returned by `jax.value_and_grad` after likelihood
+   composition, and (when `has_aux=True` is used) its auxiliary `A_plan`;
 5. the diagnostic value paired with `J_geom`.
 
 The forward and value/Jacobian native handlers therefore use the same driver,
