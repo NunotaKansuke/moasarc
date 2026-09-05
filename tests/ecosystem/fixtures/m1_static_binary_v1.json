@@ -20,6 +20,11 @@
     "fallback_policy_id": "none",
     "strict": true
   },
+  "fallback_exercise_plan_overrides": {
+    "refinement_policy_id": "engine-m1-test-forced-primary-failure-v1",
+    "fallback_policy_id": "test-only-same-engine-fallback-v1",
+    "strict": true
+  },
   "assertion_tolerances": {
     "scalar_batch_scaled": 2e-12,
     "scalar_reduction_rtol": 2e-12,
@@ -40,8 +45,11 @@
     },
     "lcbinint_contract_base": {
       "source_commit": "10504ce971c98c11d7b8630200e7be5ef185b9b1",
-      "native_sha256": "90caa492dc2ef6115169d5ac547c54f405ae5aa1d144d0ce697a7a43a0c3005d",
-      "native_build_id": "b90542c29ed8e8df54e0717fb7d939b765bf7bbc"
+      "build_source_path": "/tmp/e01-lcbinint-base",
+      "install_root": "/tmp/e01-lcbinint-base-target",
+      "native_path": "/tmp/e01-lcbinint-base-target/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "140e538810755ea2d04224f003c127fbd1bcbdf50f0eeae40fa84299472da5a4",
+      "native_build_id": "f24979c9bdd16ab739041753bddbe739923da7a4"
     },
     "lcbinint_e02_runtime": {
       "source_commit": "25fcfb5e7bf3f79c41bf3c9ff6015c5d44f31b73",

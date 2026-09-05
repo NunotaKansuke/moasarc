@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import unquote, urlparse
 
 import numpy as np
 import pytest
@@ -82,6 +83,19 @@ def _need_m1_api(attribute, dependency):
 def _native_batch(engine):
     batch = _need_m1_api("NativeM1Batch", ENGINE_DEPENDENCY[engine])
     return lambda method, physical, times, plan: getattr(batch, method)(engine, physical, times, plan)
+
+
+def _lc_algebraic_epoch():
+    try:
+        from lcbinint_jax.cpp_backend import (
+            binary_algebraic_boundary_polar_ffi,
+            cpp_algebraic_boundary_epoch_ffi_available,
+        )
+    except ImportError:
+        pytest.xfail("E04: lcbinint algebraic-boundary JAX FFI is unavailable")
+    if not cpp_algebraic_boundary_epoch_ffi_available():
+        pytest.xfail("E04: lcbinint algebraic-boundary JAX FFI was not built")
+    return binary_algebraic_boundary_polar_ffi
 
 
 def _tight_plan():
@@ -221,31 +235,16 @@ def test_q_exchange_real_low_level_jacobian(engine, tolerance):
             )[0]
 
     else:
-        import lcbinint
-
-        curve = lcbinint.LightCurve(
-            lens="binary",
-            options=lcbinint.Options(
-                jax=True,
-                coordinates="vbm",
-                tol=1.0e-4,
-                reltol=1.0e-4,
-            ),
-        )
+        algebraic_epoch = _lc_algebraic_epoch()
 
         def value(parameters):
-            return curve.magnification(
-                jnp.array([0.0]),
-                {
-                    "t0": parameters[0],
-                    "tE": 1.0,
-                    "u0": -parameters[1],
-                    "alpha": 0.0,
-                    "s": parameters[4],
-                    "q": parameters[3],
-                    "rho": parameters[2],
-                },
-            )[0]
+            return algebraic_epoch(
+                source_x=parameters[0],
+                source_y=parameters[1],
+                source_radius=parameters[2],
+                mass_ratio=parameters[3],
+                separation=parameters[4],
+            ).magnification
 
     reflected = geometry.at[0].set(-geometry[0]).at[3].set(1.0 / geometry[3])
     left = value(geometry)
@@ -306,16 +305,31 @@ def test_plan_shape_dtype_order_and_invalid_inputs_scaffold(count):
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
 def test_engine_domain_and_traced_invalid_closure_scaffold(engine):
+    import jax
+    import jax.numpy as jnp
+
     case = FIXTURE["cases"]["regular_uniform"]
     compile_curve = _need_m1_api("compile_m1_curve", ENGINE_DEPENDENCY[engine])
     for parameter in ("tE", "s", "q", "rho"):
         with pytest.raises(ValueError, match=parameter):
             compile_curve(engine, {**case["physical"], parameter: 0.0}, case["times"], FIXTURE["plan"])
-    result = _native_batch(engine)(
-        "value_jacobian_f64_v1", {**case["physical"], "q": np.nan}, np.asarray(case["times"]), FIXTURE["plan"]
-    )
-    assert np.all(result.status == "INVALID_INPUT")
-    assert np.all(np.isnan(result.A)) and np.all(np.isnan(result.J_geom))
+    batch = _native_batch(engine)
+    valid = batch("value_jacobian_f64_v1", case["physical"], np.asarray(case["times"]), FIXTURE["plan"])
+    invalid_code = valid.metadata["status_codes"]["INVALID_INPUT"]
+
+    @jax.jit
+    def traced(q):
+        result = batch(
+            "value_jacobian_f64_v1",
+            {**case["physical"], "q": q},
+            jnp.asarray(case["times"]),
+            FIXTURE["plan"],
+        )
+        return result.A, result.J_geom, result.status
+
+    value, jacobian, status = traced(jnp.asarray(np.nan, dtype=jnp.float64))
+    assert np.all(status == invalid_code)
+    assert np.all(np.isnan(value)) and np.all(np.isnan(jacobian))
 
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
@@ -349,6 +363,9 @@ def test_native_batch_shape_metadata_and_scalar_equivalence_scaffold(engine):
     assert metadata["coordinate_contract"] == FIXTURE["coordinate_contract"]
     assert metadata["geometry_order"] == FIXTURE["geometry_order"]
     assert metadata["physical_order"] == FIXTURE["physical_order"]
+    for name in ("integrator_id", "source_commit", "native_build_id", "abi_version", "plan_hash"):
+        assert isinstance(metadata[name], str) and metadata[name]
+    assert metadata["fixed_limb_darkening"] == [0.0, 0.0]
 
     _assert_scaled_close(
         batch_result.A, [result.A[0] for result in scalar_results], TOLERANCE["scalar_batch_scaled"]
@@ -431,8 +448,8 @@ def _assert_scalar_reduction_primal(engine):
     raises=AssertionError,
     strict=True,
 )
-def test_vbm_vector_aplan_bitwise_identity_with_has_aux():
-    _assert_vector_aplan_with_aux("vbm")
+def test_vbm_vector_and_scalar_aux_aplan_are_one_target():
+    _assert_vector_and_scalar_aux_aplan("vbm")
 
 
 @pytest.mark.xfail(
@@ -440,36 +457,32 @@ def test_vbm_vector_aplan_bitwise_identity_with_has_aux():
     raises=AssertionError,
     strict=True,
 )
-def test_lcbinint_vector_aplan_bitwise_identity_with_has_aux():
-    _assert_vector_aplan_with_aux("lcbinint")
+def test_lcbinint_vector_and_scalar_aux_aplan_are_one_target():
+    _assert_vector_and_scalar_aux_aplan("lcbinint")
 
 
-def _assert_vector_aplan_with_aux(engine):
+def _assert_vector_and_scalar_aux_aplan(engine):
     import jax
     import jax.numpy as jnp
 
     case = FIXTURE["cases"]["regular_uniform"]
 
-    def curve_with_aux(t0):
-        values = _public_curve(engine, {**case["physical"], "t0": t0}, case["times"])
-        auxiliary = {
-            "count": jnp.asarray(values.shape[0], dtype=jnp.int32),
-            "finite": jnp.all(jnp.isfinite(values)),
-        }
-        return values, auxiliary
+    def curve(t0):
+        return _public_curve(engine, {**case["physical"], "t0": t0}, case["times"])
 
-    ordinary, ordinary_aux = curve_with_aux(case["physical"]["t0"])
-    primal, tangent, jvp_aux = jax.jvp(
-        curve_with_aux,
-        (case["physical"]["t0"],),
-        (1.0,),
-        has_aux=True,
-    )
-    jitted, jitted_aux = jax.jit(curve_with_aux)(case["physical"]["t0"])
+    def scalar_with_curve_aux(t0):
+        values = curve(t0)
+        return jnp.sum(values), values
+
+    t0 = case["physical"]["t0"]
+    ordinary = curve(t0)
+    primal, tangent = jax.jvp(curve, (t0,), (1.0,))
+    jitted = jax.jit(curve)(t0)
+    (scalar, scalar_aux), gradient = jax.value_and_grad(scalar_with_curve_aux, has_aux=True)(t0)
     np.testing.assert_array_equal(np.asarray(ordinary), np.asarray(primal))
     np.testing.assert_array_equal(np.asarray(ordinary), np.asarray(jitted))
-    assert np.all(np.isfinite(tangent))
-    assert ordinary_aux.keys() == jvp_aux.keys() == jitted_aux.keys()
+    np.testing.assert_array_equal(np.asarray(ordinary), np.asarray(scalar_aux))
+    assert np.isfinite(scalar) and np.isfinite(gradient) and np.all(np.isfinite(tangent))
 
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
@@ -545,25 +558,35 @@ def test_regular_uniform_cross_engine_parity():
     )
 
 
+@pytest.mark.xfail(
+    reason="E04: algebraic-boundary fixed-LD ordinary/JVP target is not identical",
+    raises=AssertionError,
+    strict=True,
+)
 @pytest.mark.parametrize("case_id", ["linear_ld", "square_root_ld"])
-def test_fixed_limb_darkening_values_and_geometry_jvp_are_observable(case_id):
+def test_algebraic_fixed_limb_darkening_value_and_jvp_share_target(case_id):
     import jax
+    import jax.numpy as jnp
 
-    regular = FIXTURE["cases"]["regular_uniform"]
     limb = FIXTURE["cases"][case_id]
+    algebraic_epoch = _lc_algebraic_epoch()
+    geometry = jnp.asarray([0.22, 0.15, 0.05, 0.28, 1.35], dtype=jnp.float64)
 
-    def curve(u0):
-        return _public_curve(
-            "lcbinint",
-            {**regular["physical"], "u0": u0},
-            regular["times"],
-            c=limb["c"],
-            d=limb["d"],
-        )
+    def curve(parameters):
+        return algebraic_epoch(
+            source_x=parameters[0],
+            source_y=parameters[1],
+            source_radius=parameters[2],
+            mass_ratio=parameters[3],
+            separation=parameters[4],
+            limb_c=limb["c"],
+            limb_d=limb["d"],
+        ).magnification
 
-    value, tangent = jax.jvp(curve, (0.2,), (1.0,))
-    assert np.all(np.isfinite(value))
-    assert np.all(np.isfinite(tangent))
+    ordinary = curve(geometry)
+    primal, tangent = jax.jvp(curve, (geometry,), (jnp.ones(5, dtype=jnp.float64),))
+    assert np.isfinite(tangent)
+    np.testing.assert_array_equal(np.asarray(ordinary), np.asarray(primal))
 
 
 @pytest.mark.parametrize(
@@ -637,6 +660,18 @@ def test_failure_value_jacobian_error_status_and_modes_scaffold(engine):
     assert np.all(value_failure.value_error > 0.0)
     assert np.all(np.isnan(value_failure.gradient_error))
 
+    fallback_plan = {**FIXTURE["plan"], **FIXTURE["fallback_exercise_plan_overrides"]}
+    fallback = injection.evaluate(engine=engine, kind="forced_primary_failure", plan=fallback_plan)
+    count = len(FIXTURE["cases"]["regular_uniform"]["times"])
+    assert fallback.metadata["fallback_policy_id"] == fallback_plan["fallback_policy_id"]
+    assert fallback.status.shape == fallback.method.shape == (count,)
+    assert fallback.fallback_used.shape == fallback.refinement_level.shape == (count,)
+    assert np.all(fallback.status == fallback.metadata["status_codes"]["OK"])
+    assert np.all(fallback.method == fallback.metadata["forced_fallback_method_code"])
+    assert np.all(fallback.fallback_used) and np.all(fallback.refinement_level >= 0)
+    assert np.all(np.isfinite(fallback.value)) and np.all(np.isfinite(fallback.jacobian))
+    assert fallback.aggregates["fallback_count"] == count
+
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
 def test_mixed_mask_method_status_and_repeated_determinism_scaffold(engine):
@@ -664,6 +699,8 @@ def test_mixed_mask_method_status_and_repeated_determinism_scaffold(engine):
     assert mask.shape == (257,)
     assert np.all(first.method[mask] == first.metadata["finite_method_code"])
     assert np.all(first.method[~mask] == first.metadata["point_method_code"])
+    assert first.fallback_used.shape == first.refinement_level.shape == (count,)
+    assert np.all(~first.fallback_used) and np.all(first.refinement_level >= 0)
     assert np.array_equal(first.status, second.status)
     assert np.array_equal(first.method, second.method)
     np.testing.assert_array_equal(first.A, second.A)
@@ -682,6 +719,13 @@ def test_diagnostic_unavailable_fields_use_sentinel_not_zero_scaffold(engine):
     )
     unavailable = result.metadata["unavailable_integer_sentinel"]
     assert unavailable == FIXTURE["diagnostic_unavailable_integer_sentinel"]
+    metadata = result.metadata
+    assert metadata["engine_id"] == engine and metadata["integrator_id"]
+    for name in ("source_commit", "native_build_id", "abi_version", "plan_hash"):
+        assert isinstance(metadata[name], str) and metadata[name]
+    assert metadata["coordinate_contract"] == FIXTURE["coordinate_contract"]
+    assert metadata["physical_order"] == FIXTURE["physical_order"]
+    assert metadata["geometry_order"] == FIXTURE["geometry_order"]
     for name in ("root_solve_count", "lens_evaluation_count"):
         values = result.diagnostics[name]
         if name in result.metadata["available_diagnostic_fields"]:
@@ -692,6 +736,39 @@ def test_diagnostic_unavailable_fields_use_sentinel_not_zero_scaffold(engine):
     for name in ("value_error", "gradient_error"):
         if name not in result.metadata["available_diagnostic_fields"]:
             assert np.all(np.isnan(getattr(result, name)))
+
+    aggregates = result.aggregates
+    required_counts = {
+        "point_count",
+        "finite_count",
+        "fallback_count",
+        "value_failed_count",
+        "gradient_uncertified_count",
+        "invalid_count",
+    }
+    assert required_counts <= aggregates.keys()
+    assert aggregates["point_count"] == 0
+    assert aggregates["finite_count"] == len(case["times"])
+    assert aggregates["fallback_count"] == int(np.count_nonzero(result.fallback_used))
+    status_codes = metadata["status_codes"]
+    assert aggregates["value_failed_count"] == int(
+        np.count_nonzero(result.status == status_codes["VALUE_UNCERTIFIED"])
+    )
+    assert aggregates["gradient_uncertified_count"] == int(
+        np.count_nonzero(result.status == status_codes["GRAD_UNCERTIFIED"])
+    )
+    assert aggregates["invalid_count"] == int(
+        np.count_nonzero(result.status == status_codes["INVALID_INPUT"])
+    )
+    for field, aggregate in (
+        ("value_error", "worst_value_error"),
+        ("gradient_error", "worst_gradient_error"),
+    ):
+        finite = np.asarray(getattr(result, field))[np.isfinite(getattr(result, field))]
+        if finite.size:
+            assert aggregates[aggregate] == np.max(finite)
+        else:
+            assert np.isnan(aggregates[aggregate])
 
 
 def test_lcbinint_corpus_fixture_is_an_exact_source_transcription():
@@ -764,12 +841,12 @@ def test_runtime_source_and_native_build_provenance():
     import lcbinint
     import lcbinint._lcbinint as lcbinint_native
 
-    del autodiff_vbm, lcbinint
     provenance = FIXTURE["provenance"]
     expected_lcbinint_build = os.environ.get("E01_EXPECT_LCBININT_BUILD", "lcbinint_e02_runtime")
     assert expected_lcbinint_build in {"lcbinint_contract_base", "lcbinint_e02_runtime"}
 
     autodiff_path = Path(autodiff_native.__file__).resolve()
+    lcbinint_package_path = Path(lcbinint.__file__).resolve()
     lcbinint_path = Path(lcbinint_native.__file__).resolve()
     autodiff_expected = provenance["autodiff_vbm"]
     lcbinint_expected = provenance[expected_lcbinint_build]
@@ -777,6 +854,26 @@ def test_runtime_source_and_native_build_provenance():
     assert hashlib.sha256(lcbinint_path.read_bytes()).hexdigest() == lcbinint_expected["native_sha256"]
     assert _elf_build_id(autodiff_path) == autodiff_expected["native_build_id"]
     assert _elf_build_id(lcbinint_path) == lcbinint_expected["native_build_id"]
+    assert lcbinint_path == Path(lcbinint_expected["native_path"]).resolve()
+
+    if expected_lcbinint_build == "lcbinint_contract_base":
+        install_root_text = os.environ.get("E01_EXPECT_LCBININT_ROOT")
+        assert install_root_text, "base verification requires an isolated install root"
+        install_root = Path(install_root_text).resolve()
+        assert install_root == Path(lcbinint_expected["install_root"]).resolve()
+        assert lcbinint_package_path.is_relative_to(install_root)
+        assert lcbinint_path.is_relative_to(install_root)
+        direct_url_path = next(install_root.glob("lcbinint-*.dist-info/direct_url.json"))
+        direct_url = json.loads(direct_url_path.read_text())["url"]
+        build_source = Path(unquote(urlparse(direct_url).path)).resolve()
+        assert build_source == Path(lcbinint_expected["build_source_path"]).resolve()
+        source_head = subprocess.run(
+            ["git", "-C", str(build_source), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        assert source_head == lcbinint_expected["source_commit"]
 
 
 def test_runtime_lcbinint_is_declared_forward_compatibility_validation():
