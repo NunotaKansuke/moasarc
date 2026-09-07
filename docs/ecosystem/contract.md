@@ -585,6 +585,27 @@ counterexample `reference=-.1,color=.5` must change from `(0, NaN)` to
 
 ## 12. Definition of contract completion
 
+### Root-isolation arithmetic follow-up — 2026-09-08
+
+For the opt-in critical-event policy, successful original root locators and
+identity carriers must remain unchanged. An isolation certificate-uncertainty
+failure may trigger one bounded fresh retry using exact-Dyadic coefficients
+of the same frozen polynomial: exact translation before outward interval
+evaluation, and exact point signs when rounded coefficient intervals are
+indecisive. Clear partial root lists and count work from both passes. Do not
+relax simple-root, separation, positive-radius, lift, IFT or topology gates.
+This numerical retry is not a different-engine fallback or sampler retry.
+True degeneracies remain invalid. Reporting remains best-effort for complete
+computed estimates, warnings opt-in, with strict masking explicitly requested.
+
+NUTS diagnostics must distinguish warmup from production and inspect actual
+leapfrog proposals, not infer all-proposal correctness from retained draws.
+The E08 trace records position, momentum, potential gradient, signed step,
+mass, trajectory-initial energy and energy error; saved production step counts
+and divergence flags are reconciled against the trace.
+
+### Completion gate
+
 E03 and E04 satisfy their engine portions only when their native APIs meet the
 same-target, failure, diagnostics and call-count tests. E05 satisfies the
 adapter portion only when the public-to-native transformations and public

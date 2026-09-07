@@ -84,16 +84,26 @@
       "native_build_id": "761dc1150a9aaa09c7b50aff220679071270c35e"
     },
     "lcbinint_e04_runtime": {
-      "source_commit": "3dda84be56150876ec5433d06630fde897f9465f",
-      "first_parent": "d97dea7927ada0680172d168af36567fd66c55a3",
-      "result_commit": "b46f5b0",
+      "source_commit": "810f39e22cba47f3aab4e92f3f66be114c3a740e",
+      "first_parent": "5c166927d3bb611eaedb656ba976f07deeefd14e",
+      "result_commit": "08d1bf3",
       "refinement_policy_id": "algebraic-critical-events-v2",
       "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
-      "native_sha256": "30b9215fc21a0c8e27e246a653980c2bc412ffa292bc9be845099eb8742ffb3e",
-      "native_build_id": "c0cf0831edbffcec40f7426ac3f533f9459dfc52",
-      "build_source_commit": "d97dea7927ada0680172d168af36567fd66c55a3"
+      "native_sha256": "56e09bacfc8368e7ddf5ef2b33cfdf84e932b42d200020127c17dd56205f3f97",
+      "native_build_id": "c883a9f2210ef62ef2bc784ad72d0342d05be7b6",
+      "build_source_commit": "810f39e22cba47f3aab4e92f3f66be114c3a740e"
     },
-    "compatibility_note": "The E02, legacy E04, initial critical-event and global-radial runtimes are retained as forward compatibility history. Current E04 runtime 3dda84b retains complete earlier estimates when finer refinement fails, without relabeling their certificates. Its native code is identical to build source d97dea7; the final merge only records neighboring root-isolation counterexamples. Runtime 6769a6c introduced exact carrier refinement and best-effort budget-exceeded output. The primary agent performed self-review and independent numerical validation without external agents. Earlier contract-base native artifact validation remains historical evidence, not a claim that the new policy exists at that base.",
+    "lcbinint_e04_exact_candidate_history": {
+      "source_commit": "5c166927d3bb611eaedb656ba976f07deeefd14e",
+      "first_parent": "3dda84be56150876ec5433d06630fde897f9465f",
+      "accepted": false,
+      "reason": "Unconditional exact signs changed successful carriers; corrected by current bounded-retry runtime."
+    },
+    "lcbinint_e04_neighbor_history": {
+      "source_commit": "3dda84be56150876ec5433d06630fde897f9465f",
+      "first_parent": "d97dea7927ada0680172d168af36567fd66c55a3"
+    },
+    "compatibility_note": "The E02, legacy E04, initial critical-event and global-radial runtimes are retained as forward compatibility history. Current E04 runtime 810f39e adds bounded exact root-isolation retry while preserving successful original carriers; it repairs the four traced production failures and x/rho neighbor cases. Historical E04 runtime 3dda84b retains complete earlier estimates when finer refinement fails, without relabeling their certificates. Its native code is identical to build source d97dea7; the final merge only records neighboring root-isolation counterexamples. Runtime 6769a6c introduced exact carrier refinement and best-effort budget-exceeded output. The primary agent performed self-review and independent numerical validation without external agents. Earlier contract-base native artifact validation remains historical evidence, not a claim that the new policy exists at that base.",
     "autodiff_vbm_initial_runtime": {
       "source_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d",
       "integration_commit": "75f6f11ce5251242a5fcf9e316bbfe9024e8d132",
