@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import warnings
 from typing import Mapping
 
 import numpy as np
@@ -21,7 +22,8 @@ _PHYSICAL_ORDER = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
 _GEOMETRY_ORDER = ("source_x", "source_y", "rho", "q_native", "separation")
 _STATUS_CODES = {"OK": 0, "INVALID_INPUT": 1, "VALUE_UNCERTIFIED": 2,
                  "GRAD_UNCERTIFIED": 3, "ROOT_FAILURE": 4,
-                 "CAPACITY_EXCEEDED": 5, "FALLBACK_EXHAUSTED": 6}
+                 "CAPACITY_EXCEEDED": 5, "FALLBACK_EXHAUSTED": 6,
+                 "VALUE_ERROR_UNAVAILABLE": 7}
 _UNAVAILABLE = -1
 
 
@@ -45,7 +47,8 @@ class EvaluationPlan:
     gradient_atol: float = 3.0e-4
     refinement_policy_id: str = "engine-m1-explicit"
     fallback_policy_id: str = "none"
-    strict: bool = True
+    strict: bool = False
+    warn_on_uncertified: bool = False
     finite_mask: object = "all_true"
     fixed_limb_darkening: object = field(default_factory=lambda: (0.0, 0.0))
     engine_id: str = ""
@@ -139,10 +142,24 @@ class NativeM1Result:
                 "finite_count": int(np.count_nonzero(np.asarray(self.method) == self.metadata["finite_method_code"])),
                 "fallback_count": int(np.count_nonzero(np.asarray(self.fallback_used))),
                 "value_failed_count": int(np.count_nonzero(status == _STATUS_CODES["VALUE_UNCERTIFIED"])),
+                "value_uncertified_count": int(np.count_nonzero(status == _STATUS_CODES["VALUE_UNCERTIFIED"])),
+                "structural_failure_count": int(np.count_nonzero(np.isin(status, [1,4,5,6]))),
                 "gradient_uncertified_count": int(np.count_nonzero(status == _STATUS_CODES["GRAD_UNCERTIFIED"])),
                 "invalid_count": int(np.count_nonzero(status == _STATUS_CODES["INVALID_INPUT"])),
                 "worst_value_error": float(np.max(ve[np.isfinite(ve)])) if np.any(np.isfinite(ve)) else np.nan,
                 "worst_gradient_error": float(np.max(ge[np.isfinite(ge)])) if np.any(np.isfinite(ge)) else np.nan}
+
+
+def _warn_numerical_status(engine, status):
+    """Host-side opt-in reporting; diagnostics never change numerical results."""
+    codes, counts = np.unique(np.asarray(status), return_counts=True)
+    names = {value: key for key, value in _STATUS_CODES.items()}
+    problems = [f"{names.get(int(code), str(int(code)))}={count}"
+                for code, count in zip(codes, counts) if code != 0]
+    if problems:
+        warnings.warn(f"{engine} numerical diagnostics: " + ", ".join(problems)
+                      + "; inspect status and error estimates; approximate results are not certificates",
+                      RuntimeWarning, stacklevel=2)
 
 
 def _physical_array(values):
@@ -328,6 +345,7 @@ class NativeM1Batch:
         if not _is_tracer(roots) and np.any(np.asarray(roots) != _UNAVAILABLE): available.append("root_solve_count")
         if not _is_tracer(lens) and np.any(np.asarray(lens) != _UNAVAILABLE): available.append("lens_evaluation_count")
         metadata = {"engine_id": engine, "integrator_id": integrator, "engine_commit": plan.engine_commit,
+                    "strict": plan.strict, "warn_on_uncertified": plan.warn_on_uncertified,
                     "source_commit": plan.engine_commit, "native_build_id": plan.native_build_id, "native_sha256": plan.native_sha256, "abi_version": "m1-native-f64-v1",
                     "plan_hash": plan.plan_hash(), "dtype": "float64",
                     "refinement_policy_id": plan.refinement_policy_id,
@@ -338,6 +356,14 @@ class NativeM1Batch:
                     "finite_method_code": finite_method, "unavailable_integer_sentinel": int(_UNAVAILABLE),
                     "available_diagnostic_fields": available + ["value_error", "gradient_error"],
                     "available_error_fields": ["value_error", "gradient_error"]}
+        if plan.warn_on_uncertified:
+            if _is_tracer(status):
+                import jax
+                def report(codes):
+                    jax.debug.callback(lambda value: _warn_numerical_status(engine, value), codes)
+                jax.lax.cond(jnp.any(status != 0), report, lambda codes: None, status)
+            else:
+                _warn_numerical_status(engine, status)
         return NativeM1Result(A, J, ve, ge, status, method,
                               {"refinement_level": refinement, "fallback_used": fallback,
                                "root_solve_count": roots, "lens_evaluation_count": lens},
@@ -369,18 +395,25 @@ class _CompiledM1Curve:
         engine, times, plan = self.engine, self.times, self.plan
 
         @jax.custom_jvp
-        def value_target(*theta):
+        def value_target(epoch_times, *theta):
             values = dict(zip(_PHYSICAL_ORDER, theta))
-            return NativeM1Batch.forward_f64_v1(engine, values, times, plan).A
+            return NativeM1Batch.forward_f64_v1(engine, values, epoch_times, plan).A
 
         @value_target.defjvp
         def value_target_jvp(primals, tangents):
-            values = dict(zip(_PHYSICAL_ORDER, primals))
-            result = NativeM1Batch.value_jacobian_f64_v1(engine, values, times, plan)
-            _, J_phys, _ = _physical_jacobian(result, values, times)
-            tangent = jnp.sum(J_phys * jnp.stack(tangents), axis=1)
+            epoch_times, *theta = primals
+            time_tangent, *theta_tangents = tangents
+            values = dict(zip(_PHYSICAL_ORDER, theta))
+            result = NativeM1Batch.value_jacobian_f64_v1(engine, values, epoch_times, plan)
+            _, J_phys, _ = _physical_jacobian(result, values, epoch_times)
+            tangent = jnp.sum(J_phys * jnp.stack(theta_tangents), axis=1)
+            # Times must be explicit JVP inputs, not captured outer tracers:
+            # runtime reporting effects otherwise leak across nested JIT/JVP.
+            dA_dt = -(result.J_geom[:, 0] * jnp.cos(values['alpha'])
+                      + result.J_geom[:, 1] * jnp.sin(values['alpha'])) / values['tE']
+            tangent = tangent + dA_dt * time_tangent
             return result.A, tangent
-        return value_target(*_physical_array(self.physical))
+        return value_target(jnp.asarray(times,dtype=jnp.float64), *_physical_array(self.physical))
     def metadata(self): return self.native(False).metadata | {"refinement_policy_id": self.plan.refinement_policy_id}
     def lowered_native_call_counts(self, mode):
         import jax

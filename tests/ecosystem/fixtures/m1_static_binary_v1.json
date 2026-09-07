@@ -39,11 +39,11 @@
     "contract_commit": "7d5e22ed178e5cd2470a453fd3838dbae870a208",
     "fixture_review_parent": "49a602ca3d4b94be282ca02a47269e9ce4ee2450",
     "autodiff_vbm": {
-      "source_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d",
-      "integration_commit": "75f6f11ce5251242a5fcf9e316bbfe9024e8d132",
+      "source_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745",
+      "integration_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745",
       "native_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/src/autodiff_vbm/_autodiff_vbm_native.cpython-310-x86_64-linux-gnu.so",
-      "native_sha256": "77cf9a36f6a52bdda29a71f3f72791ebfa4105731e4fa10f62443202a866e3d1",
-      "native_build_id": "4bfa69a5d5009b5ad006f8fd994963e7a553336c",
+      "native_sha256": "8e46ea5a497e8b382e92c91f6b2e4ce711d45809dab05fc2e51cc3cee403e650",
+      "native_build_id": "c24cbe5c70ff8bf14c30f27ce1b60ec0e042b2e3",
       "vbm_fork": {
         "path": "/rogue1_8/nunota/moasarc-ecosystem/forks/VBMicrolensing",
         "upstream": "https://github.com/valboz/VBMicrolensing.git",
@@ -84,6 +84,29 @@
       "native_build_id": "761dc1150a9aaa09c7b50aff220679071270c35e"
     },
     "lcbinint_e04_runtime": {
+      "source_commit": "6769a6c11ed70ec03efe760de0789460cb32ac51",
+      "first_parent": "d8d96072584168d78f2420dde61148b480e261e2",
+      "result_commit": "b46f5b0",
+      "refinement_policy_id": "algebraic-critical-events-v2",
+      "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "5ac1e36ce296e14c7aaef3cca8e6c444f065bed4abef43b0ba6b29b2a1606f17",
+      "native_build_id": "6bd953bbc10b5f5d88367ac1156cb5dc89aa4bc8"
+    },
+    "compatibility_note": "The E02, legacy E04, initial critical-event and global-radial runtimes are retained as forward compatibility history. Current E04 runtime 6769a6c refines exact root carriers and retains best-effort budget-exceeded results unless strict masking is explicitly requested. The primary agent performed self-review and independent numerical validation without external agents. Earlier contract-base native artifact validation remains historical evidence, not a claim that the new policy exists at that base.",
+    "autodiff_vbm_initial_runtime": {
+      "source_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d",
+      "integration_commit": "75f6f11ce5251242a5fcf9e316bbfe9024e8d132",
+      "native_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/src/autodiff_vbm/_autodiff_vbm_native.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "77cf9a36f6a52bdda29a71f3f72791ebfa4105731e4fa10f62443202a866e3d1",
+      "native_build_id": "4bfa69a5d5009b5ad006f8fd994963e7a553336c",
+      "vbm_fork": {
+        "path": "/rogue1_8/nunota/moasarc-ecosystem/forks/VBMicrolensing",
+        "upstream": "https://github.com/valboz/VBMicrolensing.git",
+        "upstream_commit": "92c3f78fcd1c0703a6f0f8938daf58a9fd91e7d4",
+        "fork_commit": "49d8ac969f754beb5ae990a9fa40db8df3a10082"
+      }
+    },
+    "lcbinint_e04_global_radial_runtime": {
       "source_commit": "d8d96072584168d78f2420dde61148b480e261e2",
       "first_parent": "53b4610e0269d44e3cfacf32a535681c13dc3943",
       "result_commit": "b46f5b0",
@@ -91,8 +114,7 @@
       "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
       "native_sha256": "fff80eef922409201ac1a71a523fd6d96b08e231662e5cd149c1da751d06602d",
       "native_build_id": "e295bec9c0803d969af76f72637dfb0ba3c9d9e6"
-    },
-    "compatibility_note": "The E02 runtime 25fcfb5 and legacy E04 merge 892ac5b are retained as forward compatibility history. The current E04 runtime is critical-event integration 53b4610, validated by the primary agent with independent numerical references; no external review agent was used. The earlier focused contract-base native artifact validation remains historical evidence, not a claim that the new policy exists at that base."
+    }
   },
   "cases": {
     "regular_uniform": {

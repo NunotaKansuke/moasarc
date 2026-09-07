@@ -51,7 +51,7 @@ def validate_target(engine,c):
     observed=reference_curve(0.,c)+.1+np.random.default_rng(SEED).normal(0.,SIGMA,len(TIMES))
     prototype=dict(value_atol=1e-8,value_rtol=1e-8,gradient_atol=1e-5,
         refinement_policy_id='engine-m1-explicit',fallback_policy_id='none',
-        strict=True,finite_mask='all_true',fixed_limb_darkening={'c':c,'d':0.})
+        strict=False,finite_mask='all_true',fixed_limb_darkening={'c':c,'d':0.})
     plan=moasarc.compile_m1_curve(engine,PHYSICAL,TIMES,prototype).plan
     model=moasarc.BayesModel()
     model.prior('t0',moasarc.Normal(0.,.01))
@@ -90,7 +90,9 @@ def validate_target(engine,c):
     return target,{'engine':engine,'limb_c':c,'times':TIMES.tolist(),'observed_flux':observed.tolist(),
         'quoted_sigma':SIGMA,'true_Fs':1.,'true_Fb':.1,'fixed_physical':PHYSICAL,
         'sampled_physical':['t0','Fs','Fb'],'priors':{'t0':'Normal(0,0.01)','Fs':'LogNormal(scale=1,sigma=1)','Fb':'Normal(0,1)'},
-        'seed':SEED,'metadata':metadata,'posterior_checks':checks}
+        'seed':SEED,'metadata':metadata,'posterior_checks':checks,
+        'numerical_reporting':'best effort for budget exceedance; structural failures remain invalid; warnings off',
+        'comparison_to_attempt02':'same data, priors, tolerances and HMC settings; strict masking disabled by user request and root carriers refined'}
 
 def main():
     parser=argparse.ArgumentParser()
@@ -121,6 +123,20 @@ def main():
                 'finite_positions':bool(np.isfinite(result.sampler_positions).all())}
             np.savez(args.output_dir/f'{engine}-samples.npz',positions=result.sampler_positions,
                      **result.samples,**result.extra_fields)
+            # Report certificates separately from finite approximate samples.
+            # This audit covers retained draws, not every rejected proposal.
+            audit_plan=moasarc.EvaluationPlan(value_atol=1e-8,value_rtol=1e-8,
+                gradient_atol=1e-5,strict=False,fixed_limb_darkening={'c':c,'d':0.})
+            @jax.jit
+            def audit(t0):
+                row=moasarc.compile_m1_curve(engine,{**PHYSICAL,'t0':t0},TIMES,audit_plan).native(True)
+                return row.status,row.value_error,row.gradient_error
+            audited=[audit(float(t0)) for t0 in np.asarray(result.samples['t0']).ravel()]
+            codes,counts=np.unique(np.asarray([row[0] for row in audited]),return_counts=True)
+            evidence['hmc']['retained_epoch_status_counts']={str(int(k)):int(v) for k,v in zip(codes,counts)}
+            evidence['hmc']['retained_max_value_error']=float(np.nanmax([row[1] for row in audited]))
+            evidence['hmc']['retained_max_gradient_error']=float(np.nanmax([row[2] for row in audited]))
+            evidence['hmc']['certificate_audit_scope']='retained draws only; no claim about all proposals'
             evidence['hmc']['accepted']=(evidence['hmc']['finite_positions'] and result.divergences==0)
             print('E08_HMC_DONE',engine,json.dumps(evidence['hmc']),flush=True)
         evidence['scope']='bounded synthetic integration smoke; not full seven-parameter recovery or production-prior acceptance'
