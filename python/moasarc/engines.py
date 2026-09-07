@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import importlib
 import json
@@ -50,6 +50,10 @@ class EvaluationPlan:
     fixed_limb_darkening: object = field(default_factory=lambda: (0.0, 0.0))
     engine_id: str = ""
     integrator_id: str = ""
+    engine_commit: str = ""
+    native_build_id: str = ""
+    native_sha256: str = ""
+    native_refinement_policy_id: str = ""
     coordinate_contract: str = "moasarc-vbm-com-v1"
     dtype: str = "float64"
 
@@ -90,7 +94,9 @@ class EvaluationPlan:
                 raise ValueError("finite_mask string must be 'all_true'")
             mask = np.ones(array.shape, dtype=bool)
         else:
-            mask = np.asarray(mask_value, dtype=bool)
+            mask = np.asarray(mask_value)
+            if mask.dtype != np.bool_:
+                raise TypeError("finite_mask must have bool dtype")
             if mask.shape != array.shape:
                 raise ValueError("finite_mask must have the same shape as times")
         return _ValidatedM1Inputs(np.asarray(array, dtype=np.float64), mask)
@@ -99,6 +105,9 @@ class EvaluationPlan:
         mask = self.finite_mask
         if not isinstance(mask, str): mask = list(mask)
         return {"engine_id": self.engine_id, "integrator_id": self.integrator_id,
+                "engine_commit": self.engine_commit, "native_build_id": self.native_build_id,
+                "native_sha256": self.native_sha256,
+                "native_refinement_policy_id": self.native_refinement_policy_id,
                 "coordinate_contract": self.coordinate_contract, "value_atol": self.value_atol,
                 "value_rtol": self.value_rtol, "gradient_atol": self.gradient_atol,
                 "finite_mask": mask, "refinement_policy_id": self.refinement_policy_id,
@@ -174,11 +183,12 @@ def _require_cpu_x64():
         raise RuntimeError("M1 native adapters are CPU-only")
 
 
-def _runtime_provenance(module):
+def _runtime_provenance(module, *, source_module=None):
     """Read source commit and native ELF identity from the imported runtime."""
     module_path = Path(module.__file__).resolve()
     commit = "unavailable"
-    for parent in (module_path.parent, *module_path.parents):
+    source_path = Path((source_module or module).__file__).resolve()
+    for parent in (source_path.parent, *source_path.parents):
         if (parent / ".git").exists():
             completed = subprocess.run(["git", "-C", str(parent), "rev-parse", "HEAD"], capture_output=True, text=True)
             if completed.returncode == 0: commit = completed.stdout.strip(); break
@@ -190,7 +200,31 @@ def _runtime_provenance(module):
     completed = subprocess.run(["readelf", "-n", str(native)], capture_output=True, text=True)
     for line in completed.stdout.splitlines():
         if "Build ID:" in line: build = line.split("Build ID:", 1)[1].strip(); break
+    if commit == "unavailable" or build == "unavailable":
+        raise RuntimeError(f"cannot establish source/native provenance for {module_path}")
     return commit, digest, build
+
+
+def _resolve_plan(engine, prototype):
+    """Materialize a prototype into the immutable, runnable native target."""
+    prototype = EvaluationPlan.coerce(prototype)
+    supported = {"engine-m1-explicit", "engine-m1-tight-reference-v1"}
+    if prototype.refinement_policy_id not in supported:
+        raise ValueError(f"unsupported {engine} refinement policy {prototype.refinement_policy_id!r}")
+    if engine == "vbm":
+        from autodiff_vbm import _autodiff_vbm_native
+        commit, digest, build = _runtime_provenance(_autodiff_vbm_native)
+        integrator, native_policy = "autodiff-vbm-contract-v1", prototype.refinement_policy_id
+    elif engine == "lcbinint":
+        import lcbinint
+        import lcbinint._lcbinint as native_module
+        commit, digest, build = _runtime_provenance(native_module, source_module=lcbinint)
+        integrator, native_policy = "lcbinint-algebraic-boundary-v1", "algebraic-forced-finite-v1"
+    else:
+        raise ValueError("engine must be 'vbm' or 'lcbinint'")
+    return replace(prototype, engine_id=engine, integrator_id=integrator,
+                   engine_commit=commit, native_sha256=digest,
+                   native_build_id=build, native_refinement_policy_id=native_policy)
 
 
 def _trajectory(values, times):
@@ -209,9 +243,8 @@ class NativeM1Batch:
         import jax.numpy as jnp
         _require_cpu_x64()
         plan = EvaluationPlan.coerce(plan)
-        supported = {"engine-m1-explicit", "engine-m1-tight-reference-v1"}
-        if plan.refinement_policy_id not in supported:
-            raise ValueError(f"unsupported {engine} refinement policy {plan.refinement_policy_id!r}")
+        if plan.engine_id != engine or not plan.engine_commit:
+            plan = _resolve_plan(engine, plan)
         _eager_validate_physical(physical)
         # numpy validation is intentionally only for concrete user inputs.
         if not _is_tracer(times):
@@ -236,9 +269,7 @@ class NativeM1Batch:
             else:
                 A, ve, status, method, diag = output; J = jnp.full((times.size, 5), jnp.nan); ge = jnp.full(times.shape, jnp.nan)
             refinement, fallback, roots, lens = (diag[:, i] for i in range(4))
-            integrator, point_method, finite_method = "autodiff-vbm-contract-v1", 0, 1
-            from autodiff_vbm import _autodiff_vbm_native
-            source_commit, native_hash, native_build = _runtime_provenance(_autodiff_vbm_native)
+            integrator, point_method, finite_method = plan.integrator_id, 0, 1
         elif engine == "lcbinint":
             from lcbinint_jax import cpp_backend
             native = (cpp_backend.binary_algebraic_boundary_batch_value_jacobian_ffi if jacobian
@@ -254,9 +285,7 @@ class NativeM1Batch:
             # Scatter native [-x,-y,rho,1/q,s] Jacobian back to public geom.
             if jacobian:
                 J = J.at[:, 0].set(-J[:, 0]).at[:, 1].set(-J[:, 1]).at[:, 3].set(-J[:, 3] / (q * q))
-            integrator, point_method, finite_method = "lcbinint-algebraic-boundary-v1", 1, 2
-            import lcbinint._lcbinint as native_module
-            source_commit, native_hash, native_build = _runtime_provenance(native_module)
+            integrator, point_method, finite_method = plan.integrator_id, 1, 2
         else:
             raise ValueError("engine must be 'vbm' or 'lcbinint'")
         sentinel = jnp.asarray(jnp.iinfo(roots.dtype).min, dtype=roots.dtype)
@@ -265,11 +294,11 @@ class NativeM1Batch:
         available = []
         if not _is_tracer(roots) and np.any(np.asarray(roots) != _UNAVAILABLE): available.append("root_solve_count")
         if not _is_tracer(lens) and np.any(np.asarray(lens) != _UNAVAILABLE): available.append("lens_evaluation_count")
-        metadata = {"engine_id": engine, "integrator_id": integrator, "engine_commit": source_commit,
-                    "source_commit": source_commit, "native_build_id": native_build, "native_sha256": native_hash, "abi_version": "m1-native-f64-v1",
+        metadata = {"engine_id": engine, "integrator_id": integrator, "engine_commit": plan.engine_commit,
+                    "source_commit": plan.engine_commit, "native_build_id": plan.native_build_id, "native_sha256": plan.native_sha256, "abi_version": "m1-native-f64-v1",
                     "plan_hash": plan.plan_hash(), "dtype": "float64",
                     "refinement_policy_id": plan.refinement_policy_id,
-                    "native_refinement_policy_id": ("algebraic-forced-finite-v1" if engine == "lcbinint" else plan.refinement_policy_id),
+                    "native_refinement_policy_id": plan.native_refinement_policy_id,
                     "coordinate_contract": "moasarc-vbm-com-v1", "geometry_order": list(_GEOMETRY_ORDER),
                     "physical_order": list(_PHYSICAL_ORDER), "fixed_limb_darkening": list(plan.fixed_limb_darkening),
                     "status_codes": _STATUS_CODES, "point_method_code": point_method,
@@ -358,10 +387,13 @@ def _physical_jacobian(result, physical, times):
 
 
 def compile_m1_curve(engine, physical, times, plan, *, tangent_ld=None):
+    selected = Engine(engine).resolve(LimbDarkening(*EvaluationPlan.coerce(plan).fixed_limb_darkening))
     plan = EvaluationPlan.coerce(plan)
+    if plan.engine_id != selected or not plan.engine_commit:
+        plan = _resolve_plan(selected, plan)
     if tangent_ld is not None and any(float(x) != 0.0 for x in tangent_ld):
         raise NotImplementedError("limb-darkening tangents are unsupported by M1 v1")
-    return _CompiledM1Curve(Engine(engine).resolve(LimbDarkening(*plan.fixed_limb_darkening)), physical, times, plan)
+    return _CompiledM1Curve(selected, physical, times, plan)
 
 
 @dataclass(frozen=True)
@@ -477,7 +509,7 @@ class _VbmCurve:
             self._curve.RelTol = float(numerics.reltol)
         self._curve.grad_tol = numerics.grad_tol
         self._finite_source = numerics.finite_source
-        self._plan = (EvaluationPlan.coerce(numerics.evaluation_plan)
+        self._plan = (_resolve_plan("vbm", numerics.evaluation_plan)
                       if numerics.evaluation_plan is not None else None)
 
     def magnification(self, times, values):
@@ -489,7 +521,12 @@ class _VbmCurve:
         import jax.numpy as jnp
         parameters = jnp.asarray((jnp.log(values["s"]), jnp.log(values["q"]), values["u0"],
                                   values["alpha"], jnp.log(values["rho"]), jnp.log(values["tE"]), values["t0"]), dtype=jnp.float64)
-        self._curve.finite_mask = None
+        if self._finite_source == "finite":
+            self._curve.finite_mask = jnp.ones(jnp.shape(times), dtype=bool)
+        elif self._finite_source == "point":
+            self._curve.finite_mask = jnp.zeros(jnp.shape(times), dtype=bool)
+        else:
+            self._curve.finite_mask = None
         return self._curve.BinaryLightCurve(parameters, jnp.asarray(times, dtype=jnp.float64))[0]
 
 
@@ -512,7 +549,7 @@ class _LcbinintCurve:
         )
         self._numerics = numerics
         self._limb_darkening = limb_darkening
-        self._plan = (EvaluationPlan.coerce(numerics.evaluation_plan)
+        self._plan = (_resolve_plan("lcbinint", numerics.evaluation_plan)
                       if numerics.evaluation_plan is not None else None)
 
     def magnification(self, times, values):
