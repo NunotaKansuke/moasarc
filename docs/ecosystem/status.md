@@ -8,7 +8,7 @@
 | E03 | integrated | Terra / high, Sol review | `integration/autodiff-vbm` | `9646fa379c3ff80c6636bd30ea666bc8b69f4430` | `6d14c6d`, merged `75f6f11` | E01 | Review PASS; explicit fork `49d8ac9`; explicit deep policy v2 passes the previously uncertified regular epoch; default v1 preserved | E05 consumes the resolved policy and runtime identity. E07 value-only remains unadopted and M1-nonblocking. |
 | E04 | integrated | Terra / high | completed lcbinint E04 worktree | `25fcfb5e7bf3f79c41bf3c9ff6015c5d44f31b73` | `a43120c` | E01, E02 | [E04 logs](../../../../../artifacts/E04/) — review passed; focused 37 and JAX-IR 43 checks passed; fixed-LD ordinary/JVP closure; x64 integration full `50 passed, 32 xfailed` in 15.41 s; batch `0.822 s` vs same forced-finite scalar `1.467 s` | Await E03; then E05 joins the two engine adapters. |
 | E06 | integrated | Terra / high, Sol review | completed MOASARC and GAPMOE E06 worktrees | MOASARC `a219898`; GAPMOE `2bc90df` | MOASARC `543ac3d`; GAPMOE `293c5c0` | E01 | [E06 metrics](../../../../../artifacts/E06/gapmoe-e06-murel-metrics.json) — independent raw-table NumPy oracle; review passed; integration focused MOASARC `9 passed`, GAPMOE `23 passed`; MOASARC full `59 passed, 32 xfailed`; GAPMOE full `182 passed, 5 failed`, with four baseline-identical failures and one x64-sensitive pre-existing exact-zero assertion | Await E03-dependent model assembly and posterior validation. |
-| E05 | in progress | Terra implementation/review | `tasks/E05/moasarc` | `de11451` | `6c0d639` (review pending) | E03, E04 | Earlier adapter review PASS; explicit-plan VBM ordinary/JIT/JVP/aux closure repaired at the coordinate lowering boundary; 7 focused checks pass. lcbinint numerical acceptance remains open | Review the closure fix; complete E04 error-unit correction and radial-tangency diagnosis before combined acceptance. |
+| E05 | in progress | Terra implementation/review | `tasks/E05/moasarc` | `de11451` | `6c0d639` (code review PASS, not integrated) | E03, E04 | Independent review: explicit-plan VBM ordinary/JIT/JVP/aux bit closure, traced theta/times inputs and native call counts pass for N=1/5/257; 7 focused tests pass. lcbinint numerical acceptance remains open | Complete E04 error-unit correction; resolve the additional radial-tangency algorithm work before combined acceptance. |
 | E08 | pending dependencies | per playbook | not created | pending E05 | — | E05, E06 | — | Run synthetic posterior/reference-gradient/short-HMC validation after E05 numerical acceptance. |
 | E07 | deferred (nonblocking) | per playbook | not created | E03 | — | none for M1 | Same-target value-only alternative is not adopted; historical different-target speedups are not comparable | Retain as a future candidate; do not block M1. |
 
@@ -49,3 +49,17 @@ unit correction is being implemented separately, and internal radial
 tangency handling is under read-only mathematical diagnosis. No tolerance
 relaxation, failed-epoch exclusion, or cross-engine traced fallback is
 authorized by this result. E08 remains pending.
+
+Read-only mathematical review found that global any-image support discovery
+and union merging do not retain internal component tangencies. This is a
+plausible mechanism, not yet an epoch-specific causal proof; see
+[internal-tangency diagnosis](../../../../../artifacts/E04/internal-tangency-diagnosis.md).
+A component-aware critical-event prototype is additional algorithm work and
+has not been started. The isolated absolute-gradient-unit fix `dc7d1fe`
+plus non-finite-estimator guard `b639b11` pass the C++ focused test and 18
+native batch tests. The isolated native SHA-256 is
+`f46a60d3a5d412657106c91af91ad11d46256f04cec14e137e9c725664435346`;
+[reproduction details](../../../../../artifacts/E04/absolute-gradient-units-dc7d1fe.md)
+include the rho-normalization term and non-finite regression. Final limited
+review is pending. The installed integration runtime and validated lock
+remain unchanged.
