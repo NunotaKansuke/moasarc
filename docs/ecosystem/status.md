@@ -1,5 +1,20 @@
 # Ecosystem execution status
 
+## Active execution rule — 2026-09-07
+
+All remaining work is owned by the primary agent alone, as explicitly required
+by the user. Do not start subagents or external coding/review agents. Owner and
+reviewer labels in historical records below describe past work, not future
+assignments. Remaining checks are self-review and independent numerical
+validation. Continue toward M1 acceptance without changing scientific gates.
+
+Current local E04 continuation: all 17 required smooth cases pass the full
+physical/topology plan and the value/Jacobian internal error gates; all four
+endpoint finite-difference fixtures pass a three-step study without rejected
+perturbations. Independent value/gradient comparison and isolated JAX native
+validation are still pending. E04 is not yet accepted or installed; E05 and
+E08 remain incomplete. The installed runtime and verified lock are unchanged.
+
 ## Current E04 continuation checkpoint — 2026-09-07
 
 The generic numerical task is verified-local only at lcbinint `587aaef4ceb163e29e4a022cc55de3dc15547a99`:
