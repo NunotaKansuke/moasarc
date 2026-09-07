@@ -208,23 +208,33 @@ def _runtime_provenance(module, *, source_module=None):
 def _resolve_plan(engine, prototype):
     """Materialize a prototype into the immutable, runnable native target."""
     prototype = EvaluationPlan.coerce(prototype)
-    supported = {"engine-m1-explicit", "engine-m1-tight-reference-v1"}
-    if prototype.refinement_policy_id not in supported:
-        raise ValueError(f"unsupported {engine} refinement policy {prototype.refinement_policy_id!r}")
     if engine == "vbm":
         from autodiff_vbm import _autodiff_vbm_native
         commit, digest, build = _runtime_provenance(_autodiff_vbm_native)
-        integrator, native_policy = "autodiff-vbm-contract-v1", prototype.refinement_policy_id
+        policy_aliases = {
+            "engine-m1-explicit": "vbm-caustic-absolute-gradient-v2",
+            "engine-m1-tight-reference-v1": "vbm-caustic-absolute-gradient-v2",
+            "vbm-caustic-absolute-gradient-v2": "vbm-caustic-absolute-gradient-v2",
+            "vbm-caustic-default-v1": "vbm-caustic-default-v1",
+        }
+        try:
+            native_policy = policy_aliases[prototype.refinement_policy_id]
+        except KeyError as error:
+            raise ValueError(f"unsupported vbm refinement policy {prototype.refinement_policy_id!r}") from error
+        integrator = "autodiff-vbm-contract-v1"
     elif engine == "lcbinint":
         import lcbinint
         import lcbinint._lcbinint as native_module
         commit, digest, build = _runtime_provenance(native_module, source_module=lcbinint)
+        if prototype.refinement_policy_id not in {"engine-m1-explicit", "engine-m1-tight-reference-v1"}:
+            raise ValueError(f"unsupported lcbinint refinement policy {prototype.refinement_policy_id!r}")
         integrator, native_policy = "lcbinint-algebraic-boundary-v1", "algebraic-forced-finite-v1"
     else:
         raise ValueError("engine must be 'vbm' or 'lcbinint'")
     return replace(prototype, engine_id=engine, integrator_id=integrator,
                    engine_commit=commit, native_sha256=digest,
-                   native_build_id=build, native_refinement_policy_id=native_policy)
+                   native_build_id=build, refinement_policy_id=native_policy,
+                   native_refinement_policy_id=native_policy)
 
 
 def _trajectory(values, times):
@@ -263,7 +273,8 @@ class NativeM1Batch:
             native = _kernel.native_value_jacobian_f64_v1 if jacobian else _kernel.native_forward_f64_v1
             output = native(x, y, rho, q, separation, tol=plan.value_atol,
                             retol=plan.value_rtol, grad_tol=plan.gradient_atol,
-                            finite_mask=mask, strict=plan.strict)
+                            finite_mask=mask, strict=plan.strict,
+                            refinement_policy_id=plan.native_refinement_policy_id)
             if jacobian:
                 A, J, ve, ge, status, method, diag = output
             else:
@@ -363,9 +374,12 @@ class _CompiledM1Curve:
         text = str(lowered.compiler_ir())
         # Count the actual lowered custom-call target names, never a declared
         # expectation.  The two dependency ABIs deliberately use stable names.
-        forward_name = ("autodiff_vbm_contract_forward_f64_v1" if self.engine == "vbm"
+        deep = self.plan.native_refinement_policy_id == "vbm-caustic-absolute-gradient-v2"
+        forward_name = (("autodiff_vbm_contract_forward_deep_policy_f64_v1" if deep
+                         else "autodiff_vbm_contract_forward_f64_v1") if self.engine == "vbm"
                         else "lcbinint_algebraic_boundary_batch_f64_v1")
-        jacobian_name = ("autodiff_vbm_contract_value_jacobian_f64_v1" if self.engine == "vbm"
+        jacobian_name = (("autodiff_vbm_contract_value_jacobian_deep_policy_f64_v1" if deep
+                          else "autodiff_vbm_contract_value_jacobian_f64_v1") if self.engine == "vbm"
                          else "lcbinint_algebraic_boundary_batch_value_jacobian_f64_v1")
         return {"forward": text.count(forward_name), "jacobian": text.count(jacobian_name)}
     def value_jacobian(self):
