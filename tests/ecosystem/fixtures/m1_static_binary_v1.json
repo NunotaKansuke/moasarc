@@ -39,11 +39,11 @@
     "contract_commit": "7d5e22ed178e5cd2470a453fd3838dbae870a208",
     "fixture_review_parent": "49a602ca3d4b94be282ca02a47269e9ce4ee2450",
     "autodiff_vbm": {
-      "source_commit": "88c512a2a07b7dfee18075276d47bbe96708a4b0",
-      "integration_commit": "f218cc4a5df8fe85bec03bace54b634c45c1be59",
+      "source_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d",
+      "integration_commit": "75f6f11ce5251242a5fcf9e316bbfe9024e8d132",
       "native_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/src/autodiff_vbm/_autodiff_vbm_native.cpython-310-x86_64-linux-gnu.so",
-      "native_sha256": "f7465022b8485d1b1a248c2e5c90cc9b77597913c7b4006bf03cdf5e5bbb04ab",
-      "native_build_id": "0fb3ce4100cee820513cc61439014246b19a3203",
+      "native_sha256": "77cf9a36f6a52bdda29a71f3f72791ebfa4105731e4fa10f62443202a866e3d1",
+      "native_build_id": "4bfa69a5d5009b5ad006f8fd994963e7a553336c",
       "vbm_fork": {
         "path": "/rogue1_8/nunota/moasarc-ecosystem/forks/VBMicrolensing",
         "upstream": "https://github.com/valboz/VBMicrolensing.git",
