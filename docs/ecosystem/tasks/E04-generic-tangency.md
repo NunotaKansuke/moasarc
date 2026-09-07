@@ -176,8 +176,8 @@ a triple root make every coefficient derivative of the quartic discriminant
 zero, contradicting `D'(R)=2*R^5*H'(R^2) != 0`; a nonreal double root would
 also require its conjugate. The implementation must retain the projective
 tan/cot coverage and all prerequisites, not turn GSL candidate counts into a
-completeness test. The detailed design and symbolic check are saved with the
-generic-tangency artifacts.
+completeness test. The detailed design and symbolic check are saved in
+[production-readiness-design.md](../../../../../artifacts/E04/generic-tangency/production-readiness-design.md).
 
 The E01 domain requires strictly positive separation, mass ratio and radius.
 The new policy will reject nonpositive inputs. Review found a legacy
@@ -185,3 +185,21 @@ negative-separation value/Jet normalization discrepancy; it is outside this M1
 domain and is recorded rather than silently folded into the new work. Test
 shared primitives bitwise for both q branches in the positive domain and test
 new-policy rejection separately. Integration binaries and the lock remain fixed.
+
+### Porting checkpoint: unaccepted draft rejected
+
+The first core scaffold compiled, but did not implement enumeration. A later
+draft replaced the reviewed exact/interval path with long-double convolution,
+midpoint roots and manually sized boxes. The parent rejected and stopped that
+draft. Its all-case `discriminant_structure_failure` is not a test result for
+the accepted generic method; it repeats the already known floating structural-
+zero problem. No such box is an accepted certificate, and the draft was not
+committed or installed.
+
+The work is now split at a narrower interface: Sol/high owns a faithful port
+of the reviewed exact-Dyadic, interval-isolation and exact-center Krawczyk
+kernel from the rounded-sx probe. Kernel enumeration/lift success will be
+reported separately from a full plan, which must remain fail-closed while
+physical/scaled-IFT/topology gates are pending. The former Terra writers are
+stopped; only the numerical-port owner may edit the task's new core files.
+Independent review will follow the port; it is not self-approved by its author.

@@ -110,3 +110,9 @@ started in the dedicated E04 worktree, with a 21-case preflight before any
 primal/Jet/FFI connection. The new path remains opt-in and must preserve the
 E01 positive-parameter domain and legacy defaults. See the generic E04 ticket
 for the accepted coverage argument and remaining physical/IFT gates.
+
+A simplified port that did not preserve exact/interval certification was
+rejected before commit or installation. Generic preflight is therefore still
+pending, not a demonstrated failure of the accepted method. The current
+bounded implementation step is a faithful numerical-kernel port by Sol/high;
+the prior core writers are stopped and full-plan acceptance remains fail-closed.
