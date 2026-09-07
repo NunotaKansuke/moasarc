@@ -74,7 +74,7 @@
       "native_sha256": "eefc4710d7d19fb8113e320dc2e529e61d2746053a09c997d7d3fc280d8b750e",
       "native_build_id": "16a343991a3156183b763205d73b8267ecbddc12"
     },
-    "lcbinint_e04_runtime": {
+    "lcbinint_e04_initial_critical_runtime": {
       "source_commit": "53b4610e0269d44e3cfacf32a535681c13dc3943",
       "first_parent": "892ac5b568dc93cb1b8fc485b2517b9741908079",
       "result_commit": "b378925",
@@ -82,6 +82,15 @@
       "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
       "native_sha256": "f764cb824aa9c76fa6044fc7ba342ab1aab4e753b907540fa5cf9cf3b65687be",
       "native_build_id": "761dc1150a9aaa09c7b50aff220679071270c35e"
+    },
+    "lcbinint_e04_runtime": {
+      "source_commit": "d8d96072584168d78f2420dde61148b480e261e2",
+      "first_parent": "53b4610e0269d44e3cfacf32a535681c13dc3943",
+      "result_commit": "b46f5b0",
+      "refinement_policy_id": "algebraic-critical-events-v2",
+      "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "fff80eef922409201ac1a71a523fd6d96b08e231662e5cd149c1da751d06602d",
+      "native_build_id": "e295bec9c0803d969af76f72637dfb0ba3c9d9e6"
     },
     "compatibility_note": "The E02 runtime 25fcfb5 and legacy E04 merge 892ac5b are retained as forward compatibility history. The current E04 runtime is critical-event integration 53b4610, validated by the primary agent with independent numerical references; no external review agent was used. The earlier focused contract-base native artifact validation remains historical evidence, not a claim that the new policy exists at that base."
   },

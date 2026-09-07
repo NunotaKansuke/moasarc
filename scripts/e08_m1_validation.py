@@ -116,16 +116,19 @@ def main():
                 pilot_warmup=0,pilot_samples=0)).run()
             evidence['hmc']={'warmup':96,'samples_per_chain':96,'chains':2,
                 'max_tree_depth':6,'wall_seconds':time.monotonic()-start,
+                'production_seed':SEED+1,
                 'diagnostics':result.diagnostics,'parameterization':result.parameterization,
                 'finite_positions':bool(np.isfinite(result.sampler_positions).all())}
             np.savez(args.output_dir/f'{engine}-samples.npz',positions=result.sampler_positions,
                      **result.samples,**result.extra_fields)
-            assert evidence['hmc']['finite_positions'],evidence['hmc']
-            assert result.divergences == 0,evidence['hmc']
+            evidence['hmc']['accepted']=(evidence['hmc']['finite_positions'] and result.divergences==0)
             print('E08_HMC_DONE',engine,json.dumps(evidence['hmc']),flush=True)
         evidence['scope']='bounded synthetic integration smoke; not full seven-parameter recovery or production-prior acceptance'
         so=Path(VBMicrolensing.__file__).resolve().parent/'VBMicrolensing.so'
         evidence['independent_reference']={'path':str(so),'sha256':hashlib.sha256(so.read_bytes()).hexdigest(),'version':VBMicrolensing.__version__}
         (args.output_dir/f'{engine}-validation.json').write_text(json.dumps(evidence,indent=2)+'\n')
+        # Persist rejected attempts as well as successful ones.
+        if not args.checks_only:
+            assert evidence['hmc']['accepted'],evidence['hmc']
 
 if __name__=='__main__':main()
