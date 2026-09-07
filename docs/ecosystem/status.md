@@ -60,6 +60,10 @@ plus non-finite-estimator guard `b639b11` pass the C++ focused test and 18
 native batch tests. The isolated native SHA-256 is
 `f46a60d3a5d412657106c91af91ad11d46256f04cec14e137e9c725664435346`;
 [reproduction details](../../../../../artifacts/E04/absolute-gradient-units-dc7d1fe.md)
-include the rho-normalization term and non-finite regression. Final limited
-review is pending. The installed integration runtime and validated lock
-remain unchanged.
+include the rho-normalization term and non-finite regression. Sol's final
+limited review of `b639b11` is PASS: the absolute-unit and non-finite guard
+fixes are verified-local, not integrated. E04 numerical acceptance and M1
+remain incomplete. The installed integration runtime and validated lock
+remain unchanged. Next decision: authorize a bounded component-aware
+internal-tangency prototype, beginning with epoch-specific critical-radius
+identification; do not automatically extend into M2/M3 research.
