@@ -447,13 +447,20 @@ def test_vbm_vector_and_scalar_aux_aplan_are_one_target():
     _assert_vector_and_scalar_aux_aplan("vbm")
 
 
-@pytest.mark.xfail(
-    reason="E04/E05: lcbinint M1 vector target/JIT identity is not implemented",
-    raises=AssertionError,
-    strict=True,
-)
 def test_lcbinint_vector_and_scalar_aux_aplan_are_one_target():
     _assert_vector_and_scalar_aux_aplan("lcbinint")
+
+@pytest.mark.parametrize("count", [1, 5, 257])
+def test_trajectory_packing_is_bitwise_independent_of_batch_shape(count):
+    import jax.numpy as jnp
+    from moasarc.engines import _trajectory
+    physical = FIXTURE["cases"]["regular_uniform"]["physical"]
+    times = np.linspace(-.12, .12, count)
+    packed = _trajectory(physical, jnp.asarray(times))
+    for i in sorted({0, count // 2, count - 1}):
+        scalar = _trajectory(physical, jnp.asarray(times[i:i+1]))
+        for column in (0, 1):
+            np.testing.assert_array_equal(packed[column][i:i+1], scalar[column])
 
 
 def _assert_vector_and_scalar_aux_aplan(engine):
@@ -890,5 +897,7 @@ def test_runtime_lcbinint_is_declared_forward_compatibility_validation():
 def test_runtime_lcbinint_e04_is_declared_after_e02_history():
     provenance = FIXTURE["provenance"]
     runtime = provenance["lcbinint_e04_runtime"]
-    assert runtime["first_parent"] == provenance["lcbinint_e02_runtime"]["source_commit"]
+    legacy = provenance["lcbinint_e04_legacy_runtime"]
+    assert runtime["first_parent"] == legacy["source_commit"]
+    assert legacy["first_parent"] == provenance["lcbinint_e02_runtime"]["source_commit"]
     assert "E04" in provenance["compatibility_note"]

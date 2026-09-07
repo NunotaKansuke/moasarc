@@ -226,9 +226,13 @@ def _resolve_plan(engine, prototype):
         import lcbinint
         import lcbinint._lcbinint as native_module
         commit, digest, build = _runtime_provenance(native_module, source_module=lcbinint)
-        if prototype.refinement_policy_id not in {"engine-m1-explicit", "engine-m1-tight-reference-v1"}:
+        if prototype.refinement_policy_id not in {
+            "engine-m1-explicit", "engine-m1-tight-reference-v1", "algebraic-critical-events-v2"
+        }:
             raise ValueError(f"unsupported lcbinint refinement policy {prototype.refinement_policy_id!r}")
-        integrator, native_policy = "lcbinint-algebraic-boundary-v1", "algebraic-forced-finite-v1"
+        if not getattr(native_module._jax_ir, "algebraic_critical_events_enabled", lambda: False)():
+            raise RuntimeError("lcbinint M1 requires a build with certified critical events enabled")
+        integrator, native_policy = "lcbinint-algebraic-critical-events-v2", "algebraic-critical-events-v2"
     else:
         raise ValueError("engine must be 'vbm' or 'lcbinint'")
     return replace(prototype, engine_id=engine, integrator_id=integrator,
@@ -239,11 +243,19 @@ def _resolve_plan(engine, prototype):
 
 def _trajectory_kernel(t0, tE, u0, alpha, times):
     """One shared compiled arithmetic boundary for public VBM coordinates."""
+    import jax
     import jax.numpy as jnp
-    tau = (times - t0) / tE
-    x = u0 * jnp.sin(alpha) - tau * jnp.cos(alpha)
-    y = -u0 * jnp.cos(alpha) - tau * jnp.sin(alpha)
-    return x, y, tau
+    def epoch(time):
+        tau = (time - t0) / tE
+        x = u0 * jnp.sin(alpha) - tau * jnp.cos(alpha)
+        y = -u0 * jnp.cos(alpha) - tau * jnp.sin(alpha)
+        return x, y, tau
+    # A scalar loop body fixes arithmetic across N=1 and vector shapes. This
+    # is only coordinate packing; magnification remains one full-curve FFI.
+    # A repeated terminal epoch keeps N=1 from being simplified to a distinct
+    # scalar lowering. It is removed before the native magnification call.
+    packed = jax.lax.map(epoch, jnp.concatenate((times, times[-1:])))
+    return tuple(v[:-1] for v in packed)
 
 
 def _trajectory(values, times):
@@ -300,7 +312,7 @@ class NativeM1Batch:
                             limb_c=plan.fixed_limb_darkening[0], limb_d=plan.fixed_limb_darkening[1],
                             value_atol=plan.value_atol, value_rtol=plan.value_rtol,
                             gradient_atol=plan.gradient_atol, strict=plan.strict,
-                            refinement_policy_id="algebraic-forced-finite-v1", fallback_policy_id="none")
+                            refinement_policy_id=plan.native_refinement_policy_id, fallback_policy_id="none")
             A, ve, ge, status, method, refinement, roots, lens, fallback, J = output
             if not jacobian: J = jnp.full((times.size, 5), jnp.nan)
             # Scatter native [-x,-y,rho,1/q,s] Jacobian back to public geom.
