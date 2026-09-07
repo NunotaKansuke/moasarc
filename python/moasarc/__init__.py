@@ -3,7 +3,10 @@
 from . import obs
 from . import dist
 from . import stellar
-from .engines import Engine, magnification
+from .engines import (
+    Engine, EvaluationPlan, NativeM1Batch,
+    compile_m1_curve, magnification,
+)
 from . import hmc
 from .hmc import HMCAttempt, HMCResult
 from .model import BayesModel, EvaluationContext, LightCurvePrediction
@@ -26,6 +29,7 @@ __all__ = [
     "EvaluationContext",
     "Event",
     "Engine",
+    "EvaluationPlan",
     "Flat",
     "GradientCheck",
     "HMCAttempt",
@@ -38,6 +42,7 @@ __all__ = [
     "LogNormal",
     "LogUniform",
     "MicrolensModel",
+    "NativeM1Batch",
     "BayesModel",
     "Normal",
     "Numerics",
@@ -53,4 +58,5 @@ __all__ = [
     "obs",
     "stellar",
     "magnification",
+    "compile_m1_curve",
 ]

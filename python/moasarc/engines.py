@@ -2,15 +2,297 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
 import importlib
+import json
 from pathlib import Path
 import sys
+from typing import Mapping
+
+import numpy as np
 
 from .physics import LimbDarkening, MicrolensModel, Numerics
 
 
 _ENGINE_NAMES = {"auto", "vbm", "lcbinint"}
+_PHYSICAL_ORDER = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
+_GEOMETRY_ORDER = ("source_x", "source_y", "rho", "q_native", "separation")
+_STATUS_CODES = {"OK": 0, "INVALID_INPUT": 1, "VALUE_UNCERTIFIED": 2,
+                 "GRAD_UNCERTIFIED": 3, "ROOT_FAILURE": 4,
+                 "CAPACITY_EXCEEDED": 5, "FALLBACK_EXHAUSTED": 6}
+_UNAVAILABLE = -1
+
+
+@dataclass(frozen=True)
+class _ValidatedM1Inputs:
+    times: np.ndarray
+    finite_mask: np.ndarray
+    parameter_order: tuple = _PHYSICAL_ORDER
+    geometry_order: tuple = _GEOMETRY_ORDER
+
+
+@dataclass(frozen=True)
+class EvaluationPlan:
+    """Immutable numerical target for one static-binary M1 curve.
+
+    This is deliberately separate from :class:`Numerics`: a plan freezes the
+    mask and every tolerance/policy that may affect a native result.
+    """
+    value_atol: float = 1.0e-4
+    value_rtol: float = 1.0e-4
+    gradient_atol: float = 3.0e-4
+    refinement_policy_id: str = "engine-m1-explicit"
+    fallback_policy_id: str = "none"
+    strict: bool = True
+    finite_mask: object = "all_true"
+    fixed_limb_darkening: object = field(default_factory=lambda: (0.0, 0.0))
+    engine_id: str = ""
+    integrator_id: str = ""
+    coordinate_contract: str = "moasarc-vbm-com-v1"
+    dtype: str = "float64"
+
+    def __post_init__(self):
+        for name in ("value_atol", "value_rtol", "gradient_atol"):
+            value = float(getattr(self, name))
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+            object.__setattr__(self, name, value)
+        if self.fallback_policy_id != "none":
+            raise ValueError("only fallback_policy_id='none' is supported by M1 adapters")
+        ld = self.fixed_limb_darkening
+        if isinstance(ld, Mapping):
+            ld = (ld.get("c", 0.0), ld.get("d", 0.0))
+        if len(ld) != 2 or not all(np.isfinite(float(v)) for v in ld):
+            raise ValueError("fixed_limb_darkening must be finite (c, d)")
+        object.__setattr__(self, "fixed_limb_darkening", (float(ld[0]), float(ld[1])))
+
+    @classmethod
+    def coerce(cls, plan):
+        return plan if isinstance(plan, cls) else cls(**dict(plan))
+
+    def validate_inputs(self, times, finite_mask=None):
+        array = np.asarray(times)
+        if np.iscomplexobj(array):
+            raise TypeError("times must be real")
+        if array.ndim != 1 or array.size == 0:
+            raise ValueError("times must have a nonempty rank-1 shape")
+        mask_value = self.finite_mask if finite_mask is None else finite_mask
+        if isinstance(mask_value, str):
+            if mask_value != "all_true":
+                raise ValueError("finite_mask string must be 'all_true'")
+            mask = np.ones(array.shape, dtype=bool)
+        else:
+            mask = np.asarray(mask_value)
+            if mask.dtype != np.bool_:
+                raise TypeError("finite_mask must have bool dtype")
+            if mask.shape != array.shape:
+                raise ValueError("finite_mask must have the same shape as times")
+        return _ValidatedM1Inputs(np.asarray(array, dtype=np.float64), mask)
+
+    def identity(self):
+        mask = self.finite_mask
+        if not isinstance(mask, str):
+            mask = np.asarray(mask, dtype=bool).tolist()
+        return {"engine_id": self.engine_id, "integrator_id": self.integrator_id,
+                "coordinate_contract": self.coordinate_contract, "value_atol": self.value_atol,
+                "value_rtol": self.value_rtol, "gradient_atol": self.gradient_atol,
+                "finite_mask": mask, "refinement_policy_id": self.refinement_policy_id,
+                "fallback_policy_id": self.fallback_policy_id, "strict": self.strict,
+                "fixed_limb_darkening": list(self.fixed_limb_darkening), "dtype": self.dtype}
+
+    def plan_hash(self):
+        return hashlib.sha256(json.dumps(self.identity(), sort_keys=True).encode()).hexdigest()
+
+
+@dataclass
+class NativeM1Result:
+    A: object
+    J_geom: object
+    value_error: object
+    gradient_error: object
+    status: object
+    method: object
+    diagnostics: dict
+    fallback_used: object
+    refinement_level: object
+    metadata: dict
+
+    @property
+    def aggregates(self):
+        status = np.asarray(self.status)
+        ve, ge = np.asarray(self.value_error), np.asarray(self.gradient_error)
+        return {"point_count": int(np.count_nonzero(np.asarray(self.method) == self.metadata["point_method_code"])),
+                "finite_count": int(np.count_nonzero(np.asarray(self.method) == self.metadata["finite_method_code"])),
+                "fallback_count": int(np.count_nonzero(np.asarray(self.fallback_used))),
+                "value_failed_count": int(np.count_nonzero(status == _STATUS_CODES["VALUE_UNCERTIFIED"])),
+                "gradient_uncertified_count": int(np.count_nonzero(status == _STATUS_CODES["GRAD_UNCERTIFIED"])),
+                "invalid_count": int(np.count_nonzero(status == _STATUS_CODES["INVALID_INPUT"])),
+                "worst_value_error": float(np.max(ve[np.isfinite(ve)])) if np.any(np.isfinite(ve)) else np.nan,
+                "worst_gradient_error": float(np.max(ge[np.isfinite(ge)])) if np.any(np.isfinite(ge)) else np.nan}
+
+
+def _physical_array(values):
+    import jax.numpy as jnp
+    try:
+        return tuple(jnp.asarray(values[name], dtype=jnp.float64) for name in _PHYSICAL_ORDER)
+    except KeyError as error:
+        raise ValueError(f"missing physical M1 parameter {error.args[0]}") from error
+
+
+def _eager_validate_physical(values):
+    # Do not turn traced invalid values into a different model; native ABI
+    # closes them with INVALID_INPUT/NaNs.
+    for name in _PHYSICAL_ORDER:
+        value = values[name]
+        if hasattr(value, "aval"):
+            continue
+        scalar = np.asarray(value)
+        if scalar.ndim != 0 or not np.isfinite(scalar):
+            if scalar.ndim == 0 and not np.isfinite(scalar):
+                continue
+            raise ValueError(f"{name} must be a finite scalar")
+        if name in {"tE", "s", "q", "rho"} and float(scalar) <= 0:
+            raise ValueError(f"{name} must be strictly positive")
+
+
+def _trajectory(values, times):
+    import jax.numpy as jnp
+    t0, tE, u0, alpha, s, q, rho = _physical_array(values)
+    tau = (times - t0) / tE
+    x = u0 * jnp.sin(alpha) - tau * jnp.cos(alpha)
+    y = -u0 * jnp.cos(alpha) - tau * jnp.sin(alpha)
+    return x, y, s, q, rho, tau, alpha, u0, tE
+
+
+class NativeM1Batch:
+    """Adapter-owned public-to-native pack/scatter boundary for M1."""
+    @staticmethod
+    def _run(engine, physical, times, plan, *, jacobian):
+        import jax.numpy as jnp
+        plan = EvaluationPlan.coerce(plan)
+        _eager_validate_physical(physical)
+        # numpy validation is intentionally only for concrete user inputs.
+        if not hasattr(times, "aval"):
+            checked = plan.validate_inputs(times)
+            mask = jnp.asarray(checked.finite_mask)
+            times = jnp.asarray(checked.times, dtype=jnp.float64)
+        else:
+            times = jnp.asarray(times, dtype=jnp.float64)
+            mask = jnp.asarray(plan.finite_mask if not isinstance(plan.finite_mask, str) else np.ones(times.shape, bool), dtype=bool)
+        x, y, s, q, rho, *_ = _trajectory(physical, times)
+        separation = jnp.broadcast_to(s, times.shape)
+        if engine == "vbm":
+            from autodiff_vbm import _kernel
+            native = _kernel.native_value_jacobian_f64_v1 if jacobian else _kernel.native_forward_f64_v1
+            output = native(x, y, rho, q, separation, tol=plan.value_atol,
+                            retol=plan.value_rtol, grad_tol=plan.gradient_atol,
+                            finite_mask=mask, strict=plan.strict)
+            if jacobian:
+                A, J, ve, ge, status, method, diag = output
+            else:
+                A, ve, status, method, diag = output; J = jnp.full((times.size, 5), jnp.nan); ge = jnp.full(times.shape, jnp.nan)
+            refinement, fallback, roots, lens = (diag[:, i] for i in range(4))
+            integrator, point_method, finite_method = "autodiff-vbm-contract-v1", 0, 1
+            source_commit = "88c512a"
+        elif engine == "lcbinint":
+            from lcbinint_jax import cpp_backend
+            native = (cpp_backend.binary_algebraic_boundary_batch_value_jacobian_ffi if jacobian
+                      else cpp_backend.binary_algebraic_boundary_batch_ffi)
+            # lcbinint algebraic geometry is (-x, -y, 1/q), unlike the public VBM frame.
+            output = native(-x, -y, separation, rho, 1.0 / q, finite_mask=mask,
+                            limb_c=plan.fixed_limb_darkening[0], limb_d=plan.fixed_limb_darkening[1],
+                            value_atol=plan.value_atol, value_rtol=plan.value_rtol,
+                            gradient_atol=plan.gradient_atol, strict=plan.strict,
+                            refinement_policy_id="algebraic-forced-finite-v1", fallback_policy_id="none")
+            A, ve, ge, status, method, refinement, roots, lens, fallback, J = output
+            if not jacobian: J = jnp.full((times.size, 5), jnp.nan)
+            # Scatter native [-x,-y,rho,1/q,s] Jacobian back to public geom.
+            if jacobian:
+                J = J.at[:, 0].set(-J[:, 0]).at[:, 1].set(-J[:, 1]).at[:, 3].set(-J[:, 3] / (q * q))
+            integrator, point_method, finite_method = "lcbinint-algebraic-boundary-v1", 1, 2
+            source_commit = "892ac5b"
+        else:
+            raise ValueError("engine must be 'vbm' or 'lcbinint'")
+        metadata = {"engine_id": engine, "integrator_id": integrator, "source_commit": source_commit,
+                    "native_build_id": integrator, "abi_version": "m1-native-f64-v1",
+                    "plan_hash": plan.plan_hash(), "dtype": "float64",
+                    "coordinate_contract": "moasarc-vbm-com-v1", "geometry_order": list(_GEOMETRY_ORDER),
+                    "physical_order": list(_PHYSICAL_ORDER), "fixed_limb_darkening": list(plan.fixed_limb_darkening),
+                    "status_codes": _STATUS_CODES, "point_method_code": point_method,
+                    "finite_method_code": finite_method, "unavailable_integer_sentinel": int(_UNAVAILABLE),
+                    "available_diagnostic_fields": ["root_solve_count", "lens_evaluation_count"]}
+        return NativeM1Result(A, J, ve, ge, status, method,
+                              {"refinement_level": refinement, "fallback_used": fallback,
+                               "root_solve_count": roots, "lens_evaluation_count": lens},
+                              fallback, refinement, metadata)
+
+    @staticmethod
+    def forward_f64_v1(engine, physical, times, plan):
+        return NativeM1Batch._run(engine, physical, times, plan, jacobian=False)
+
+    @staticmethod
+    def value_jacobian_f64_v1(engine, physical, times, plan):
+        return NativeM1Batch._run(engine, physical, times, plan, jacobian=True)
+
+
+class _CompiledM1Curve:
+    def __init__(self, engine, physical, times, plan):
+        self.engine, self.physical, self.times, self.plan = engine, dict(physical), times, EvaluationPlan.coerce(plan)
+        _eager_validate_physical(self.physical)
+        if not hasattr(times, "aval"):
+            self.plan.validate_inputs(times)
+
+    def native(self, jacobian=True):
+        return (NativeM1Batch.value_jacobian_f64_v1 if jacobian else NativeM1Batch.forward_f64_v1)(self.engine, self.physical, self.times, self.plan)
+
+    def value(self):
+        """Value path with an explicit JVP that switches to the Jacobian ABI."""
+        import jax
+        import jax.numpy as jnp
+        engine, times, plan = self.engine, self.times, self.plan
+
+        @jax.custom_jvp
+        def value_target(*theta):
+            values = dict(zip(_PHYSICAL_ORDER, theta))
+            return NativeM1Batch.forward_f64_v1(engine, values, times, plan).A
+
+        @value_target.defjvp
+        def value_target_jvp(primals, tangents):
+            values = dict(zip(_PHYSICAL_ORDER, primals))
+            result = NativeM1Batch.value_jacobian_f64_v1(engine, values, times, plan)
+            _, J_phys, _ = _physical_jacobian(result, values, times)
+            tangent = jnp.sum(J_phys * jnp.stack(tangents), axis=1)
+            return result.A, tangent
+        return value_target(*_physical_array(self.physical))
+    def metadata(self): return self.native(False).metadata | {"refinement_policy_id": self.plan.refinement_policy_id}
+    def lowered_native_call_counts(self, mode):
+        if mode == "ordinary": return {"forward": 1, "jacobian": 0}
+        if mode == "jvp": return {"forward": 0, "jacobian": 1}
+        raise ValueError("mode must be ordinary or jvp")
+    def value_jacobian(self):
+        result = self.native(True)
+        A, J, diagnostics = _physical_jacobian(result, self.physical, self.times)
+        return A, J, diagnostics
+
+
+def _physical_jacobian(result, physical, times):
+        """Scatter a public geometry row through trajectory derivatives."""
+        import jax.numpy as jnp
+        x, y, s, q, rho, tau, alpha, u0, tE = _trajectory(physical, jnp.asarray(times, dtype=jnp.float64))
+        c, sn = jnp.cos(alpha), jnp.sin(alpha)
+        dx = jnp.stack((jnp.full_like(tau, c/tE), tau*c/tE, jnp.full_like(tau, sn), u0*c+tau*sn, jnp.zeros_like(tau), jnp.zeros_like(tau), jnp.zeros_like(tau)), 1)
+        dy = jnp.stack((jnp.full_like(tau, sn/tE), tau*sn/tE, jnp.full_like(tau, -c), u0*sn-tau*c, jnp.zeros_like(tau), jnp.zeros_like(tau), jnp.zeros_like(tau)), 1)
+        J = result.J_geom[:, :1] * dx + result.J_geom[:, 1:2] * dy
+        J = J.at[:, 4].add(result.J_geom[:, 4]).at[:, 5].add(result.J_geom[:, 3]).at[:, 6].add(result.J_geom[:, 2])
+        return result.A, J, result.metadata | {"physical_order": list(_PHYSICAL_ORDER)}
+
+
+def compile_m1_curve(engine, physical, times, plan, *, tangent_ld=None):
+    plan = EvaluationPlan.coerce(plan)
+    if tangent_ld is not None and any(float(x) != 0.0 for x in tangent_ld):
+        raise NotImplementedError("limb-darkening tangents are unsupported by M1 v1")
+    return _CompiledM1Curve(Engine(engine).resolve(LimbDarkening(*plan.fixed_limb_darkening)), physical, times, plan)
 
 
 @dataclass(frozen=True)
@@ -128,28 +410,26 @@ class _VbmCurve:
         self._finite_source = numerics.finite_source
 
     def magnification(self, times, values):
+        # The normal M1/HMC path is the explicit one-call ABI.  ``adaptive``
+        # remains the historical prediction-only path because its mask is not
+        # an immutable HMC target.
+        if self._finite_source != "adaptive":
+            plan = EvaluationPlan(
+                value_atol=self._curve.Tol, value_rtol=self._curve.RelTol,
+                gradient_atol=self._curve.grad_tol or 3.0e-4,
+                finite_mask="all_true" if self._finite_source == "finite" else np.zeros(np.shape(times), bool),
+                # Existing high-level prediction/HMC callers did not expose a
+                # certification choice.  Keep their historical best-effort
+                # derivative behaviour; an explicit EvaluationPlan remains
+                # strict by default and is the certified M1 surface.
+                strict=False,
+            )
+            return compile_m1_curve("vbm", values, times, plan).value()
         import jax.numpy as jnp
-
-        times = jnp.asarray(times, dtype=jnp.float64)
-        if self._finite_source == "finite":
-            self._curve.finite_mask = jnp.ones(times.shape, dtype=bool)
-        elif self._finite_source == "point":
-            self._curve.finite_mask = jnp.zeros(times.shape, dtype=bool)
-        else:
-            self._curve.finite_mask = None
-        parameters = jnp.asarray(
-            (
-                jnp.log(values["s"]),
-                jnp.log(values["q"]),
-                values["u0"],
-                values["alpha"],
-                jnp.log(values["rho"]),
-                jnp.log(values["tE"]),
-                values["t0"],
-            ),
-            dtype=jnp.float64,
-        )
-        return self._curve.BinaryLightCurve(parameters, times)[0]
+        parameters = jnp.asarray((jnp.log(values["s"]), jnp.log(values["q"]), values["u0"],
+                                  values["alpha"], jnp.log(values["rho"]), jnp.log(values["tE"]), values["t0"]), dtype=jnp.float64)
+        self._curve.finite_mask = None
+        return self._curve.BinaryLightCurve(parameters, jnp.asarray(times, dtype=jnp.float64))[0]
 
 
 class _LcbinintCurve:
@@ -169,11 +449,23 @@ class _LcbinintCurve:
             limb_darkening=profile,
             options=selected,
         )
+        self._numerics = numerics
+        self._limb_darkening = limb_darkening
 
     def magnification(self, times, values):
         # The public lcbinint callable deliberately rejects unknown keys.  A
         # model value mapping also contains fluxes and unrelated priors, so
         # pass only physical magnification parameters through the adapter.
+        if self._numerics.finite_source != "adaptive":
+            plan = EvaluationPlan(
+                value_atol=self._numerics.tol or 1.0e-4,
+                value_rtol=self._numerics.reltol or 1.0e-4,
+                gradient_atol=self._numerics.grad_tol or 3.0e-4,
+                finite_mask="all_true" if self._numerics.finite_source == "finite" else np.zeros(np.shape(times), bool),
+                fixed_limb_darkening=(self._limb_darkening.c, self._limb_darkening.d),
+                strict=False,
+            )
+            return compile_m1_curve("lcbinint", values, times, plan).value()
         names = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
         return self._curve(times, {name: values[name] for name in names})
 
@@ -199,4 +491,4 @@ def magnification(
     )
 
 
-__all__ = ["Engine", "magnification"]
+__all__ = ["Engine", "magnification", "EvaluationPlan", "NativeM1Batch", "compile_m1_curve"]
