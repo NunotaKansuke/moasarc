@@ -243,3 +243,37 @@ Resolve certification findings first, then implement certified event identity,
 diagnose remaining required-case failures and rerun the unchanged matrix.
 Physical/IFT/topology/support gates and primal/Jet/FFI/E05 connection remain
 subsequent work; installed runtime and validated lock are unchanged.
+
+Independent numerical-port review has now completed with REQUIRED CHANGES:
+outward Krawczyk displacement subtraction and whole `Rbox^2 subset Ubox`
+certification are missing. Regular5 reproduction still passes, but is not a
+regression for these boundaries. See
+[independent review](../../../../../artifacts/E04/generic-tangency/numerical-core-independent-review.md).
+A bounded Terra follow-up owns only these two fixes and focused regressions,
+followed by the unchanged matrix; duplicate-lift handling remains separate.
+
+### Reviewed certificate fixes and next implementation boundary
+
+Both findings are closed by local commit
+`d8e0a3ec42de7a1b1d3be698c11228e3de01aacf`; core SHA-256
+`8777df20e961c2b66bc94132884013393939c445dc6c7b2c60aa62b86cd1b941`.
+Independent limited re-review is PASS, recorded in the review addendum.
+Outward displacement and full positive Rbox-square containment are required
+before accepting a lift. Exact-Dyadic subtraction and radius-boundary tests
+exercise the formerly missing conditions, with a positive containment control.
+Independent focused rebuild/run returns six events and zero failures; the
+corrected matrix remains unchanged at 7/20 (7/17 required smooth). See
+[focused log](../../../../../artifacts/E04/generic-tangency/krawczyk-containment-fix-focused.log),
+[matrix log](../../../../../artifacts/E04/generic-tangency/krawczyk-containment-fix-matrix.log),
+and [parent exact checks](../../../../../artifacts/E04/generic-tangency/krawczyk-containment-parent-check.md).
+
+Next bounded implementation: certified duplicate identity within one immutable
+candidate, following
+[identity design](../../../../../artifacts/E04/generic-tangency/numerical-core-duplicate-identity-design.md).
+Retain the simple-root and strict-lift prerequisites, compare boxes in a common
+projective chart using outward reciprocal when valid, require nonempty global
+intersection, and retain one original certified box. Do not merge by midpoint
+epsilon, across candidate IDs, or through a zero-containing reciprocal divisor.
+Add positive and negative identity tests before rerunning the unchanged matrix.
+Then diagnose remaining unlifted/low-q rows before any full-plan connection.
+The task checkout is clean; installed binaries and validated lock are unchanged.

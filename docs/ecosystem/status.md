@@ -133,3 +133,13 @@ See [matrix results](../../../../artifacts/E04/generic-tangency/numerical-matrix
 Independent review is now running after two model-capacity failures; it has
 not yet approved the kernel. The task core is restored and clean, and installed
 integration binaries and the validated lock remain unchanged.
+
+The independent numerical review required two certificate fixes. These are
+now saved as E04 `d8e0a3e` and independently re-reviewed PASS for those findings:
+outward Krawczyk displacements and full positive radius-square containment in
+the isolated U box, with boundary regressions. Focused six-event reproduction
+passes; the unchanged numerical matrix remains 7/17 required smooth passes
+(7/20 overall). This is not generic-finder acceptance. Next is certified
+duplicate-event identity, then remaining lift/isolation failures and physical
+support construction; see the current E04 ticket. Nothing was installed or
+published, and M1/E05 integration/E08 remain incomplete.
