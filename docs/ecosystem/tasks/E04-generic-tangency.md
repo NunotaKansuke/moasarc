@@ -103,3 +103,27 @@ midpoint-polynomial solver cross-check, and retains both half-angle charts.
 The corrected bounded matrix has 21 checks: 17 smooth-success targets, three
 equal-mass/axis parity-and-classification probes, and one invalid polar-radius
 probe. This is a diagnostic work set; it does not replace the final E01 suite.
+
+## Interval-isolation checkpoint
+
+Canonical long-double and MP100 coefficient assembly both recover six positive
+candidate radii and six physical lifts on the original failing epoch. This is
+observed consistency, not an enumeration certificate. The natural outward-f64
+coefficient implementation now contains every MP100 allowed coefficient and zero
+in every forbidden structural coefficient; the MP comparison is a diagnostic
+cross-check rather than the proof of containment.
+
+The derivative-recursive isolator is still under bounded diagnostic development.
+Initial failures exposed an overly strict two-sided Newton-contraction test and
+missing outward rounding in auxiliary arithmetic; these are implementation
+issues, not evidence that the geometry itself is degenerate. Preserve the
+original strict-sign bracket when Newton contracts an enclosure, and try bounded
+certified bisection before concluding that coefficient uncertainty is limiting.
+
+If the corrected natural-f64 enclosure still cannot isolate the fixture, the
+parent has authorized one next diagnostic: exact dyadic coefficient assembly
+using Boost `cpp_int`, followed by adjacent-double enclosures verified by exact
+comparison. This changes neither the external f64 contract nor tolerances.
+It is not permission to connect an uncertified finder or to increase precision
+indefinitely. Sources, commands and negative results remain in the isolated
+generic-tangency artifact set. E04/E05 runtime adoption and E08 remain pending.

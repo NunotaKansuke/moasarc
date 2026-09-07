@@ -88,3 +88,11 @@ continuation toward the existing M1 integration milestone. Numerical design
 and a bounded fixture matrix are in progress; see
 [the generic E04 ticket](tasks/E04-generic-tangency.md). Development remains
 isolated from the installed integration runtime until reviewed acceptance.
+
+The diagnostic now rediscovers all six events with canonical LD and MP100
+coefficients. Outward-f64 coefficient construction passes structural-zero and
+MP-containment cross-checks; complete positive-root isolation is still being
+validated. Newton stopping and outward auxiliary arithmetic are being corrected
+before judging the precision floor. A bounded exact-dyadic coefficient fallback
+is conditionally authorized if that floor remains limiting. This is not yet
+generic-finder acceptance; installed binaries and the validated lock are unchanged.
