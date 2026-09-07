@@ -443,11 +443,6 @@ def _assert_scalar_reduction_primal(engine):
     )
 
 
-@pytest.mark.xfail(
-    reason="E03: autodiff-vbm vector A_plan differs in the JVP handler",
-    raises=AssertionError,
-    strict=True,
-)
 def test_vbm_vector_and_scalar_aux_aplan_are_one_target():
     _assert_vector_and_scalar_aux_aplan("vbm")
 

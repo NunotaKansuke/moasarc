@@ -237,12 +237,22 @@ def _resolve_plan(engine, prototype):
                    native_refinement_policy_id=native_policy)
 
 
-def _trajectory(values, times):
+def _trajectory_kernel(t0, tE, u0, alpha, times):
+    """One shared compiled arithmetic boundary for public VBM coordinates."""
     import jax.numpy as jnp
-    t0, tE, u0, alpha, s, q, rho = _physical_array(values)
     tau = (times - t0) / tE
     x = u0 * jnp.sin(alpha) - tau * jnp.cos(alpha)
     y = -u0 * jnp.cos(alpha) - tau * jnp.sin(alpha)
+    return x, y, tau
+
+
+def _trajectory(values, times):
+    import jax
+    t0, tE, u0, alpha, s, q, rho = _physical_array(values)
+    # Eager and enclosing-jit callers use this same lowered calculation.  This
+    # prevents an eager host expression and XLA's fused expression from
+    # producing adjacent but non-bit-identical packed coordinates.
+    x, y, tau = jax.jit(_trajectory_kernel)(t0, tE, u0, alpha, times)
     return x, y, s, q, rho, tau, alpha, u0, tE
 
 
