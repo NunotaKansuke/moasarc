@@ -80,3 +80,11 @@ remain incomplete. The E04 task checkout stays clean `b639b11`, integration
 stays `892ac5b`, and the validated runtime lock is unchanged. No speedup is
 claimed from the incomplete prototype work counters or single-call timing.
 Unrelated M2/M3 research remains outside scope.
+
+## Generic continuation authorized
+
+The user has now authorized generic discovery, broader validation, and
+continuation toward the existing M1 integration milestone. Numerical design
+and a bounded fixture matrix are in progress; see
+[the generic E04 ticket](tasks/E04-generic-tangency.md). Development remains
+isolated from the installed integration runtime until reviewed acceptance.
