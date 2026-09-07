@@ -8,7 +8,36 @@ reviewer labels in historical records below describe past work, not future
 assignments. Remaining checks are self-review and independent numerical
 validation. Continue toward M1 acceptance without changing scientific gates.
 
-Current continuation — 2026-09-08: user-requested best-effort result/reporting
+## Current leapfrog follow-up — 2026-09-08
+
+The four attempt-04 production divergences are now causally traced: a replay
+of all 13,548 tree leapfrogs reproduces all saved arrays bitwise. Each failing
+step hits `critical_value_contains_zero` in one native epoch. Exact evaluation
+of the same frozen polynomial, retried only after failed original isolation,
+repairs those four inputs, the warmup failure, and both prior neighbor cases.
+All five proposal gradients match independent VBM posterior finite differences
+to 8.764e-9 scaled error. The four repaired local energy errors are below .066.
+
+E04 `08d1bf3`, integration LC `810f39e`: 50 installed batch tests pass; MOASARC
+`8893d63`: 96 pass / 4 pre-existing xfails. C++ preflight has no failures;
+all 17 smooth matrix cases and 24 independent estimates pass. The intermediate
+always-exact candidate was rejected after exposing a lift regression; the
+final bounded retry preserves all successful original carriers. Its 31
+captured failing proposals now have 155 status-0 epochs.
+
+Attempt 06 (isolated, full leapfrog trace) completed with 0/192 production
+divergences and all 14,186 traced U/J evaluations finite. Attempt 07 (installed
+canonical HMC validation) also completed with zero divergences and all seven
+saved arrays bitwise identical to the traced run, at unchanged tolerances,
+priors, seeds and sampler settings. All 960 retained-epoch statuses are OK.
+The requested repairs and bounded HMC smoke are complete. No jobs remain
+running; broader scientific acceptance is not inferred from this short run. See
+[the full diagnosis](../../../../artifacts/E08/leapfrog-followup/diagnosis.md).
+The lock records the completed installed evidence and retains earlier failures.
+
+## Earlier reporting checkpoint — 2026-09-08
+
+The user-requested best-effort result/reporting
 contract is implemented in MOASARC `9b38cd2`, lcbinint `6769a6c` (E04 result
 `7a7fe7f`) and autodiff-vbm `83ac18e`. Normal mode retains computed approximate
 A/J with non-OK status and error estimates; warnings are opt-in. Strict masking

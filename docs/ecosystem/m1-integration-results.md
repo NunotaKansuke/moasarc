@@ -1,8 +1,83 @@
 # M1 local integration results — 2026-09-08
 
-Status: requested reporting change and HMC retests completed. VBM HMC passes;
-lcbinint's latest attempt 4 has 4/192 divergences and remains rejected.
-M1 numerical/HMC acceptance is not complete.
+Status: the four LC production failures and both neighboring root-isolation
+counterexamples are repaired. Full leapfrog replay (attempt 06) passes with
+0/192 production divergences. The installed canonical replay (attempt 07)
+also passes with bitwise-identical saved arrays; broader M1 acceptance is not
+claimed by this bounded test.
+
+## Latest leapfrog follow-up
+
+Attempt 04 was reproduced with all 13,548 tree leapfrogs recorded and all
+seven saved arrays bitwise identical to the original failed run. The trace
+reconciles all 384 transitions and every saved production `num_steps` and
+divergence flag. All four production failures occur in chain 0 and are native
+`critical_value_contains_zero` failures, not finite Hamiltonian energy errors.
+One additional warmup proposal has the same failure. The old root library
+reproduces the exact failure reason at each physical epoch input.
+
+| Production sample (zero-based) | Global leapfrog | Repaired energy difference |
+| --- | --- | --- |
+| 16 | 4776 | 0.0034903670 |
+| 44 | 5524 | 0.0651602728 |
+| 56 | 5908 | 0.0139427985 |
+| 95 | 7013 | -0.0044845592 |
+
+These energy differences replay the original position, incoming momentum,
+signed step and inverse mass with the repaired potential/gradient. They are
+well below the unchanged NUTS divergence threshold 1000. Independent official
+VBM posterior values and three-step FD gradients validate all five repaired
+proposals; worst scaled J error is 8.76360e-9 versus the unchanged 3e-4 gate.
+
+LC E04 `08d1bf3`, integrated as `810f39e`, adds exact-Dyadic centered polynomial
+enclosures and exact point signs only in a bounded retry after failed original
+isolation. Successful original root carriers are preserved. No tolerance,
+root separation, lift, IFT or topology gate is weakened; no alternate-engine
+fallback is introduced. An intermediate always-exact candidate was rejected
+after a lift regression and stopped at 2,520 steps. Its 31 captured nonfinite
+proposals now all return five status-0 epochs. Both old x/rho neighbor failures
+pass the complete three-step FD test, now a normal regression rather than xfail.
+
+Final suites: installed LC 50 passed; MOASARC 96 passed / 4 pre-existing xfails.
+C++ preflight has zero failures. All 17 smooth cases and 24 retained independent
+estimates pass; true equal-axis degeneracies remain fail-closed. Installed and
+isolated builds have bitwise-equal A/J/status/error arrays on 31 curves / 155
+epochs. The full installed replay below separately checks whole-run behavior.
+
+Attempt 06 uses the unchanged 2x(96 warmup + 96 production), seed, priors,
+tolerances, depth 6, target acceptance .9 and no sampler retries. All 14,186
+tree leapfrogs are recorded, with no nonfinite potential or gradient. All
+production step energies are finite; production divergence count is zero.
+Eight finite warmup divergences are separately retained, not hidden. Maximum
+R-hat is 1.014958 and ESS is 54.7101–56.8167; this short smoke is not proof of
+posterior convergence or unrestricted seven-parameter recovery. Wall time
+881.548 s includes preliminary oracle checks and trace I/O and must not be
+compared directly to earlier HMC-only timings.
+
+Installed canonical attempt 07 completed with zero production divergences,
+all 960 retained-epoch statuses OK, and all seven saved arrays bitwise identical
+to attempt 06 (positions, Fb, Fs, t0, acceptance, divergence flags and step
+counts). Its HMC wall time is 805.851767 s, excluding preliminary oracle checks
+and the subsequent certificate audit. Retained maximum value/gradient errors
+are 4.50539e-8 / 2.14831e-6. The certificate audit is for retained draws, not
+every proposal; the all-step trace separately demonstrates finite U/J/energy.
+Both requested numerical counterexamples and the bounded HMC gate are now
+resolved. No computations remain running. The full installed evidence is
+`artifacts/E08/leapfrog-followup/installed-attempt07/lcbinint-validation.json`.
+
+Full evidence and the rejected candidate are retained in
+[leapfrog diagnosis](../../../../artifacts/E08/leapfrog-followup/diagnosis.md).
+Reproduce with `scripts/e08_trace_leapfrog.py <new-output-directory>`,
+`scripts/e08_summarize_leapfrog.py <trace-directory> [--reference <samples.npz>]`,
+and `scripts/e08_check_traced_proposals.py <old-trace.jsonl>` in the dedicated
+CPU/x64 integration environment. The source/build identities are in the lock
+and per-run metadata. No subagents, external agents, pushes or original branch
+merges were used.
+
+## Historical checkpoint through attempt 04
+
+The following records preserve the earlier reporting redesign and failed
+HMC attempts. Their unresolved-failure statements are superseded above.
 
 All work in this continuation was performed by the primary agent alone.
 The adopted playbook, its original source document and the numerical design

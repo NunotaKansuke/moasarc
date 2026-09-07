@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "purpose": "Tested M1 runtime; HMC acceptance incomplete. Runtime code commits exclude this record-only commit.",
+  "purpose": "Tested M1 runtime with completed requested root-isolation repairs and passing bounded HMC smoke; not a blanket scientific acceptance. Runtime commits exclude this record-only commit.",
   "work_root": "/rogue1_8/nunota/moasarc-ecosystem",
   "adopted_playbook": {
     "source_path": "/rogue1_8/nunota/autodiff-vbm/docs/ecosystem-execution-playbook.md",
@@ -18,7 +18,7 @@
       "source_dirty": true,
       "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc",
       "integration_branch": "eco-system/integration",
-      "integration_commit": "bca8d504cf11555a33d1ebb03ad36391398e3fdf",
+      "integration_commit": "8893d6362976f452863de12738356807fb911a30",
       "integration_dirty": false,
       "source_dirty_paths": [
         "artifacts/ (untracked, preserved)"
@@ -51,10 +51,11 @@
       "required_base_branch": "algorithm/algebraic-boundary",
       "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint",
       "integration_branch": "eco-system/integration",
-      "integration_commit": "3dda84be56150876ec5433d06630fde897f9465f",
+      "integration_commit": "810f39e22cba47f3aab4e92f3f66be114c3a740e",
       "integration_dirty": false,
-      "e04_result_commit": "8ca6d41983f9fefd99a10d3231e38888aad7b167",
-      "e04_numerical_result_commit": "1b18edd3e399dd357ab2324d590330cb82daaeeb"
+      "e04_result_commit": "08d1bf323c521cb79b0776c65bc6107406adf032",
+      "e04_numerical_result_commit": "08d1bf323c521cb79b0776c65bc6107406adf032",
+      "retained_refinement_result_commit": "1b18edd3e399dd357ab2324d590330cb82daaeeb"
     },
     "gapmoe": {
       "path": "/rogue1_8/nunota/gapmoe",
@@ -86,14 +87,14 @@
       "GSL_ROOT": "/rogue1_8/nunota/local/gsl",
       "CMAKE_PREFIX_PATH": "/rogue1_8/nunota/local/gsl",
       "artifact": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
-      "sha256": "30b9215fc21a0c8e27e246a653980c2bc412ffa292bc9be845099eb8742ffb3e",
-      "build_id": "c0cf0831edbffcec40f7426ac3f533f9459dfc52",
+      "sha256": "56e09bacfc8368e7ddf5ef2b33cfdf84e932b42d200020127c17dd56205f3f97",
+      "build_id": "c883a9f2210ef62ef2bc784ad72d0342d05be7b6",
       "build_type": "Release",
       "LCBININT_ENABLE_ALGEBRAIC_CRITICAL_EVENTS_CORE": true,
       "refinement_policy_id": "algebraic-critical-events-v2",
       "default_legacy_policy_preserved": true,
       "batch_strict_default": false,
-      "build_source_commit": "d97dea7927ada0680172d168af36567fd66c55a3"
+      "build_source_commit": "810f39e22cba47f3aab4e92f3f66be114c3a740e"
     },
     "autodiff_vbm_native": {
       "artifact": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/src/autodiff_vbm/_autodiff_vbm_native.cpython-310-x86_64-linux-gnu.so",
@@ -123,8 +124,10 @@
     "E06": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E06/",
     "E05": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E05/",
     "E08": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/",
-    "final_batch_timing": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-batch-timing.log",
-    "retained_refinement_diagnosis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-refinement-diagnosis.md"
+    "retained_refinement_diagnosis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-refinement-diagnosis.md",
+    "historical_batch_timing": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-batch-timing.log",
+    "historical_batch_timing_note": "Measured before this root-isolation repair; not a fresh speed claim.",
+    "leapfrog_followup": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup"
   },
   "workflow": {
     "owner": "primary-agent-only",
@@ -150,15 +153,16 @@
       "xfailed": 4
     },
     "lcbinint_batch_tests": {
-      "passed": 43,
-      "xfailed": 1,
-      "xfail_reason": "two pre-existing neighboring root-isolation failures; all FD steps retained"
+      "passed": 50,
+      "xfailed": 0
     },
     "independent_reference": {
       "retained_prior_estimates": 24,
       "max_absolute_gradient_error": 0.0002020452506599213,
       "retained_refinement_estimates": 4,
-      "max_retained_absolute_gradient_error": 1.179167430365169e-9
+      "max_retained_absolute_gradient_error": 1.179167430365169e-9,
+      "traced_failed_proposals": 5,
+      "max_scaled_proposal_gradient_error": 8.763598846606158e-9
     },
     "hmc": {
       "vbm": {
@@ -179,6 +183,29 @@
         "runtime_equivalence_note": "MOASARC runtime Python source is identical between 9b38cd2 and bca8d50; later differences are evidence/tests only."
       },
       "lcbinint": {
+        "accepted": true,
+        "divergences": 0,
+        "retained_draws": 192,
+        "chains": 2,
+        "warmup_per_chain": 96,
+        "production_seed": 260908,
+        "finite_positions": true,
+        "retained_epoch_status_counts": {
+          "0": 960
+        },
+        "moasarc_commit": "8893d6362976f452863de12738356807fb911a30",
+        "script_sha256": "8b846c3e1d7057722da90eb6c2e4165b6b1a4ec99e5b2c66d9e0322d7dbbf1b6",
+        "artifact": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup/installed-attempt07/lcbinint-validation.json",
+        "scope": "bounded synthetic integration smoke; not full seven-parameter recovery or production-prior acceptance",
+        "wall_seconds": 805.8517674409668,
+        "max_r_hat": 1.0149581918629724,
+        "ess_range": [
+          54.71011641501024,
+          56.81669066909396
+        ],
+        "mean_accept_prob": 0.9730484202968944
+      },
+      "lcbinint_attempt04_history": {
         "accepted": false,
         "divergences": 4,
         "retained_draws": 192,
@@ -196,8 +223,42 @@
       }
     },
     "remaining": [
-      "Diagnose latest LC divergences at proposal level; their cause is not yet established.",
-      "Resolve documented neighboring x/rho root-isolation counterexamples before claiming unrestricted parameter coverage."
-    ]
+      "Short three-sampled-parameter HMC is not a long-chain convergence or full seven-parameter recovery proof.",
+      "True equal-axis degeneracies, missing source-labelled corpus/hooks, and unrelated legacy/GAPMOE baseline failures remain outside the requested repair."
+    ],
+    "requested_root_isolation_repair": "implemented, independently validated and passing full traced plus installed bounded HMC",
+    "m1_scope_note": "The requested counterexamples and bounded E08 gate pass. Broader M1 acceptance, missing corpus/hooks and unrestricted parameter recovery were not established by this repair.",
+    "leapfrog_trace": {
+      "artifact": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup/leapfrog-attempt06/summary.json",
+      "analysis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup/attempt06-installed-equivalence.json",
+      "script_sha256": "d166e0eea8c99f7ec72c1f784c90064997501b37cf2de21137c2341a3c28b691",
+      "isolated_native_sha256": "be0f1cf3879aa033509f31f9578c6a039f4931721be7062d4218f82e5f662b75",
+      "isolated_build_id": "416a30b01e98120d8457d8c115cb74bd9870499c",
+      "source_commit": "08d1bf323c521cb79b0776c65bc6107406adf032",
+      "total_steps": 14186,
+      "production_steps": 4898,
+      "transitions": 384,
+      "production_divergences": 0,
+      "warmup_divergences": 8,
+      "all_traced_potential_and_gradients_finite": true,
+      "all_production_energies_finite": true,
+      "installed_saved_arrays_bitwise_equal": {
+        "positions": true,
+        "Fb": true,
+        "Fs": true,
+        "t0": true,
+        "accept_prob": true,
+        "diverging": true,
+        "num_steps": true
+      }
+    },
+    "rejected_intermediate_candidate": {
+      "attempt": 5,
+      "source_commit": "81f3292",
+      "status": "aborted after confirmed regression; not a completed HMC result",
+      "recorded_steps": 2520,
+      "nonfinite_proposals": 31,
+      "diagnosis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup/diagnosis.md"
+    }
   }
 }
