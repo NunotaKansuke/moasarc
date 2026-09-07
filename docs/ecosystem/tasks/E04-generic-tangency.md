@@ -214,3 +214,32 @@ An independent Sol/high review of the frozen commit and a separate Terra
 numerical-only 21-case harness are in progress. The kernel author is no longer
 writing the core; the harness owner may change only its new test and CMake
 entry. A numerical-only case result is not full finder or M1 acceptance.
+
+### Corrected matrix and duplicate-lift diagnosis
+
+The clean task HEAD is `0de51f7334aa27766bc08a3dff15c0d288833516`.
+Core SHA-256 remains
+`5250358f8e131f662fddeb4723021eaf8fadd44ec86ee5f66a4ac6c660b130b4`.
+The corrected harness passes 7/17 required smooth rows and 7/20 geometry rows
+overall. Failure counts are six ambiguous lifts, three unlifted candidates,
+two interval-Newton no-contraction and two critical-value enclosures containing
+zero. The separate R=0 legacy boundary probe rejects a lens-pole crossing.
+LD-labelled rows exercise geometry only, not limb-darkening weights.
+
+The original matrix passed public q directly for signed-u0 rows and its 9/20
+result is invalid; the corrected formal log uses native q=10 and all logged
+geometry inputs have been checked against the JSON matrix. See
+[matrix results](../../../../../artifacts/E04/generic-tangency/numerical-matrix-results.md).
+Temporary observation-only instrumentation found identical tan boxes for
+regular_2/regular_4 and reciprocal tan/cot hits at the same candidate for
+q_exchange_low. The instrumentation was removed and the core hash restored.
+See [lift hits](../../../../../artifacts/E04/generic-tangency/numerical-matrix-lift-hits.log);
+instrumented timing is not a performance comparison. This is evidence for a
+duplicate-representation failure mechanism, not yet an implemented or reviewed
+event-identity rule. Never merge merely by a radius tolerance.
+
+Independent Sol review of frozen `2f6acd0` is running after two capacity errors.
+Resolve certification findings first, then implement certified event identity,
+diagnose remaining required-case failures and rerun the unchanged matrix.
+Physical/IFT/topology/support gates and primal/Jet/FFI/E05 connection remain
+subsequent work; installed runtime and validated lock are unchanged.

@@ -121,3 +121,15 @@ Faithful numerical port `2f6acd0` now reproduces six certified events through
 the generic numerical API; arithmetic/invalid tests pass. Independent review
 and numerical-only matrix execution are underway. Full finder success remains
 deliberately false until the remaining physical, IFT and support gates close.
+
+The corrected matrix harness is committed at E04 `0de51f7`: 7/17 required
+smooth cases pass numerical enumeration/lifting (7/20 geometry rows overall),
+and the separate collapsed-radius probe is rejected. The earlier 9/20 run
+used the wrong native q for signed-u0 rows and is retained as invalid evidence.
+Six rows reject ambiguous lifts; bounded instrumentation shows identical tan
+boxes and reciprocal tan/cot representations among these failures. No merge
+fix or tolerance change has been made. Other lift/isolation failures remain.
+See [matrix results](../../../../artifacts/E04/generic-tangency/numerical-matrix-results.md).
+Independent review is now running after two model-capacity failures; it has
+not yet approved the kernel. The task core is restored and clean, and installed
+integration binaries and the validated lock remain unchanged.
