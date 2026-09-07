@@ -127,3 +127,26 @@ comparison. This changes neither the external f64 contract nor tolerances.
 It is not permission to connect an uncertified finder or to increase precision
 indefinitely. Sources, commands and negative results remain in the isolated
 generic-tangency artifact set. E04/E05 runtime adoption and E08 remain pending.
+
+The corrected natural-f64 path did reach a genuine critical-value uncertainty
+floor, so the exact-dyadic diagnostic was implemented. It verifies exact zero
+for forbidden coefficients and exact containment by adjacent-double intervals
+for allowed coefficients. These enclosures isolate six separated positive roots
+on the original failing fixture (14 recursive calls; about 2,800 bisections).
+
+Direct tan/cot-chart Krawczyk lifts initially left two endpoint widths just above
+the unchanged budget. Source review located the floor in interval evaluation of
+the fixed center residual, not the whole-box Jacobian. Reusing exact-dyadic
+arithmetic for center-point P/Pt and analytic derivatives, while retaining the
+f64 whole-box derivative intervals, reduced all six radial widths below budget
+(the two formerly failing widths became about 1.8e-15 and 3.1e-15).
+
+This is fixture-level enumeration/lift progress, not generic acceptance. Final
+review still must close per-candidate event identity, physical/topological
+classification, and use of a representative inside the certified endpoint box.
+The provisional coefficient/isolation review is in
+[exact-dyadic-provisional-review.md](../../../../../artifacts/E04/generic-tangency/exact-dyadic-provisional-review.md).
+Raw Vieta reconstruction is now diagnostic only: comparing it to coefficient
+assembly uncertainty alone omits root-solver and reconstruction rounding errors.
+The completeness argument remains the exact-coefficient enclosure and recursive
+interval isolation, not that floating-point reconstruction.

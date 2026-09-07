@@ -96,3 +96,10 @@ validated. Newton stopping and outward auxiliary arithmetic are being corrected
 before judging the precision floor. A bounded exact-dyadic coefficient fallback
 is conditionally authorized if that floor remains limiting. This is not yet
 generic-finder acceptance; installed binaries and the validated lock are unchanged.
+
+The conditional exact-dyadic diagnostic has now isolated all six positive roots
+on the original fixture. Exact center-point evaluation also brings all six
+physical chart-lift boxes inside the unchanged endpoint-width budget. Final
+event-identity/topology gates and review remain open, followed by production
+connection and the bounded matrix. This is still isolated feasibility work;
+E04/E05 integration and E08 are not yet accepted.
