@@ -2,6 +2,12 @@
 
 ## Latest: public API pipeline implemented — 2026-09-08
 
+Runtime commit `12db902`: full suite **122 passed, 0 failed/xfail** in 29.18 s.
+The two-band example also ran successfully with both native status arrays 0
+and finite posterior value/gradient. Evidence is
+`artifacts/API-pipeline-20260908/manifest.json`. All work remains local;
+no subagents, native rebuild, external push or original-branch merge was used.
+
 Ordinary finite/point models now use the explicit whole-curve batch route.
 Numerics resolves per dataset, with automatic LD packing, a documented legacy
 compatibility path and conflict rejection. Prepared adapters/JIT targets are

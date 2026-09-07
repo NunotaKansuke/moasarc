@@ -18,7 +18,7 @@
       "source_dirty": true,
       "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc",
       "integration_branch": "eco-system/integration",
-      "integration_commit": "8893d6362976f452863de12738356807fb911a30",
+      "integration_commit": "12db902c07569c8eac539cb0738ead4d3fd8b2ec",
       "integration_dirty": false,
       "source_dirty_paths": [
         "artifacts/ (untracked, preserved)"
@@ -150,7 +150,19 @@
     "m1_accepted": true,
     "acceptance_scope": "pipeline/connection smoke only, per user correction on 2026-09-08; not scientific convergence or global numerical acceptance",
     "scientific_validation_complete": false,
-    "next_work": "docs/ecosystem/api-integration-plan.md; no automatic long HMC, reference refinement or numerical optimization",
+    "next_work": "public static-binary API pipeline implemented; higher-order effects and GP/Student-t remain separate extensions; no automatic numerical campaign",
+    "api_pipeline": {
+      "implemented": true,
+      "source_commit": "12db902c07569c8eac539cb0738ead4d3fd8b2ec",
+      "artifact": "artifacts/API-pipeline-20260908/manifest.json",
+      "standard_finite_point_route": "explicit batch",
+      "legacy_compatibility": "execution='legacy' or explicitly requested compatible legacy controls under auto",
+      "adapter_and_jit_reuse": true,
+      "metadata_queries_evaluate_magnification": false,
+      "diagnostic_prediction_forward_calls_per_dataset": 1,
+      "jvp_native_jacobian_calls_per_dataset": 1,
+      "new_numerical_algorithm_or_hmc_campaign": false
+    },
     "seven_parameter_pipeline": {
       "accepted_as_pipeline_smoke": true,
       "production_divergences": 0,
@@ -165,7 +177,7 @@
       "remaining_computations": "stopped by user direction; partial references and legacy comparison preserved, not accepted"
     },
     "moasarc_tests": {
-      "passed": 100,
+      "passed": 122,
       "xfailed": 0
     },
     "vbm_explicit_contract_tests": {
@@ -247,7 +259,7 @@
       "Short three-sampled-parameter HMC is not a long-chain convergence or full seven-parameter recovery proof.",
       "True equal-axis/contact degeneracies and unrelated legacy/GAPMOE baseline failures remain outside smooth numerical acceptance.",
       "Scientific reference convergence and long-chain recovery are deferred by user instruction, not prerequisites for API work.",
-      "Next: public API ownership, configuration-to-adapter wiring, results/diagnostics, examples and lightweight connection tests."
+      "Public API wiring and lightweight connection tests are implemented. Higher-order physical effects and GP/Student-t are still explicit unsupported extensions, not hidden fallback paths."
     ],
     "requested_root_isolation_repair": "implemented, independently validated and passing full traced plus installed bounded HMC",
     "m1_scope_note": "The requested counterexamples and bounded E08 gate pass. All four dependency xfails are replaced by real tests, with analytic-contact provenance explicitly amended and unresolved contact behavior preserved. Unrestricted parameter recovery is not established by these tests.",
