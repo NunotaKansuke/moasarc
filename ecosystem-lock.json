@@ -5,7 +5,7 @@
   "adopted_playbook": {
     "source_path": "/rogue1_8/nunota/autodiff-vbm/docs/ecosystem-execution-playbook.md",
     "source_repo_commit": "9646fa379c3ff80c6636bd30ea666bc8b69f4430",
-    "sha256": "854faa491585546476bc54c64415bd856c99805f01436f16f7a6bdb9c4366677",
+    "sha256": "e8f3690e4933b01c6e2e45ec85389637883c910b65b1d77937c5a2c5a8f79d7c",
     "bootstrap_source_blob": "3fff365292ef3656fa3aba0add5bb11918221982",
     "bootstrap_sha256": "821e3f7463e9b431f1b4415e46bd018f77de58ce8d3bf8f57028ad64320b68da",
     "source_worktree_amendment": true
@@ -37,7 +37,7 @@
       ],
       "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm",
       "integration_branch": "eco-system/integration",
-      "integration_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745",
+      "integration_commit": "ebb6f908c752445b70b6651f842309a4d9b1a4c7",
       "e03_result_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d",
       "integration_dirty": false,
       "reporting_result_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745"
@@ -134,7 +134,7 @@
     "subagents_allowed": false,
     "external_agents_allowed": false,
     "amended_on": "2026-09-07",
-    "active_playbook_sha256": "854faa491585546476bc54c64415bd856c99805f01436f16f7a6bdb9c4366677",
+    "active_playbook_sha256": "e8f3690e4933b01c6e2e45ec85389637883c910b65b1d77937c5a2c5a8f79d7c",
     "historical_reviews_preserved": true,
     "numerical_reporting": {
       "strict_default": false,
@@ -147,10 +147,31 @@
   "recorded_on": "2026-09-08",
   "verification": {
     "requested_reporting_change": "implemented and tested",
-    "m1_accepted": false,
+    "m1_accepted": true,
+    "acceptance_scope": "pipeline/connection smoke only, per user correction on 2026-09-08; not scientific convergence or global numerical acceptance",
+    "scientific_validation_complete": false,
+    "next_work": "docs/ecosystem/api-integration-plan.md; no automatic long HMC, reference refinement or numerical optimization",
+    "seven_parameter_pipeline": {
+      "accepted_as_pipeline_smoke": true,
+      "production_divergences": 0,
+      "retained_draws": 128,
+      "chains": 2,
+      "warmup_per_chain": 64,
+      "traced_steps": 10955,
+      "production_steps": 4368,
+      "warmup_divergences": 13,
+      "retained_epoch_status_counts": {"0": 1152},
+      "artifact": "artifacts/E08/full-parameters-20260908/e08-full-m1-02/result.json",
+      "remaining_computations": "stopped by user direction; partial references and legacy comparison preserved, not accepted"
+    },
     "moasarc_tests": {
-      "passed": 96,
-      "xfailed": 4
+      "passed": 100,
+      "xfailed": 0
+    },
+    "vbm_explicit_contract_tests": {
+      "passed": 29,
+      "mass_exchange_chain_rule_commit": "ebb6f908c752445b70b6651f842309a4d9b1a4c7",
+      "native_binary_unchanged": true
     },
     "lcbinint_batch_tests": {
       "passed": 50,
@@ -224,10 +245,12 @@
     },
     "remaining": [
       "Short three-sampled-parameter HMC is not a long-chain convergence or full seven-parameter recovery proof.",
-      "True equal-axis degeneracies, missing source-labelled corpus/hooks, and unrelated legacy/GAPMOE baseline failures remain outside the requested repair."
+      "True equal-axis/contact degeneracies and unrelated legacy/GAPMOE baseline failures remain outside smooth numerical acceptance.",
+      "Scientific reference convergence and long-chain recovery are deferred by user instruction, not prerequisites for API work.",
+      "Next: public API ownership, configuration-to-adapter wiring, results/diagnostics, examples and lightweight connection tests."
     ],
     "requested_root_isolation_repair": "implemented, independently validated and passing full traced plus installed bounded HMC",
-    "m1_scope_note": "The requested counterexamples and bounded E08 gate pass. Broader M1 acceptance, missing corpus/hooks and unrestricted parameter recovery were not established by this repair.",
+    "m1_scope_note": "The requested counterexamples and bounded E08 gate pass. All four dependency xfails are replaced by real tests, with analytic-contact provenance explicitly amended and unresolved contact behavior preserved. Unrestricted parameter recovery is not established by these tests.",
     "leapfrog_trace": {
       "artifact": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup/leapfrog-attempt06/summary.json",
       "analysis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup/attempt06-installed-equivalence.json",

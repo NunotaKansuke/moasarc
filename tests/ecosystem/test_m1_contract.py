@@ -642,47 +642,39 @@ def test_native_call_counts_are_constant_for_each_engine_scaffold(engine, count)
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
 def test_failure_value_jacobian_error_status_and_modes_scaffold(engine):
-    injection = _need_m1_api("M1FailureInjection", ENGINE_DEPENDENCY[engine])
-    strict = injection.evaluate(engine=engine, kind="gradient", strict=True)
-    nonstrict = injection.evaluate(engine=engine, kind="gradient", strict=False)
-    value_failure = injection.evaluate(engine=engine, kind="value", strict=False)
-
-    assert strict.status == "GRAD_UNCERTIFIED"
-    assert np.all(np.isfinite(strict.value))
-    assert np.all(np.isnan(strict.jacobian))
-    assert np.all(np.isfinite(strict.gradient_error))
-    assert np.all(strict.gradient_error > FIXTURE["plan"]["gradient_atol"])
-
-    assert nonstrict.status == "GRAD_UNCERTIFIED"
-    assert np.all(np.isfinite(nonstrict.value))
-    assert np.all(np.isfinite(nonstrict.jacobian))
-    assert np.all(np.isfinite(nonstrict.gradient_error))
-    assert np.all(nonstrict.gradient_error > FIXTURE["plan"]["gradient_atol"])
-
-    assert value_failure.status == "VALUE_UNCERTIFIED"
-    assert np.all(np.isfinite(value_failure.value))
-    assert np.all(np.isfinite(value_failure.jacobian))
-    assert np.all(np.isfinite(value_failure.value_error))
-    assert np.all(value_failure.value_error > 0.0)
-    assert np.all(np.isfinite(value_failure.gradient_error))
-    strict_value_failure = injection.evaluate(engine=engine, kind="value", strict=True)
-    assert strict_value_failure.status == "VALUE_UNCERTIFIED"
-    assert np.all(np.isnan(strict_value_failure.value))
-    assert np.all(np.isnan(strict_value_failure.jacobian))
-    np.testing.assert_array_equal(strict_value_failure.value_error, value_failure.value_error)
-
-    fallback_plan = {**FIXTURE["plan"], **FIXTURE["fallback_exercise_plan_overrides"]}
-    fallback = injection.evaluate(engine=engine, kind="forced_primary_failure", plan=fallback_plan)
-    count = len(FIXTURE["cases"]["regular_uniform"]["times"])
-    assert fallback.metadata["fallback_policy_id"] == fallback_plan["fallback_policy_id"]
-    assert fallback.status.shape == fallback.method.shape == (count,)
-    assert fallback.fallback_used.shape == fallback.refinement_level.shape == (count,)
-    assert np.all(fallback.status == fallback.metadata["status_codes"]["OK"])
-    assert np.all(fallback.method == fallback.metadata["forced_fallback_method_code"])
-    assert np.all(fallback.fallback_used) and np.all(fallback.refinement_level >= 0)
-    assert np.all(np.isfinite(fallback.value)) and np.all(np.isfinite(fallback.jacobian))
-    assert fallback.aggregates["fallback_count"] == count
-
+    # Exercise real native budget failures, not an invented public injector.
+    from dataclasses import replace
+    import moasarc
+    physical = dict(t0=0., tE=1., u0=.2, alpha=.3, s=1.2, q=.1, rho=.01)
+    for kind, expected in [("gradient", 3), ("value", 2)]:
+        plan = moasarc.EvaluationPlan(**(
+            {"gradient_atol": 1e-30} if kind == "gradient" else
+            {"value_atol": 1e-30, "value_rtol": 1e-30}))
+        if engine == "lcbinint" and kind == "value":
+            # A declared point row has a nonzero measured roundoff floor.
+            # It tests real budget failure without asking finite quadrature
+            # to exhaust its subdivision cap at an impossible 1e-30 budget.
+            plan = replace(plan, finite_mask=np.array([False]))
+        def evaluate(strict):
+            return moasarc.compile_m1_curve(
+                engine, physical, np.array([0.]), replace(plan, strict=strict)).native(True)
+        approximate, strict = evaluate(False), evaluate(True)
+        assert int(approximate.status[0]) == int(strict.status[0]) == expected
+        assert np.isfinite(approximate.A).all() and np.isfinite(approximate.J_geom).all()
+        assert np.isnan(strict.J_geom).all()
+        if kind == "gradient":
+            np.testing.assert_array_equal(strict.A, approximate.A)
+            assert strict.gradient_error[0] > plan.gradient_atol
+        else:
+            assert np.isnan(strict.A).all()
+            assert approximate.value_error[0] > 0
+        np.testing.assert_array_equal(strict.value_error, approximate.value_error)
+        np.testing.assert_array_equal(strict.gradient_error, approximate.gradient_error)
+        assert not np.any(approximate.fallback_used)
+    # M1 declares only the 'none' policy. Unsupported ladders must be refused,
+    # not manufactured to make the historical forced-fallback scaffold pass.
+    with pytest.raises(ValueError, match="fallback_policy"):
+        moasarc.EvaluationPlan(fallback_policy_id="forced_same_engine_ladder")
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
 def test_mixed_mask_method_status_and_repeated_determinism_scaffold(engine):
@@ -835,15 +827,65 @@ def test_lcbinint_corpus_source_case_reproduces_recorded_value():
     assert value == pytest.approx(case["expected_source_value"], rel=1.0e-8)
 
 
-@pytest.mark.parametrize(
-    "name",
-    ["autodiff_vbm_smooth_near_caustic", "contact_measure_zero"],
-)
-def test_missing_corpus_source_is_an_explicit_dependency(name):
-    case = FIXTURE["cases"][name]
-    if case["classification"] == "MISSING_SOURCE_DEPENDENCY":
-        pytest.xfail(f"{case['owner']}: {case['reason']}")
-    raise AssertionError("replace missing-source fixture only with provenance-backed input")
+def test_analytic_contact_is_separate_from_smooth_acceptance():
+    import runpy
+    from decimal import Decimal, localcontext
+    import moasarc
+    case = FIXTURE["cases"]["contact_measure_zero"]
+    assert case["classification"] == "NONSMOOTH_OR_UNRESOLVED"
+    source_path = FIXTURE_PATH.parent / case["source"]
+    assert _git_blob_hash(source_path.read_bytes()) == case["source_blob"]
+    recipe = runpy.run_path(str(source_path))
+    image, cusp, center, radius = recipe["geometry"]()
+    with localcontext() as context:
+        context.prec = 80
+        shear = Decimal('.5')/(image+Decimal('.5'))**2 + Decimal('.5')/(image-Decimal('.5'))**2
+        assert abs(shear-1) < Decimal('1e-75')
+        assert abs(center-cusp-radius) < Decimal('1e-75')
+        assert abs(image-image/(image*image-Decimal('.25'))-cusp) < Decimal('1e-75')
+    physical, times = recipe["public_inputs"]()
+    for engine in ["vbm", "lcbinint"]:
+        result = moasarc.compile_m1_curve(engine, physical, times,
+                                         moasarc.EvaluationPlan()).native()
+        # Preserve and expose unresolved contact behavior, not a fake
+        # smooth FD pass. VBM returns an uncertified finite estimate; LC's
+        # equal-axis degenerate geometry currently has no usable result.
+        assert int(result.status[0]) != 0
+        assert not np.any(result.fallback_used)
+
+
+def test_vbm_near_caustic_all_physical_gradients_against_independent_values():
+    import moasarc
+    import VBMicrolensing
+    specification = FIXTURE["cases"]["autodiff_vbm_smooth_near_caustic"]
+    case = FIXTURE["cases"][specification["source_case"]]
+    assert _git_blob_hash(Path(case["source"]).read_bytes()) == case["source_blob"]
+    plan = moasarc.EvaluationPlan(value_atol=1e-8, value_rtol=1e-8,
+                                  gradient_atol=3e-4, strict=True)
+    curve = moasarc.compile_m1_curve("vbm", case["physical"], case["times"], plan)
+    value, jacobian, _ = curve.value_jacobian()
+    assert int(curve.native().status[0]) == 0
+    solver = VBMicrolensing.VBMicrolensing()
+    solver.Tol = solver.RelTol = 1e-12
+    def reference(parameters):
+        x, y = _vbm_trajectory(parameters, case["times"])
+        return solver.BinaryMag(parameters["s"], parameters["q"],
+                                x[0], y[0], parameters["rho"], 1e-12)
+    np.testing.assert_allclose(value[0], reference(case["physical"]), rtol=1e-8, atol=1e-8)
+    for column, name in enumerate(FIXTURE["physical_order"]):
+        estimates = []
+        for step in [2e-4, 1e-4, 5e-5]:
+            plus, minus = dict(case["physical"]), dict(case["physical"])
+            if name in POSITIVE_PARAMETERS:
+                plus[name] *= np.exp(step); minus[name] *= np.exp(-step)
+                scale = case["physical"][name]
+            else:
+                plus[name] += step; minus[name] -= step
+                scale = 1.
+            estimates.append((reference(plus)-reference(minus))/(2*step*scale))
+        estimates = np.asarray(estimates)
+        extrapolates = (4*estimates[1:]-estimates[:-1])/3
+        _assert_scaled_close(jacobian[0, column], extrapolates, 3e-4)
 
 
 def test_runtime_source_and_native_build_provenance():

@@ -204,14 +204,16 @@
       "case_id": "caustic_crossing"
     },
     "autodiff_vbm_smooth_near_caustic": {
-      "classification": "MISSING_SOURCE_DEPENDENCY",
-      "owner": "E03",
-      "reason": "pinned corpus has smooth-clear and grazing cases but no source-labelled smooth near-caustic point"
+      "classification": "SMOOTH_VALIDATED_BY_MULTISTEP_REFERENCE",
+      "source_case": "lcbinint_smooth_near_caustic",
+      "reason": "Reuse the provenance-checked caustic_crossing geometry; validate all seven public physical derivatives independently, including q>1 label exchange"
     },
     "contact_measure_zero": {
-      "classification": "MISSING_SOURCE_DEPENDENCY",
-      "owner": "E03/E04",
-      "reason": "pinned corpus grazing case is not evidence of an exact measure-zero contact"
+      "classification": "NONSMOOTH_OR_UNRESOLVED",
+      "source": "analytic_contact_v1.py",
+      "source_blob": "af9a2f6659366d1231496146a99976f289bfa6a9",
+      "case_id": "equal_mass_outer_cusp_contact",
+      "reason": "Exact algebraic contact constructed from the critical-image equation; native inputs are binary64 rounded. This is not a smooth-gradient acceptance case."
     }
   },
   "finite_difference_relative_steps": [0.0002, 0.0001, 0.00005, 0.00002],

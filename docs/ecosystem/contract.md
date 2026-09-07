@@ -1,5 +1,17 @@
 # M1 technical contract
 
+## Current acceptance scope — user amendment, 2026-09-08
+
+Pipeline smoke acceptance and scientific validation are separate. The completed
+seven-physical-parameter smoke (zero production divergences) is sufficient for
+the current connection milestone. Longer warmup, R-hat/ESS improvement, dense
+accuracy scans and performance optimization are not prerequisites for API work.
+Preserve numerical status/error semantics and known limitations; do not claim
+scientific acceptance from a short run. The next work is defined in
+[the API integration plan](api-integration-plan.md). Historical numerical
+criteria below apply when that scientific validation is explicitly resumed,
+not as an automatic reason to launch more computations now.
+
 Status: `specified` by E01. Implementation and numerical acceptance remain
 the responsibility of E03--E08.
 

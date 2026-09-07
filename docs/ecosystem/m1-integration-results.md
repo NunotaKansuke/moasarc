@@ -1,5 +1,47 @@
 # M1 local integration results — 2026-09-08
 
+## Final pipeline checkpoint and scope correction
+
+The requested full-seven-physical-parameter pipeline smoke completed:
+2x(64 warmup + 64 production), seed 260907, dense mass, depth 6, target
+acceptance .9, no retries. It reuses the existing multidimensional benchmark's
+nine epochs, observations, fixed c=.4 profile and induced proper joint prior.
+Public alpha/q label transformations are inside the adapter/problem mapping.
+
+Production divergences: 0/128; all 10,955 traced U/J evaluations finite;
+256 transitions reconciled against saved step counts and divergence flags;
+4,368 production leapfrogs finite. Thirteen finite warmup divergences are
+retained separately. All 1,152 retained epochs report status 0. All seven
+physical parameters varied. HMC+trace wall time was 1062.023 s, excluding
+preflight and retained-draw audit. Max R-hat in sampler coordinates is 1.058;
+this is pipeline acceptance, not a convergence or global recovery claim.
+
+VBM `ebb6f90` repairs the missing q>1 exchange chain rule in the explicit
+Jacobian API. Independent uniform-source FD validates all seven physical
+columns; 29 native contract tests pass. MOASARC now has 100 passing tests,
+no xfails. The final contact-source dependency was replaced by an explicit
+analytic construction under the documented E01 provenance amendment, not by
+pretending contact gradients are smooth or LC's equal-axis case is supported.
+
+Fresh matched N=257 forward timing: VBM batch/scalar medians .056025/.059994 s;
+LC 2.705410/2.709538 s. Values are bitwise equal, all rows status OK and the
+batch uses one native call. These shared-host three-repeat observations do
+not establish a general speedup or an all-parameter HMC speed comparison.
+
+The fixed-node independent LD reference was unconverged. Adaptive radial
+integration agrees at the initial log density to 7.63e-11, but its broader FD
+study was stopped on the user's instruction. The old-engine comparator was
+also stopped before completion. Neither partial experiment is a scientific
+acceptance or a completed timing comparison. Exact run scripts, successful
+smoke, audits and partial logs are archived at
+`artifacts/E08/full-parameters-20260908/`.
+
+**Current work is API/connection design, not more numerical testing.** The
+user judged the working pipeline and zero production divergences sufficient
+for this stage. See [the revised plan](api-integration-plan.md). The older
+checkpoints below retain their historical context; they are not instructions
+to restart long HMC, refine numerical guarantees, or optimize integrators.
+
 Status: the four LC production failures and both neighboring root-isolation
 counterexamples are repaired. Full leapfrog replay (attempt 06) passes with
 0/192 production divergences. The installed canonical replay (attempt 07)

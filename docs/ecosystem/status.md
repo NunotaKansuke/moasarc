@@ -1,5 +1,26 @@
 # Ecosystem execution status
 
+## Current priority — API integration, 2026-09-08 user correction
+
+The pipeline smoke is complete; do not continue numerical tuning as the next
+task. Full seven-parameter M1 HMC completed with 0/128 production divergences,
+10,955 finite U/J tree steps and all 1,152 retained epoch statuses OK. The
+current MOASARC suite has 100 passes, no xfails; VBM contract tests have 29
+passes. The q>1 explicit-Jacobian chain-rule fix is VBM `ebb6f90`.
+
+The user explicitly redirected work toward surrounding APIs and connections.
+The unfinished legacy comparator, adaptive reference study and comparator
+watchdog were stopped; completed and partial artifacts are preserved under
+`artifacts/E08/full-parameters-20260908/`. No extra warmup or convergence
+campaign is required before API work. Contact/axis limitations and incomplete
+scientific validation remain documented, not hidden or promoted to blockers.
+
+Next: follow [API integration plan](api-integration-plan.md), starting with the
+existing public API and one standard user flow; then configuration/adapter
+ownership, result/diagnostic handling, and minimal examples/connection tests.
+Do not resume the historical numerical next-actions below automatically.
+Primary agent only; preserve dirty originals and make no external push/merge.
+
 ## Active execution rule — 2026-09-07
 
 All remaining work is owned by the primary agent alone, as explicitly required
