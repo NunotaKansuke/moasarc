@@ -64,6 +64,8 @@ include the rho-normalization term and non-finite regression. Sol's final
 limited review of `b639b11` is PASS: the absolute-unit and non-finite guard
 fixes are verified-local, not integrated. E04 numerical acceptance and M1
 remain incomplete. The installed integration runtime and validated lock
-remain unchanged. Next decision: authorize a bounded component-aware
-internal-tangency prototype, beginning with epoch-specific critical-radius
-identification; do not automatically extend into M2/M3 research.
+remain unchanged. The user subsequently authorized the bounded
+component-aware internal-tangency prototype. It is now in progress, beginning
+with epoch-specific critical-radius identification; see
+[the bounded task ticket](tasks/E04-tangency-prototype.md). Unrelated M2/M3
+research remains outside scope.
