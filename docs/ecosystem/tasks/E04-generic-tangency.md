@@ -72,3 +72,34 @@ Save source identities, exact commands, runtime hashes, generated case data,
 metrics, failures and review findings. Review and combine the updated E04
 with E05 before E08 synthetic posterior/gradient/short-HMC validation. A
 completed run or local finder success is not itself M1 acceptance.
+
+## Enumeration design checkpoint
+
+The selected candidate construction uses the discriminant of the
+`tan(theta/2)` quartic. Symbolic checks give `Disc = R^4 H(R^2)` with
+`degree(H)<=14`. Every candidate must be lifted back to the original angular
+equations, including the complementary chart, before becoming a physical
+event. Coefficient/root-count checks alone on a rounded polynomial are not
+a completeness proof for the original lens equations.
+
+The first isolated enumeration probe used long-double coefficient assembly
+and double GSL roots. It incorrectly retained a theoretical zero at `R^34`
+as a degree-15 H coefficient (`6.73e-16`, coefficient scale `3.16e4`). Its
+Sturm implementation also skipped uncertain small signs and did not enforce
+degree descent, so its reported root count is not acceptance evidence.
+Source review found no mismatch in the quartic/discriminant formulas: this
+is a counterexample to naive floating assembly and exact-zero trimming.
+
+The next bounded check uses a higher-precision coefficient oracle and tests
+the known structural zeros explicitly. Any adopted sign/root-count procedure
+must reject uncertain signs, enforce bounded degree descent, and distinguish
+rounding a polynomial from validating the original physical equations.
+No finder is connected to the runtime at this stage.
+
+The full Sol design is saved in
+[generic-tangency/design.md](../../../../../artifacts/E04/generic-tangency/design.md).
+It separates interval-coefficient positive-root isolation from an independent
+midpoint-polynomial solver cross-check, and retains both half-angle charts.
+The corrected bounded matrix has 21 checks: 17 smooth-success targets, three
+equal-mass/axis parity-and-classification probes, and one invalid polar-radius
+probe. This is a diagnostic work set; it does not replace the final E01 suite.
