@@ -296,20 +296,31 @@ not permitted inside a traced M1 target. Whichever method is selected by a
 declared fallback must be used by both the forward and Jacobian handlers and
 reported per epoch.
 
-Value failure always fails closed: status is non-success and magnification and
-Jacobian are NaN. Gradient failure has two modes:
+2026-09-08 user amendment: distinguish an unavailable computation from an
+available approximation that exceeds its requested numerical budget. Invalid
+input and structural/root failures still fail closed; never invent A/J values.
+For budget exceedance, normal mode is now non-strict:
 
-- strict: a finite value may be retained for diagnostics, but an uncertified
+- strict: a value-budget failure masks both A and J. For a gradient-budget
+  failure, a finite value may be retained for diagnostics, but an uncertified
   Jacobian row is NaN and status is `GRAD_UNCERTIFIED` or a more specific
   failure;
-- non-strict: a finite best-effort row may be returned with the same non-success
-  status and measured `gradient_error`; it must never be relabelled certified.
+- non-strict: computed finite A/J estimates are returned with the same
+  `VALUE_UNCERTIFIED` or `GRAD_UNCERTIFIED` status and retained value/gradient
+  error estimates; they must never be relabelled certified.
   If no finite row exists, it is NaN.
 
-E01 defines both behaviours but does not choose the production default.
-Production use of non-strict results requires an explicit later acceptance
-decision based on failure rate, reference log-density/gradient error, and HMC
-diagnostics. Strictness is therefore always materialised in the plan.
+If a finer refinement pass fails after a complete earlier estimate exists,
+retain that earlier complete estimate and its error diagnostics. Never replace
+it with partial flux, or discard it merely because further certification failed.
+Finish all remaining integration cells before returning. This remains
+uncertified even if the earlier K/G discrepancy is small. Retaining an earlier
+iterate of the same method is not a cross-engine or point-source fallback.
+
+`EvaluationPlan.strict=False` is the user-selected normal default. Scientific
+acceptance still depends on failure rate, independent reference density/gradient
+error and sampler diagnostics. Strictness remains materialised in the plan;
+returning a useful estimate is not a certificate or production acceptance.
 
 ## 9. Required diagnostics
 
@@ -327,8 +338,11 @@ The pull diagnostics for one compiled curve include:
 - forward and value/Jacobian native call counts.
 
 Unknown error/work fields are NaN or an explicit `UNAVAILABLE` sentinel, never
-zero. Diagnostics are retrieved outside the hot JAX epoch loop; there is no
-per-epoch host callback. Existing engine names alone (`"vbm"`, `"lcbinint"`)
+zero. Diagnostics are silent by default. `warn_on_uncertified=True` enables
+host warning summaries, including at runtime under JIT/JVP, without changing
+the numerical identity. The default has no reporting callback; opt-in reporting
+uses at most one callback per full curve, never a scalar epoch FFI loop.
+Existing engine names alone (`"vbm"`, `"lcbinint"`)
 are insufficient provenance.
 
 Minimum status classes are `OK`, `INVALID_INPUT`, `VALUE_UNCERTIFIED`,

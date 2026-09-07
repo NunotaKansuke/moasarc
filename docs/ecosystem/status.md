@@ -8,12 +8,39 @@ reviewer labels in historical records below describe past work, not future
 assignments. Remaining checks are self-review and independent numerical
 validation. Continue toward M1 acceptance without changing scientific gates.
 
-Current local E04 continuation: all 17 required smooth cases pass the full
-physical/topology plan and the value/Jacobian internal error gates; all four
-endpoint finite-difference fixtures pass a three-step study without rejected
-perturbations. Independent value/gradient comparison and isolated JAX native
-validation are still pending. E04 is not yet accepted or installed; E05 and
-E08 remain incomplete. The installed runtime and verified lock are unchanged.
+Current continuation — 2026-09-08: user-requested best-effort result/reporting
+contract is implemented in MOASARC `9b38cd2`, lcbinint `6769a6c` (E04 result
+`7a7fe7f`) and autodiff-vbm `83ac18e`. Normal mode retains computed approximate
+A/J with non-OK status and error estimates; warnings are opt-in. Strict masking
+remains explicit. Actual structural failures are not hidden.
+
+The two prior lcbinint HMC attempts (23 then 9 divergences) remain rejected.
+The first nonfinite proposal in attempt 2 exposed a coarse root-carrier
+separation failure. Exact-sign carrier refinement fixes that point without
+relaxing separation/IFT/topology gates. All 17 smooth matrix cases, 24 independent
+reference estimates, 42 installed batch tests, and MOASARC 96 tests pass;
+4 existing MOASARC xfails remain. Equal-axis degeneracies remain fail-closed.
+New VBM HMC: zero divergences, all 960 retained-epoch statuses OK, samples
+identical to the earlier successful run. New lcbinint HMC has 3/192 divergences
+and is still rejected, with all 960 retained-epoch statuses OK. The run used
+the same tolerances, data, priors and sampler configuration, now strict=False.
+The first nonfinite proposal was traced to a failed finer angular pass that
+discarded a complete earlier estimate. E04 `1b18edd`, integrated as `d97dea7`
+and test-history `3dda84b`, now retains that estimate as uncertified; independent
+reference worst J difference is 1.180e-9. Attempt 4 completed at MOASARC
+`bca8d50` with 4/192 divergences and is rejected (finite draws, all 960 retained
+epoch statuses OK, max R-hat 1.0585, ESS 25.5–32.0). The requested reporting
+change and retest are complete; M1 HMC acceptance remains open. The latest
+divergences still need proposal-level causal diagnosis, not a relaxed gate.
+Latest suites: MOASARC 96 passed/4 xfailed; LC 43 passed/1 xfailed.
+The new LC xfail preserves two pre-existing neighboring root-isolation failures,
+not a selected successful finite-difference step.
+The final lock records the tested runtime and its explicitly rejected LC HMC
+outcome, not a claim of M1 acceptance. Earlier timing is historical; the final
+matched timing is recorded in the M1 results report.
+
+The sections and owner labels below are retained chronological history;
+the current state above supersedes earlier pending/blocked checkpoints.
 
 ## Current E04 continuation checkpoint — 2026-09-07
 

@@ -1,24 +1,203 @@
 {
   "schema_version": 1,
-  "purpose": "E00 bootstrap lock; code commits only, excluding this record commit",
+  "purpose": "Tested M1 runtime; HMC acceptance incomplete. Runtime code commits exclude this record-only commit.",
   "work_root": "/rogue1_8/nunota/moasarc-ecosystem",
   "adopted_playbook": {
     "source_path": "/rogue1_8/nunota/autodiff-vbm/docs/ecosystem-execution-playbook.md",
     "source_repo_commit": "9646fa379c3ff80c6636bd30ea666bc8b69f4430",
-    "source_blob": "3fff365292ef3656fa3aba0add5bb11918221982",
-    "sha256": "821e3f7463e9b431f1b4415e46bd018f77de58ce8d3bf8f57028ad64320b68da"
+    "sha256": "854faa491585546476bc54c64415bd856c99805f01436f16f7a6bdb9c4366677",
+    "bootstrap_source_blob": "3fff365292ef3656fa3aba0add5bb11918221982",
+    "bootstrap_sha256": "821e3f7463e9b431f1b4415e46bd018f77de58ce8d3bf8f57028ad64320b68da",
+    "source_worktree_amendment": true
   },
   "repositories": {
-    "moasarc": {"path": "/rogue1_8/nunota/moasarc", "source_branch": "hmc-refresh", "source_commit": "2a886d6b992a80017f36d8bbb7e87718eca5fbb1", "source_dirty": false, "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc", "integration_branch": "eco-system/integration", "integration_commit": "cb7d67ff0e108b195b6dcdd5bcb2afd7d2e7730e", "integration_dirty": false},
-    "autodiff-vbm": {"path": "/rogue1_8/nunota/autodiff-vbm", "source_branch": "eco-system/execution-playbook", "source_commit": "9646fa379c3ff80c6636bd30ea666bc8b69f4430", "source_dirty": true, "source_dirty_paths": ["docs/ecosystem-review-20260905.md"], "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm", "integration_branch": "eco-system/integration", "integration_commit": "75f6f11ce5251242a5fcf9e316bbfe9024e8d132", "e03_result_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d", "integration_dirty": false},
-    "lcbinint": {"path": "/rogue1_8/nunota/lcbinint", "source_branch": "multi-run-cartesian-fill", "source_commit": "08c9e399ba026d4b8ffde0a9f706238612f6b3e6", "source_dirty": true, "source_dirty_summary": "8 tracked paths plus interactive-lensing-explorer/", "required_base_branch": "algorithm/algebraic-boundary", "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint", "integration_branch": "eco-system/integration", "integration_commit": "892ac5b568dc93cb1b8fc485b2517b9741908079", "integration_dirty": false},
-    "gapmoe": {"path": "/rogue1_8/nunota/gapmoe", "source_branch": "main", "source_commit": "2bc90df06eb09a17c603ce787054a8880d5dae79", "source_dirty": true, "source_dirty_paths": ["src/gapmoe/param_types/_orbit_proposal.py", "src/gapmoe/source_selection.py", "tests/test_orbit_proposal.py", "tests/test_source_selection.py"], "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/gapmoe", "integration_branch": "eco-system/integration", "integration_commit": "654cf9e69ad2abdc54fce68bce76b35d037c9beb", "integration_dirty": false}
+    "moasarc": {
+      "path": "/rogue1_8/nunota/moasarc",
+      "source_branch": "hmc-refresh",
+      "source_commit": "2a886d6b992a80017f36d8bbb7e87718eca5fbb1",
+      "source_dirty": true,
+      "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc",
+      "integration_branch": "eco-system/integration",
+      "integration_commit": "bca8d504cf11555a33d1ebb03ad36391398e3fdf",
+      "integration_dirty": false,
+      "source_dirty_paths": [
+        "artifacts/ (untracked, preserved)"
+      ],
+      "e05_result_commit": "59635d2a21c4ccc26c517f6972c27b2d4dbdbae6",
+      "e05_integration_commit": "6c0ae217a74a8326b2a1fa29c43ce4a664529a7c"
+    },
+    "autodiff-vbm": {
+      "path": "/rogue1_8/nunota/autodiff-vbm",
+      "source_branch": "eco-system/execution-playbook",
+      "source_commit": "9646fa379c3ff80c6636bd30ea666bc8b69f4430",
+      "source_dirty": true,
+      "source_dirty_paths": [
+        "docs/ecosystem-execution-playbook.md",
+        "docs/ecosystem-review-20260905.md"
+      ],
+      "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm",
+      "integration_branch": "eco-system/integration",
+      "integration_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745",
+      "e03_result_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d",
+      "integration_dirty": false,
+      "reporting_result_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745"
+    },
+    "lcbinint": {
+      "path": "/rogue1_8/nunota/lcbinint",
+      "source_branch": "multi-run-cartesian-fill",
+      "source_commit": "08c9e399ba026d4b8ffde0a9f706238612f6b3e6",
+      "source_dirty": true,
+      "source_dirty_summary": "9 tracked paths plus .claude/ and interactive-lensing-explorer/; preserved",
+      "required_base_branch": "algorithm/algebraic-boundary",
+      "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint",
+      "integration_branch": "eco-system/integration",
+      "integration_commit": "3dda84be56150876ec5433d06630fde897f9465f",
+      "integration_dirty": false,
+      "e04_result_commit": "8ca6d41983f9fefd99a10d3231e38888aad7b167",
+      "e04_numerical_result_commit": "1b18edd3e399dd357ab2324d590330cb82daaeeb"
+    },
+    "gapmoe": {
+      "path": "/rogue1_8/nunota/gapmoe",
+      "source_branch": "main",
+      "source_commit": "2bc90df06eb09a17c603ce787054a8880d5dae79",
+      "source_dirty": true,
+      "source_dirty_paths": [
+        "src/gapmoe/param_types/_orbit_proposal.py",
+        "src/gapmoe/source_selection.py",
+        "tests/test_orbit_proposal.py",
+        "tests/test_source_selection.py"
+      ],
+      "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/gapmoe",
+      "integration_branch": "eco-system/integration",
+      "integration_commit": "654cf9e69ad2abdc54fce68bce76b35d037c9beb",
+      "integration_dirty": false
+    }
   },
   "environment": {
     "venv": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration",
-    "python": "3.10.19", "jax": "0.6.2", "jaxlib": "0.6.2", "VBMicrolensing": "5.5", "GSL": "2.8", "compiler": "g++ 11.5.0", "cmake": "3.26.5",
-    "lcbinint_build": {"GSL_ROOT": "/rogue1_8/nunota/local/gsl", "CMAKE_PREFIX_PATH": "/rogue1_8/nunota/local/gsl", "artifact": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so", "sha256": "eefc4710d7d19fb8113e320dc2e529e61d2746053a09c997d7d3fc280d8b750e"},
-    "autodiff_vbm_native": {"artifact": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/src/autodiff_vbm/_autodiff_vbm_native.cpython-310-x86_64-linux-gnu.so", "sha256": "77cf9a36f6a52bdda29a71f3f72791ebfa4105731e4fa10f62443202a866e3d1", "build_id": "4bfa69a5d5009b5ad006f8fd994963e7a553336c", "source_commit": "6d14c6d2dcef15330d30aa0d1f46d031932bc44d", "integration_commit": "75f6f11ce5251242a5fcf9e316bbfe9024e8d132", "vbm_fork_path": "/rogue1_8/nunota/moasarc-ecosystem/forks/VBMicrolensing", "vbm_upstream": "https://github.com/valboz/VBMicrolensing.git", "vbm_upstream_commit": "92c3f78fcd1c0703a6f0f8938daf58a9fd91e7d4", "vbm_fork_commit": "49d8ac969f754beb5ae990a9fa40db8df3a10082"}
+    "python": "3.10.19",
+    "jax": "0.6.2",
+    "jaxlib": "0.6.2",
+    "VBMicrolensing": "5.5",
+    "GSL": "2.8",
+    "compiler": "g++ 11.5.0",
+    "cmake": "3.26.5",
+    "lcbinint_build": {
+      "GSL_ROOT": "/rogue1_8/nunota/local/gsl",
+      "CMAKE_PREFIX_PATH": "/rogue1_8/nunota/local/gsl",
+      "artifact": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "sha256": "30b9215fc21a0c8e27e246a653980c2bc412ffa292bc9be845099eb8742ffb3e",
+      "build_id": "c0cf0831edbffcec40f7426ac3f533f9459dfc52",
+      "build_type": "Release",
+      "LCBININT_ENABLE_ALGEBRAIC_CRITICAL_EVENTS_CORE": true,
+      "refinement_policy_id": "algebraic-critical-events-v2",
+      "default_legacy_policy_preserved": true,
+      "batch_strict_default": false,
+      "build_source_commit": "d97dea7927ada0680172d168af36567fd66c55a3"
+    },
+    "autodiff_vbm_native": {
+      "artifact": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/src/autodiff_vbm/_autodiff_vbm_native.cpython-310-x86_64-linux-gnu.so",
+      "sha256": "8e46ea5a497e8b382e92c91f6b2e4ce711d45809dab05fc2e51cc3cee403e650",
+      "build_id": "c24cbe5c70ff8bf14c30f27ce1b60ec0e042b2e3",
+      "source_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745",
+      "integration_commit": "83ac18e6b7c2fe38efe02b74e56a7b6f2b67e745",
+      "vbm_fork_path": "/rogue1_8/nunota/moasarc-ecosystem/forks/VBMicrolensing",
+      "vbm_upstream": "https://github.com/valboz/VBMicrolensing.git",
+      "vbm_upstream_commit": "92c3f78fcd1c0703a6f0f8938daf58a9fd91e7d4",
+      "vbm_fork_commit": "49d8ac969f754beb5ae990a9fa40db8df3a10082"
+    },
+    "host": "rogue1",
+    "backend": "cpu",
+    "x64": true,
+    "numerical_threads": 1,
+    "numpyro": "0.19.0"
   },
-  "logs": {"editable_install": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/e00-editable-install.log", "import_provenance": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/e00-import-provenance.log", "baseline": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/e00-baseline.log", "E01": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E01/", "E02": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E02/", "E03": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E03/", "E04": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E04/", "E06": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E06/"}
+  "logs": {
+    "editable_install": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/e00-editable-install.log",
+    "import_provenance": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/e00-import-provenance.log",
+    "baseline": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/e00-baseline.log",
+    "E01": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E01/",
+    "E02": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E02/",
+    "E03": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E03/",
+    "E04": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E04/",
+    "E06": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E06/",
+    "E05": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E05/",
+    "E08": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/",
+    "final_batch_timing": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-batch-timing.log",
+    "retained_refinement_diagnosis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-refinement-diagnosis.md"
+  },
+  "workflow": {
+    "owner": "primary-agent-only",
+    "subagents_allowed": false,
+    "external_agents_allowed": false,
+    "amended_on": "2026-09-07",
+    "active_playbook_sha256": "854faa491585546476bc54c64415bd856c99805f01436f16f7a6bdb9c4366677",
+    "historical_reviews_preserved": true,
+    "numerical_reporting": {
+      "strict_default": false,
+      "warnings_default": false,
+      "warnings_option": "warn_on_uncertified",
+      "structural_failures_remain_invalid": true,
+      "user_amendment": "2026-09-08"
+    }
+  },
+  "recorded_on": "2026-09-08",
+  "verification": {
+    "requested_reporting_change": "implemented and tested",
+    "m1_accepted": false,
+    "moasarc_tests": {
+      "passed": 96,
+      "xfailed": 4
+    },
+    "lcbinint_batch_tests": {
+      "passed": 43,
+      "xfailed": 1,
+      "xfail_reason": "two pre-existing neighboring root-isolation failures; all FD steps retained"
+    },
+    "independent_reference": {
+      "retained_prior_estimates": 24,
+      "max_absolute_gradient_error": 0.0002020452506599213,
+      "retained_refinement_estimates": 4,
+      "max_retained_absolute_gradient_error": 1.179167430365169e-9
+    },
+    "hmc": {
+      "vbm": {
+        "accepted": true,
+        "divergences": 0,
+        "retained_draws": 192,
+        "chains": 2,
+        "warmup_per_chain": 96,
+        "production_seed": 260908,
+        "finite_positions": true,
+        "retained_epoch_status_counts": {
+          "0": 960
+        },
+        "moasarc_commit": "9b38cd2eda2200efccfb97c7c8e556685d02d61c",
+        "script_sha256": "ac11e2799220746511829be535bced7d6f1a0151e3aaa094dbc70d4811d1cffa",
+        "artifact": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/vbm-validation.json",
+        "scope": "bounded synthetic integration smoke; not full seven-parameter recovery or production-prior acceptance",
+        "runtime_equivalence_note": "MOASARC runtime Python source is identical between 9b38cd2 and bca8d50; later differences are evidence/tests only."
+      },
+      "lcbinint": {
+        "accepted": false,
+        "divergences": 4,
+        "retained_draws": 192,
+        "chains": 2,
+        "warmup_per_chain": 96,
+        "production_seed": 260908,
+        "finite_positions": true,
+        "retained_epoch_status_counts": {
+          "0": 960
+        },
+        "moasarc_commit": "bca8d504cf11555a33d1ebb03ad36391398e3fdf",
+        "script_sha256": "8b846c3e1d7057722da90eb6c2e4165b6b1a4ec99e5b2c66d9e0322d7dbbf1b6",
+        "artifact": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/lcbinint-validation.json",
+        "scope": "bounded synthetic integration smoke; not full seven-parameter recovery or production-prior acceptance"
+      }
+    },
+    "remaining": [
+      "Diagnose latest LC divergences at proposal level; their cause is not yet established.",
+      "Resolve documented neighboring x/rho root-isolation counterexamples before claiming unrestricted parameter coverage."
+    ]
+  }
 }

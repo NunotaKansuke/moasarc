@@ -1,7 +1,18 @@
 # E05 follow-up after critical-event backend acceptance
 
-Status: waiting for E04 generic-core, native-driver and numerical acceptance.
-Do not change the installed integration environment for this ticket yet.
+Status: completed locally on 2026-09-07 by the primary agent alone.
+The 2026-09-08 user-requested reporting contract and carrier repair supersede
+the runtime pins below: current MOASARC `9b38cd2`, lcbinint `6769a6c`,
+autodiff-vbm `83ac18e`; 96 integration tests passed, 4 xfailed. See the M1
+results report for the subsequent HMC disposition.
+E04 initial `b378925` was integrated as `53b4610`; the subsequent global
+radial substitution `b46f5b0` is integrated as `d8d9607`, with the critical-event
+runtime rebuilt and the same combination suite rerun. E05 follow-up
+`59635d2` is integrated as `6c0ae21`; both task and
+integration full MOASARC suites pass 90 tests with 4 explicit xfails.
+See E05.md and artifacts/E04/generic-tangency/solo-integration-validation.md.
+The requirements below are retained as the acceptance checklist, not pending
+instructions. E08 is now the remaining bounded validation step.
 
 Verified E05 worktree: `tasks/E05/moasarc`, branch
 `eco-system/05-engine-adapters`, code commit
