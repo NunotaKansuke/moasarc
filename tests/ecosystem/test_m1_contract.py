@@ -391,11 +391,6 @@ def test_public_scalar_vs_batch_values_baseline(engine):
     _assert_scaled_close(batch, scalar, TOLERANCE["scalar_batch_scaled"])
 
 
-@pytest.mark.xfail(
-    reason="E03: pinned autodiff-vbm forward/JVP refinement-target mismatch",
-    raises=AssertionError,
-    strict=True,
-)
 def test_review_vbm_ordinary_and_jvp_primal_are_bitwise_equal():
     import jax
 
@@ -409,11 +404,6 @@ def test_review_vbm_ordinary_and_jvp_primal_are_bitwise_equal():
     np.testing.assert_array_equal(np.asarray(ordinary), np.asarray(primal))
 
 
-@pytest.mark.xfail(
-    reason="E03: autodiff-vbm scalar reduction has a distinct AD primal",
-    raises=AssertionError,
-    strict=True,
-)
 def test_vbm_ordinary_and_value_and_grad_scalar_use_documented_f64_tolerance():
     _assert_scalar_reduction_primal("vbm")
 
