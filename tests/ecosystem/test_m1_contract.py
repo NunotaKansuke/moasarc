@@ -60,6 +60,7 @@ def _assert_scaled_close(actual, expected, limit):
 
 
 def _public_curve(engine, parameters, times, *, c=0.0, d=0.0):
+    """Legacy prediction API coverage (not an immutable M1 numerical target)."""
     import jax.numpy as jnp
     import moasarc
 
@@ -70,6 +71,15 @@ def _public_curve(engine, parameters, times, *, c=0.0, d=0.0):
         limb_darkening=moasarc.LimbDarkening(c, d),
         numerics=moasarc.Numerics(tol=1.0e-4, reltol=1.0e-4),
     )
+
+
+def _explicit_curve(engine, parameters, times, *, plan=None, c=0.0, d=0.0):
+    """A_plan coverage through the frozen explicit M1 adapter boundary."""
+    import moasarc
+
+    selected_plan = dict(FIXTURE["plan"] if plan is None else plan)
+    selected_plan["fixed_limb_darkening"] = {"c": c, "d": d}
+    return moasarc.compile_m1_curve(engine, parameters, times, selected_plan).value()
 
 
 def _need_m1_api(attribute, dependency):
@@ -397,7 +407,7 @@ def test_review_vbm_ordinary_and_jvp_primal_are_bitwise_equal():
     case = FIXTURE["cases"]["review_value_jvp"]
 
     def curve(u0):
-        return _public_curve("vbm", {**case["physical"], "u0": u0}, case["times"])
+        return _explicit_curve("vbm", {**case["physical"], "u0": u0}, case["times"])
 
     ordinary = curve(case["physical"]["u0"])
     primal, _ = jax.jvp(curve, (case["physical"]["u0"],), (1.0,))
@@ -419,7 +429,7 @@ def _assert_scalar_reduction_primal(engine):
     case = FIXTURE["cases"]["regular_uniform"]
 
     def target(t0):
-        return jnp.sum(_public_curve(engine, {**case["physical"], "t0": t0}, case["times"]))
+        return jnp.sum(_explicit_curve(engine, {**case["physical"], "t0": t0}, case["times"]))
 
     ordinary = target(case["physical"]["t0"])
     ad_primal, gradient = jax.value_and_grad(target)(case["physical"]["t0"])
@@ -458,7 +468,7 @@ def _assert_vector_and_scalar_aux_aplan(engine):
     case = FIXTURE["cases"]["regular_uniform"]
 
     def curve(t0):
-        return _public_curve(engine, {**case["physical"], "t0": t0}, case["times"])
+        return _explicit_curve(engine, {**case["physical"], "t0": t0}, case["times"])
 
     def scalar_with_curve_aux(t0):
         values = curve(t0)
@@ -488,8 +498,17 @@ def test_tight_reference_changes_policy_id_for_each_engine_scaffold(engine):
         1.0, np.abs(reference)
     )
     assert np.all(np.abs(value - reference) <= budget)
-    assert tight.metadata()["refinement_policy_id"] == tight_plan["refinement_policy_id"]
-    assert tight.metadata()["refinement_policy_id"] != loose.metadata()["refinement_policy_id"]
+    # Requested generic aliases are materialized to the actual static native
+    # target.  Identity/hash must therefore describe that resolved target,
+    # rather than pretending the alias was dispatched directly.
+    tight_metadata = tight.metadata()
+    loose_metadata = loose.metadata()
+    assert tight_metadata["refinement_policy_id"] == tight.plan.refinement_policy_id
+    assert tight_metadata["native_refinement_policy_id"] == tight.plan.native_refinement_policy_id
+    assert tight_metadata["plan_hash"] == tight.plan.plan_hash()
+    assert tight_metadata["plan_hash"] != loose_metadata["plan_hash"]
+    assert tight.plan.value_atol < loose.plan.value_atol
+    assert tight.plan.value_rtol < loose.plan.value_rtol
 
 
 def test_log_step_finite_difference_is_converted_back_to_physical_derivative():
