@@ -92,7 +92,8 @@ def validate_target(engine,c):
         'sampled_physical':['t0','Fs','Fb'],'priors':{'t0':'Normal(0,0.01)','Fs':'LogNormal(scale=1,sigma=1)','Fb':'Normal(0,1)'},
         'seed':SEED,'metadata':metadata,'posterior_checks':checks,
         'numerical_reporting':'best effort for budget exceedance; structural failures remain invalid; warnings off',
-        'comparison_to_attempt02':'same data, priors, tolerances and HMC settings; strict masking disabled by user request and root carriers refined'}
+        'comparison_to_attempt02':'same data, priors, tolerances and HMC settings; strict masking disabled by user request and root carriers refined',
+        'comparison_to_attempt03':'same best-effort target configuration; complete earlier estimates now retained on failed finer refinement, with uncertified status'}
 
 def main():
     parser=argparse.ArgumentParser()

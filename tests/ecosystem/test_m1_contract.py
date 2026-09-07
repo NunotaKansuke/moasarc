@@ -660,11 +660,16 @@ def test_failure_value_jacobian_error_status_and_modes_scaffold(engine):
     assert np.all(nonstrict.gradient_error > FIXTURE["plan"]["gradient_atol"])
 
     assert value_failure.status == "VALUE_UNCERTIFIED"
-    assert np.all(np.isnan(value_failure.value))
-    assert np.all(np.isnan(value_failure.jacobian))
+    assert np.all(np.isfinite(value_failure.value))
+    assert np.all(np.isfinite(value_failure.jacobian))
     assert np.all(np.isfinite(value_failure.value_error))
     assert np.all(value_failure.value_error > 0.0)
-    assert np.all(np.isnan(value_failure.gradient_error))
+    assert np.all(np.isfinite(value_failure.gradient_error))
+    strict_value_failure = injection.evaluate(engine=engine, kind="value", strict=True)
+    assert strict_value_failure.status == "VALUE_UNCERTIFIED"
+    assert np.all(np.isnan(strict_value_failure.value))
+    assert np.all(np.isnan(strict_value_failure.jacobian))
+    np.testing.assert_array_equal(strict_value_failure.value_error, value_failure.value_error)
 
     fallback_plan = {**FIXTURE["plan"], **FIXTURE["fallback_exercise_plan_overrides"]}
     fallback = injection.evaluate(engine=engine, kind="forced_primary_failure", plan=fallback_plan)
@@ -900,7 +905,11 @@ def test_runtime_lcbinint_e04_is_declared_after_e02_history():
     legacy = provenance["lcbinint_e04_legacy_runtime"]
     critical = provenance["lcbinint_e04_initial_critical_runtime"]
     radial = provenance["lcbinint_e04_global_radial_runtime"]
-    assert runtime["first_parent"] == radial["source_commit"]
+    reporting = provenance["lcbinint_e04_reporting_runtime"]
+    retained = provenance["lcbinint_e04_retained_estimate_runtime"]
+    assert runtime["first_parent"] == retained["source_commit"]
+    assert retained["first_parent"] == reporting["source_commit"]
+    assert reporting["first_parent"] == radial["source_commit"]
     assert radial["first_parent"] == critical["source_commit"]
     assert critical["first_parent"] == legacy["source_commit"]
     assert legacy["first_parent"] == provenance["lcbinint_e02_runtime"]["source_commit"]
