@@ -1,5 +1,29 @@
 # Ecosystem execution status
 
+## Current E04 continuation checkpoint — 2026-09-07
+
+The generic numerical task is verified-local only at lcbinint `587aaef4ceb163e29e4a022cc55de3dc15547a99`:
+duplicate identity (`f668df7`) and exact-center seed polishing (`587aaef`) both
+have independent limited review PASS. The unchanged matrix now passes **16/17
+required smooth geometry rows** (16/20 overall), up from 7/17. Focused tests
+assert recovered q-exchange/LD geometries and whole radius-square containment;
+the same tests fail on the pre-seed version. This does not validate LD weights.
+
+The final low-q row remains unresolved. A separate exact-root-Newton draft
+regressed the matrix to 0/20 and was rejected, preserved as an artifact, and
+removed from the task checkout using targeted patch reversal. The approved
+core hash `5cdc0b1e8460470855dbfee3b38656ff6596b54f2e80685075bcdf93a0810237`
+and clean `587aaef` checkout are restored. Parent rerun confirms focused zero
+failures and 16/20 matrix successes. Next: identify the exact rejected lift
+stage in the preserved low-q draft before designing a root/lift coupling fix.
+See [current ticket](tasks/E04-generic-tangency.md) and
+[disposition](../../../../artifacts/E04/generic-tangency/low-q-exact-center-disposition.md).
+
+Installed integration binaries and `ecosystem-lock.json` remain unchanged.
+Physical/IFT/topology/band gates, E05 integration and E08/M1 remain incomplete.
+The table below records earlier milestones; its integrated E04 row refers to
+the original batch implementation, not this unfinished generic finder.
+
 | ID | State | Owner / model | Worktree | Base SHA | Result SHA | Dependencies | Verification | Next action |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | E00 | integrated | Terra / medium | `/rogue1_8/nunota/moasarc-ecosystem/tasks/E00/moasarc` | `2a886d6b992a80017f36d8bbb7e87718eca5fbb1` | `51c0aecda112a0df232d9870e5f1342cc674e112` | none | [baseline log](../../../../../artifacts/e00-baseline.log), [import log](../../../../../artifacts/e00-import-provenance.log) | Begin E01 only after reviewing this lock and the adopted playbook. |

@@ -344,3 +344,31 @@ polynomial through derivative recursion, verifies exact coefficient membership,
 and changes only the Newton point numerator to an outward enclosure of exact
 evaluation. Whole-box derivative and actual contraction requirements remain.
 This work is not yet accepted; the installed runtime/validated lock are fixed.
+
+The bounded low-q exact-Newton-center draft is **not adopted**. Its synthetic
+paired-polynomial checks pass and low-q advances past the old noncontraction
+stage, but the unchanged matrix regresses from 16/20 to 0/20; focused tests have
+ten failures. Draft SHA is
+`4efb92dcf78b6701c8b8285d370cbecdc2f8c27a1c541f87211cc9c128186bd4`.
+See [draft results](../../../../../artifacts/E04/generic-tangency/low-q-exact-center-results.md).
+The narrower root boxes and subsequent unlifted reports suggest a root/lift
+resolution interaction; the exact rejection stage must be established before
+calling that a causal proof. Four angular candidates attempted before the first
+failure do not establish missing angular coverage. Preserve the draft as an
+artifact and restore approved `587aaef`, then re-establish its 16/20 result.
+Do not loosen linkage or widen boxes to hide the regression. The next work is a
+bounded root/lift coupling diagnosis and reviewed design, not production wiring.
+
+Restoration is verified: clean task HEAD
+`587aaef4ceb163e29e4a022cc55de3dc15547a99`, core SHA
+`5cdc0b1e8460470855dbfee3b38656ff6596b54f2e80685075bcdf93a0810237`.
+Parent reran the approved focused and matrix executables with OMP_NUM_THREADS=1:
+zero focused failures, 16/20 overall successes and collapsed-radius rejection.
+The unaccepted draft is retained as
+[source artifact](../../../../../artifacts/E04/generic-tangency/low-q-exact-center-unaccepted-core.cpp).
+Independent bounded disposition agrees to reject it; see
+[next diagnostic boundary](../../../../../artifacts/E04/generic-tangency/low-q-exact-center-disposition.md).
+On resume, instrument the preserved draft only and distinguish pre-U/P/Pt,
+strict Krawczyk, and full radius-square containment rejection with candidate
+provenance. Do not restart from the rejected draft as accepted code. No new
+physical/full-plan integration or installed-runtime update occurred.
