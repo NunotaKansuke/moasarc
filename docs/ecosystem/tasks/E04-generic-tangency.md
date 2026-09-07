@@ -277,3 +277,70 @@ epsilon, across candidate IDs, or through a zero-containing reciprocal divisor.
 Add positive and negative identity tests before rerunning the unchanged matrix.
 Then diagnose remaining unlifted/low-q rows before any full-plan connection.
 The task checkout is clean; installed binaries and validated lock are unchanged.
+
+### Duplicate identity continuation (2026-09-07)
+
+The user authorized the next bounded step. An internal consistency helper now
+requires the same candidate ID and U box, a global radius/chart intersection
+(outward reciprocal for mixed tan/cot), and preserves one original certified
+report. Its prerequisites remain simple-root isolation, strict Krawczyk lifting,
+and whole positive radius-square containment. Source SHA pending independent
+review is `955b232d9de6520f4c05aa8d737cf06549f6319bb617ca11c388a25a74ccfe8c`.
+
+The unchanged matrix improves from 7/17 to 11/17 required smooth rows (11/20
+overall): regular_2, regular_4, signed_u0_1 and signed_u0_3 now pass. All input
+fields match the prior formal matrix and no previously successful row regresses.
+Both q-exchange rows now reach a later unlifted candidate; three LD-labelled
+geometry rows remain unlifted and low_q_close remains no-contraction. Equal-axis
+classification rows remain fail-closed. This is numerical-only evidence;
+full-finder gates and integration remain pending. See
+[identity results](../../../../../artifacts/E04/generic-tangency/duplicate-identity-results.md).
+
+Independent review is in progress. A separate temporary-source diagnostic is
+authorized to locate the unlifted rejection stages without editing the frozen
+task source or changing thresholds. It must not be used as production evidence
+or as a timing comparison.
+
+Identity commit `f668df74ca5112725e7ab302791eecef18d5fe0f` is independently
+reviewed PASS for this limited change; see
+[review](../../../../../artifacts/E04/generic-tangency/duplicate-identity-independent-review.md).
+Isolated stage instrumentation found that q-exchange candidate 5 and LD
+geometry candidate 2 have plausible polished seeds just outside their certified
+U boxes and reject before Krawczyk. See
+[stage diagnosis](../../../../../artifacts/E04/generic-tangency/unlifted-stage-diagnosis-results.md).
+The next approved bounded change is seed-only exact-center Newton evaluation:
+use the existing exact-Dyadic polynomial's f/ft/fr/ftr/ftt enclosures and their
+binary64 midpoints for the noncertifying proposer. All iteration, determinant,
+convergence, residual and acceptance thresholds, initial U-midpoint radius,
+strict Krawczyk and whole-square containment gates must remain unchanged.
+No Ubox widening or clamping is authorized. Its results require separate review.
+
+The seed-only change now has independent limited review PASS at core SHA
+`5cdc0b1e8460470855dbfee3b38656ff6596b54f2e80685075bcdf93a0810237`.
+The unchanged matrix passes 16/17 smooth rows (16/20 overall); q-exchange rows
+return ten events each and the shared LD geometry returns six. Parent comparison
+confirms unchanged inputs and no previously successful row regresses. See
+[seed review](../../../../../artifacts/E04/generic-tangency/exact-center-seed-independent-review.md).
+Explicit focused assertions for these recovered cases are being added because
+the broad observational matrix intentionally returns exit zero on row failures.
+
+Isolated diagnosis of the remaining low-q row locates a degree-14 interval
+Newton step with a zero-free derivative enclosure but a cancellation-broadened
+P(mid) interval: Newton contains the entire original box and cannot contract.
+This is not evidence of a zero derivative and does not authorize accepting
+noncontraction. See
+[low-q diagnosis](../../../../../artifacts/E04/generic-tangency/low-q-isolation-stage-results.md).
+Any next exact-center root-isolation change requires a separate numerical
+design/review; no acceptance rule has been relaxed.
+
+Seed fix and focused assertions are saved at `587aaef`. The exact same focused
+test fails against isolated identity-only `f668df7` (six assertion failures;
+5/5/2 events) and passes on the seed fix (10/10/6 events). See
+[regression proof](../../../../../artifacts/E04/generic-tangency/exact-center-seed-final-regressions.md).
+The next bounded root-Newton design is now approved:
+[exact-center design](../../../../../artifacts/E04/generic-tangency/low-q-exact-center-design.md).
+Implementation carries a mandatory exact polynomial alongside each interval
+polynomial through derivative recursion, verifies exact coefficient membership,
+and changes only the Newton point numerator to an outward enclosure of exact
+evaluation. Whole-box derivative and actual contraction requirements remain.
+This work is not yet accepted; the installed runtime/validated lock are fixed.
