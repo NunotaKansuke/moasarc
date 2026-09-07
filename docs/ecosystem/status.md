@@ -65,7 +65,18 @@ limited review of `b639b11` is PASS: the absolute-unit and non-finite guard
 fixes are verified-local, not integrated. E04 numerical acceptance and M1
 remain incomplete. The installed integration runtime and validated lock
 remain unchanged. The user subsequently authorized the bounded
-component-aware internal-tangency prototype. It is now in progress, beginning
-with epoch-specific critical-radius identification; see
-[the bounded task ticket](tasks/E04-tangency-prototype.md). Unrelated M2/M3
-research remains outside scope.
+component-aware internal-tangency prototype. That bounded experiment is now
+verified-local with Sol review PASS: the global band search jumped across an
+actual empty gap; shared split support restores strict native status 0 at
+unchanged tolerances. Independent VBM value/FD differences are `1.88e-11`
+and at most `1.38e-8`, respectively. Four nearby points also pass strict
+diagnostics, and the other four regular epochs retain bitwise A/J equality.
+See [the bounded task ticket](tasks/E04-tangency-prototype.md) and
+[the result and reproduction artifacts](../../../../artifacts/E04/tangency-prototype/results.md).
+
+This is a fixture-local prototype, not an integrated production repair.
+Generic event coverage and degeneracy handling remain open; E05/M1 and E08
+remain incomplete. The E04 task checkout stays clean `b639b11`, integration
+stays `892ac5b`, and the validated runtime lock is unchanged. No speedup is
+claimed from the incomplete prototype work counters or single-call timing.
+Unrelated M2/M3 research remains outside scope.
