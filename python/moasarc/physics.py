@@ -55,6 +55,9 @@ class Numerics:
     polar_source_bins: Optional[int] = None
     polar_grid_ratio: Optional[float] = None
     max_source_bins: Optional[int] = None
+    # Opt-in certified M1 target.  Kept opaque here to avoid making physics
+    # configuration import the backend adapter at module import time.
+    evaluation_plan: Any = None
 
     def __post_init__(self):
         for name in ("tol", "reltol", "grad_tol"):
