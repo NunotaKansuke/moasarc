@@ -315,13 +315,23 @@ class CompiledTarget:
         return GradientCheck(float(value), np.asarray(gradient, dtype=float))
 
     def metadata(self):
-        return {
+        result = {
             "dimension": self.dimension,
             "parameterization": self.parameterization.metadata(),
             "terms": [label for _priority, label, _term in self._terms],
             "galactic_prior": self._has_galactic_prior,
             "initial_values": dict(self._initial_values),
         }
+        curves = getattr(self.model, "_microlensing_curves", None)
+        if curves is not None:
+            plans = {}
+            for term in curves:
+                plan = getattr(term.curve, "_plan", None)
+                if plan is not None:
+                    plans[term.data.name] = plan.identity() | {"plan_hash": plan.plan_hash()}
+            if plans:
+                result["m1_evaluation_plans"] = plans
+        return result
 
 
 __all__ = ["CompiledTarget", "GradientCheck"]
