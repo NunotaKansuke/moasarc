@@ -20,6 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 import VBMicrolensing
 import moasarc
+from moasarc.hmc import NUTS, NUTSConfig
 
 PHYSICAL=dict(t0=0.,tE=1.,u0=.2,alpha=.3,s=1.2,q=.1,rho=.01)
 TIMES=np.array([0.,.03,.06,.09,.12])
@@ -109,7 +110,7 @@ def main():
             'x64':bool(jax.config.jax_enable_x64),'threads':1}
         if not args.checks_only:
             start=time.monotonic()
-            result=moasarc.NUTS(target,moasarc.NUTSConfig(num_warmup=96,num_samples=96,
+            result=NUTS(target,NUTSConfig(num_warmup=96,num_samples=96,
                 num_chains=2,seed=SEED,target_accept=.9,max_tree_depth=6,dense_mass=True,
                 chain_method='sequential',progress_bar=False,max_retries=0,
                 pilot_warmup=0,pilot_samples=0)).run()
