@@ -116,3 +116,8 @@ rejected before commit or installation. Generic preflight is therefore still
 pending, not a demonstrated failure of the accepted method. The current
 bounded implementation step is a faithful numerical-kernel port by Sol/high;
 the prior core writers are stopped and full-plan acceptance remains fail-closed.
+
+Faithful numerical port `2f6acd0` now reproduces six certified events through
+the generic numerical API; arithmetic/invalid tests pass. Independent review
+and numerical-only matrix execution are underway. Full finder success remains
+deliberately false until the remaining physical, IFT and support gates close.

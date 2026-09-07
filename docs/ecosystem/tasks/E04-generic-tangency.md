@@ -203,3 +203,14 @@ reported separately from a full plan, which must remain fail-closed while
 physical/scaled-IFT/topology gates are pending. The former Terra writers are
 stopped; only the numerical-port owner may edit the task's new core files.
 Independent review will follow the port; it is not self-approved by its author.
+
+The faithful port is now implemented as local E04 commit `2f6acd0`, with
+regular5 returning six certified numerical events and the 16 arithmetic
+checks plus invalid-input tests passing. The new numerical API is separate
+from `find_critical_events`, which still returns false with explicit pending
+physical/scaled-IFT/topology/band gates. See
+[numerical-core-port-results.md](../../../../../artifacts/E04/generic-tangency/numerical-core-port-results.md).
+An independent Sol/high review of the frozen commit and a separate Terra
+numerical-only 21-case harness are in progress. The kernel author is no longer
+writing the core; the harness owner may change only its new test and CMake
+entry. A numerical-only case result is not full finder or M1 acceptance.
