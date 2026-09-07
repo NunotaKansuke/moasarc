@@ -103,3 +103,10 @@ physical chart-lift boxes inside the unchanged endpoint-width budget. Final
 event-identity/topology gates and review remain open, followed by production
 connection and the bounded matrix. This is still isolated feasibility work;
 E04/E05 integration and E08 are not yet accepted.
+
+The rounded-sx/invalid-dyadic diagnostic is now reviewed PASS (16 units, six
+roots/lifts, all 15 MP coefficient checks). Generic core implementation has
+started in the dedicated E04 worktree, with a 21-case preflight before any
+primal/Jet/FFI connection. The new path remains opt-in and must preserve the
+E01 positive-parameter domain and legacy defaults. See the generic E04 ticket
+for the accepted coverage argument and remaining physical/IFT gates.

@@ -150,3 +150,38 @@ Raw Vieta reconstruction is now diagnostic only: comparing it to coefficient
 assembly uncertainty alone omits root-solver and reconstruction rounding errors.
 The completeness argument remains the exact-coefficient enclosure and recursive
 interval isolation, not that floating-point reconstruction.
+
+## Reviewed fixture closure and generic-core preflight
+
+The rounded-sx follow-up is reviewed PASS for the limited diagnostic scope:
+source SHA-256 `2c42ac128fd7c09557973c8546ece6d5527bd01a6198a8203802fced9bcd724b`,
+16 focused units, six isolated roots/lifts, and all 15 MP H14 coefficients inside
+the exact-dyadic coefficient enclosures. See
+[rounded-sx-results.md](../../../../../artifacts/E04/generic-tangency/rounded-sx-results.md).
+The previous raw-operands dyadic probe had a different intermediate-rounding
+boundary and is retained as a separate feasibility result, not a certificate
+for the native rounded-shift model.
+
+The next authorized implementation is a generic finder core in the E04 task
+worktree, still based on clean `b639b11`. Before wiring it into primal/Jet or
+FFI, run all 21 bounded checks through the core. Keep the legacy default intact;
+use an explicit, default-off CMake feature for the new Boost-dependent core.
+Required smooth failures trigger diagnosis, not case replacement or tolerance
+changes. Production adoption still requires shared binary64 geometry primitives,
+physical pole/original residual and scaled IFT gates, and event-tagged support.
+
+The accepted angular-coverage design uses a simple positive discriminant root
+plus one strict Krawczyk lift in the corresponding U box. Two double roots or
+a triple root make every coefficient derivative of the quartic discriminant
+zero, contradicting `D'(R)=2*R^5*H'(R^2) != 0`; a nonreal double root would
+also require its conjugate. The implementation must retain the projective
+tan/cot coverage and all prerequisites, not turn GSL candidate counts into a
+completeness test. The detailed design and symbolic check are saved with the
+generic-tangency artifacts.
+
+The E01 domain requires strictly positive separation, mass ratio and radius.
+The new policy will reject nonpositive inputs. Review found a legacy
+negative-separation value/Jet normalization discrepancy; it is outside this M1
+domain and is recorded rather than silently folded into the new work. Test
+shared primitives bitwise for both q branches in the positive domain and test
+new-policy rejection separately. Integration binaries and the lock remain fixed.
