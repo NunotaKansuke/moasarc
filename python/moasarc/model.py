@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 
@@ -22,6 +23,7 @@ class LightCurvePrediction:
     flux: Any
     source_flux: Any
     blend_flux: Any
+    diagnostics: Any = None
 
 
 @dataclass(frozen=True)
@@ -86,13 +88,13 @@ class BayesModel:
             raise TypeError(
                 "microlensing must be a moasarc.MicrolensModel instance"
             )
-        if numerics is not None and not isinstance(numerics, Numerics):
-            raise TypeError("numerics must be a moasarc.Numerics instance")
+        if numerics is not None and not isinstance(numerics, (Numerics, Mapping)):
+            raise TypeError("numerics must be Numerics or a dataset-name mapping of Numerics")
 
         self.event = supplied if isinstance(supplied, Event) else None
         self.data = supplied
         self.microlensing = microlensing or MicrolensModel()
-        self.numerics = numerics or Numerics()
+        self.numerics = MappingProxyType(dict(numerics)) if isinstance(numerics, Mapping) else (numerics or Numerics())
         self.engine = engine if isinstance(engine, Engine) else Engine(engine or "auto")
         self.engine_name = self.engine.name
         self._pending_light_curve = (
@@ -107,6 +109,7 @@ class BayesModel:
         self._photometry_spec = None
         self._likelihood_configured = False
         self._microlensing_curves = None
+        self._prepared_configuration = None
         self._galactic_prior_term = None
         self._theta_star_configured = False
         self._theta_star_provider_owned = False
@@ -118,23 +121,31 @@ class BayesModel:
         return self._pending_light_curve or self.engine
 
     def _microlensing_terms(self):
+        from .physics import _datasets
         if self.data is None:
             raise RuntimeError("model predictions require configured Event data")
+        configuration = (tuple(id(value) for value in (self.data, self.engine, self.microlensing, self.numerics)),
+                         tuple((id(dataset), dataset.name, dataset.limb_darkening)
+                               for dataset in _datasets(self.data)))
+        if self._prepared_configuration is not None and configuration != self._prepared_configuration:
+            raise RuntimeError("model data/engine/numerics changed after preparation; construct a new BayesModel so prediction and likelihood use the same configuration")
         if self._microlensing_curves is None:
             self._microlensing_curves = self.microlensing.curves(
                 self.data,
                 engine=self.engine,
                 numerics=self.numerics,
             )
+            self._prepared_configuration = configuration
         return self._microlensing_curves
 
-    def predict(self, values):
+    def predict(self, values, *, diagnostics=False):
         """Return deterministic light-curve predictions without compiling HMC."""
 
         return self.microlensing.predict(
             self.data,
             values,
             curves=self._microlensing_terms(),
+            diagnostics=diagnostics,
         )
 
     def photometry(
@@ -249,10 +260,20 @@ class BayesModel:
         component = self._pending_light_curve
         diagnostics = getattr(component, "diagnostics", None)
         if diagnostics is not None:
-            return diagnostics(reset=reset)
+            report = diagnostics(reset=reset)
+            if self._microlensing_curves is not None:
+                report = dict(report, datasets=self._engine_configurations())
+            return report
         if self.data is not None:
-            return self.microlensing.diagnostics(self.data, engine=self.engine)
+            configurations = self._engine_configurations()
+            return {"engines": {name: value["engine"] for name, value in configurations.items()},
+                    "datasets": configurations}
         return {}
+
+    def _engine_configurations(self):
+        return {term.data.name: (term.curve.configuration() if hasattr(term.curve, "configuration")
+                                else {"engine": term.curve.name, "execution": "legacy"})
+                for term in self._microlensing_terms()}
 
     @property
     def dataset_names(self):
@@ -574,6 +595,8 @@ class BayesModel:
         from .target import CompiledTarget
 
         self._validate_configuration()
+        if self._microlensing_curves is not None:
+            self._microlensing_terms()
         if initial_values is not None and not isinstance(initial_values, Mapping):
             raise TypeError("initial_values must be a mapping")
         # Explicit low-level compile values are used by the NUTS runner and

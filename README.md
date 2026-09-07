@@ -9,7 +9,10 @@ The project is being rebuilt around one rule: sampler parameterization is a
 property of the model implementation, not an arbitrary callback in user code.
 
 ```python
+import jax
 import moasarc
+
+jax.config.update("jax_enable_x64", True)  # native batch uses CPU/float64
 
 data = moasarc.LightCurveData(time, flux, flux_err, name="KMTA")
 microlensing = moasarc.MicrolensModel(lens="binary", source="single")
@@ -26,6 +29,9 @@ model.prior("s", moasarc.dist.LogUniform(0.1, 10.0))
 model.prior("q", moasarc.dist.LogUniform(1e-5, 1.0))
 model.prior("rho", moasarc.dist.LogUniform(1e-5, 0.1))
 model.photometry(reference="KMTA")
+model.prior("Fs_KMTA", moasarc.LogNormal(1.0, 1.0))
+model.prior("Fb_KMTA", moasarc.Normal(0.0, 5.0))
+model.fixed("log_k_KMTA", 0.0)
 model.likelihood("gaussian")
 
 result = model.nuts(
@@ -75,8 +81,52 @@ The public model always uses physical VBM coordinates
 
 For an `Event`, automatic selection is made independently for each dataset and
 then frozen before target compilation. Inspect it with
-`model.engine_diagnostics()`. `Numerics(finite_source="finite")` is the smooth
-HMC default for vbm; `"adaptive"` and `"point"` are explicit alternatives.
+`model.engine_diagnostics()`. Ordinary finite/point evaluation now uses the
+explicit whole-curve batch route for both engines, including through
+`BayesModel.predict`, likelihoods and HMC. This changes the default numerical
+target from the historical wrappers; use `Numerics(execution="legacy")` for
+explicit compatibility. It does not change physical coordinates or priors.
+
+Configure the normal route without importing either native library:
+
+```python
+numerics = moasarc.Numerics(tol=1e-4, reltol=1e-4, grad_tol=3e-4,
+                           warn_on_uncertified=False)
+model = moasarc.BayesModel(data=data, engine="auto", numerics=numerics)
+prediction = model.predict(values)
+configuration = model.engine_diagnostics()  # no magnification evaluation
+detailed = model.predict(values, diagnostics=True)  # one solve, not two
+status = detailed[data.name].diagnostics["status"]
+```
+
+Prepare a model once and reuse it. Each dataset retains its resolved adapter
+and JIT target; identical batch configurations share that adapter within the
+model, while stateful legacy instances stay separate. Physical values remain dynamic. Ordinary execution has one
+forward native call per dataset; a JVP uses one value/Jacobian call, not a
+separate forward solve. Diagnostic array summaries are opt-in and stay outside
+the normal hot path. VBM forward-only gradient errors are unavailable (NaN),
+not zero. `diagnostics=True` is a forward inspection route; differentiate the
+ordinary prediction route instead. `strict=True` is an explicit diagnostic choice; defaults preserve
+computed approximate results and keep warnings off.
+
+Pass either one shared `Numerics` or an exact dataset-name mapping of
+`Numerics` objects. Dataset limb darkening is packed automatically. Advanced
+`evaluation_plan` remains available for fixed masks; conflicting flat controls
+are rejected. Model configuration is fixed once prepared: build a new model
+to change data/engine/numerics, rather than silently reusing a stale likelihood.
+Treat observation arrays as immutable after preparation/compilation; in-place
+edits of array contents are not tracked by the configuration guard.
+
+`execution="auto"` also preserves legacy execution when inverse-ray controls
+such as `source_bins` are explicitly supplied, or for adaptive prediction.
+`execution="batch"` rejects legacy-only options. LC-only controls cannot be
+applied to VBM: use per-dataset settings when mixing engines. Adaptive source
+selection is prediction-only, not a fixed likelihood target. No runtime
+failure causes a silent switch to another engine or numerical method.
+
+The batch runtime is CPU/float64; enable JAX x64 before constructing models.
+The [runnable API example](examples/api_pipeline.py) demonstrates two bands,
+prediction, diagnostics and posterior compilation without starting a sampler.
 
 ## Likelihoods
 
@@ -99,32 +149,38 @@ the joint physical route and is checked when the model is compiled:
 model.galactic_prior(galactic_model)
 ```
 
-The provider must expose a tuple of model-parameter names and a scalar
-`log_density(values)` method.  `values` contains decoded physical parameters,
+The provider must expose parameter `names`, scalar `log_density(values)` and
+metadata declaring its mode, units, event-rate ownership and interpolation.
+`values` contains decoded physical parameters,
 including every sampled source flux and `theta_star`, so the provider does not
-need to know about HMC coordinates.  A physical model must also register
-`model.photometry(reference=...)`, an explicit `@model.theta_star` relation, and the
-joint `model.likelihood("gaussian")`; omitting any of these is reported at
-compile time.  Ordinary profile and Gaussian models do not enter this route
+need to know about HMC coordinates. A physical model must register
+`model.photometry(reference=...)` and joint `model.likelihood("gaussian")`.
+The conditional mode also requires an explicit `model.theta_star` relation;
+in `joint_cmd` mode the provider owns that conditional and calibrated source
+fluxes use `CmdFluxSupport`, not an extra independent CMD prior. Incompatible
+ownership is reported at compile time. Ordinary profile and Gaussian models do not enter this route
 unless `galactic_prior()` is called.
 
 `profile` is the low-dimensional route: it uses the fixed data-level errors and
 solves `Fs`/`Fb` by weighted linear least squares at every evaluation. It does
 not add photometric parameters to the HMC target.
 
-`gaussian` is the joint Bayesian route. Configure photometry first, including
-the source-flux reference dataset, and moasarc then declares `Fs_<dataset>`
-and `Fb_<dataset>` automatically with unbounded `LogFlat` and `Flat` defaults:
+`gaussian` is the joint Bayesian route. Configure photometry, then explicitly
+declare source/blend flux priors and residual-scale priors or fixed values.
+The following numbers illustrate normalized synthetic flux, not event defaults:
 
 ```python
 model.photometry(reference="MOA_Red")
+model.prior("Fs_MOA_Red", moasarc.LogNormal(1.0, 1.0))
+model.prior("Fb_MOA_Red", moasarc.Normal(0.0, 5.0))
+model.fixed("log_k_MOA_Red", 0.0)
 model.likelihood("gaussian")
 ```
 
-The fixed `k`/`emin` error renormalization belongs to `LightCurveData`. In the
-joint route, moasarc automatically samples an unbounded flat-in-log residual
-scale `k`, represented internally by a flat prior on `log_k_<dataset>`. The
-residual-noise configuration is intentionally not part of the public API yet.
+Repeat these declarations for every dataset. Fixed `k`/`emin` error
+renormalization belongs to `LightCurveData`. The joint residual multiplier is
+represented by `log_k_<dataset>`; declare its prior explicitly or fix it to zero
+to retain the quoted errors. No implicit improper flux/noise prior is inserted.
 
 The physical samples contain every `Fs_<dataset>`. Internally, HMC uses
 `log(Fs_reference)` and `log(Fs_i/Fs_reference)` with the exact Jacobian. Blend fluxes are

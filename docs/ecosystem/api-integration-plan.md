@@ -2,6 +2,36 @@
 
 2026-09-08、ユーザーの再指示により優先順位を修正。
 
+## 実装済み — APIパイプライン
+
+以下の1〜4を既存API上で実装した。通常のfinite/point設定は両engineとも
+明示的batch経路に接続する。`Numerics.execution` は `auto`（既定）、
+`batch`、`legacy`。旧方式の設定を明示したautoは互換経路を選び、競合や
+非対応設定は例外にする。旧wrapperとの数値targetの違いはREADMEに明記した。
+
+モデルは準備したadapterを予測と尤度で共有し、同一設定のバンド間では
+batch adapterとJITキャッシュも共有する。状態を持つ旧adapterは共有しない。
+設定解決・git/バイナリ識別は準備時、計算はJAX/native経路へ分離した。
+これはホスト側の接続最適化であり、多band moment共有や積分器自体の変更ではない。
+
+- データセット別 `Numerics` を受け付け、LDはデータから自動設定。
+- 準備後の設定の差し替えによる予測・尤度の不一致を拒否。
+- `engine_diagnostics()` は設定情報のみで光度曲線を評価しない。
+- `predict(values, diagnostics=True)` は一度のforward計算から値と状態を返す。
+  微分には通常のpredict経路を使う。警告は引き続きopt-in。
+- 高度な `compile_m1_curve(...).metadata()` も計算せず設定を返す。
+- 通常インストールにgit/readelfを必須とせず、取得不能な識別情報はunavailableと明記。
+- READMEの古い暗黙flux/noise priorの説明を実装に合わせて修正。
+
+`examples/api_pipeline.py` は2バンドをMOASARCだけで接続し、予測・診断と
+有限なposterior値/勾配を確認する。自動でHMCを開始しない。
+`tests/test_api_pipeline.py` で設定解決の再利用、native forward/JVP各1回、
+診断による二重計算の不在、設定競合、同一adapterの共有、利用例を検査する。
+速度倍率や全領域の性能を主張するベンチマークではない。
+
+残る拡張は視差・軌道運動等のadapter対応、Student-t/GP尤度など。
+今回の静的二重レンズAPI接続とは別タスクであり、未実装を成功扱いしない。
+
 ## 立ち位置と今回の完了条件
 
 計算基盤の接続確認は完了。全7物理パラメータを同時に動かしたHMCは

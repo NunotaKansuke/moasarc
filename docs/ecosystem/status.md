@@ -1,5 +1,24 @@
 # Ecosystem execution status
 
+## Latest: public API pipeline implemented — 2026-09-08
+
+Ordinary finite/point models now use the explicit whole-curve batch route.
+Numerics resolves per dataset, with automatic LD packing, a documented legacy
+compatibility path and conflict rejection. Prepared adapters/JIT targets are
+reused between prediction and likelihood; identical batch configurations also
+share within a model. Stateful legacy instances are not shared. Configuration
+queries perform no magnification solve; opt-in prediction diagnostics reuse
+one forward call. Ordinary JVP uses one native Jacobian call, not a second
+forward call. Configuration drift after preparation is rejected.
+
+The README and runnable `examples/api_pipeline.py` describe the current public
+flow and explicit photometric priors. The example compiles a two-band posterior
+without sampling. Detailed implementation scope and remaining feature extensions
+are in [the API plan](api-integration-plan.md). No new long HMC, precision scan,
+native numerical algorithm or integrator-performance campaign was introduced.
+The historical smoke remains evidence for its original target, not a timing
+or convergence claim for every public configuration.
+
 ## Current priority — API integration, 2026-09-08 user correction
 
 The pipeline smoke is complete; do not continue numerical tuning as the next

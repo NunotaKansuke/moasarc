@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Mapping
 import math
 from typing import Any, Optional
 
@@ -34,11 +35,14 @@ class LimbDarkening:
 class Numerics:
     """Numerical accuracy and finite-source controls for built-in engines.
 
-    ``tol`` and ``reltol`` are engine-neutral magnification error targets.
-    The remaining flat fields tune lcbinint's internal inverse-ray machinery;
-    other engines simply ignore controls they do not implement.  Keeping one
-    object avoids exposing backend configuration objects in user code.
-    ``None`` preserves an engine's calibrated default.
+    Ordinary finite/point evaluation uses the explicit whole-curve batch
+    route. ``tol``, ``reltol`` and ``grad_tol`` configure its error targets;
+    ``strict`` and ``warn_on_uncertified`` default to False when unset.
+    ``execution='auto'`` retains the legacy route for explicitly requested
+    inverse-ray controls or adaptive prediction. ``batch`` rejects those
+    controls; ``legacy`` explicitly selects compatibility behavior. Conflicting
+    settings are rejected instead of silently ignored. An advanced
+    ``evaluation_plan`` owns its mask and must agree with other supplied fields.
     """
 
     tol: Optional[float] = None
@@ -55,11 +59,21 @@ class Numerics:
     polar_source_bins: Optional[int] = None
     polar_grid_ratio: Optional[float] = None
     max_source_bins: Optional[int] = None
-    # Opt-in certified M1 target.  Kept opaque here to avoid making physics
-    # configuration import the backend adapter at module import time.
+    # Advanced fixed-plan override; ordinary users configure the flat fields.
     evaluation_plan: Any = None
+    execution: str = "auto"
+    strict: Optional[bool] = None
+    warn_on_uncertified: Optional[bool] = None
 
     def __post_init__(self):
+        if self.execution not in {"auto", "batch", "legacy"}:
+            raise ValueError("execution must be 'auto', 'batch', or 'legacy'")
+        if self.evaluation_plan is not None:
+            from .engines import EvaluationPlan
+            object.__setattr__(self, "evaluation_plan", EvaluationPlan.coerce(self.evaluation_plan))
+        for name in ("strict", "warn_on_uncertified"):
+            if getattr(self, name) is not None and not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool or None")
         for name in ("tol", "reltol", "grad_tol"):
             value = getattr(self, name)
             if value is not None and (
@@ -165,20 +179,36 @@ class MicrolensModel:
 
         datasets = _datasets(data)
         selected = engine if isinstance(engine, Engine) else Engine(engine)
-        numerics = numerics or Numerics()
-        return tuple(
-            _MicrolensingDataset(
-                dataset,
-                selected.curve(
-                    limb_darkening=dataset.limb_darkening or LimbDarkening.none(),
-                    microlensing=self,
-                    numerics=numerics,
-                ),
-            )
-            for dataset in datasets
-        )
+        if isinstance(numerics, Mapping):
+            expected = {dataset.name for dataset in datasets}
+            if set(numerics) != expected:
+                raise ValueError(f"numerics keys must match dataset names: {sorted(expected)}")
+            if any(not isinstance(value, Numerics) for value in numerics.values()):
+                raise TypeError("each dataset numerics must be a Numerics instance")
+            configurations = dict(numerics)
+        else:
+            numerics = Numerics() if numerics is None else numerics
+            if not isinstance(numerics, Numerics):
+                raise TypeError("numerics must be Numerics or a dataset-name mapping")
+            configurations = {dataset.name: numerics for dataset in datasets}
+        prepared = {}
+        terms = []
+        for dataset in datasets:
+            profile = dataset.limb_darkening or LimbDarkening.none()
+            controls = configurations[dataset.name]
+            key = (profile, controls)
+            curve = prepared.get(key)
+            if curve is None:
+                curve = selected.curve(limb_darkening=profile, microlensing=self,
+                                       numerics=controls)
+                # Batch adapters are immutable apart from JAX's compilation
+                # cache. Do not share stateful legacy curve instances.
+                if hasattr(curve, "configuration"):
+                    prepared[key] = curve
+            terms.append(_MicrolensingDataset(dataset, curve))
+        return tuple(terms)
 
-    def predict(self, data, values, *, engine="auto", numerics=None, curves=None):
+    def predict(self, data, values, *, engine="auto", numerics=None, curves=None, diagnostics=False):
         """Return deterministic predictions for the supplied physical values."""
 
         from .model import LightCurvePrediction
@@ -191,14 +221,20 @@ class MicrolensModel:
         predictions = {}
         for term in terms:
             dataset = term.data
-            magnification = term.curve.magnification(dataset.time, values)
+            report = None
+            if diagnostics:
+                if not hasattr(term.curve, "evaluate_with_diagnostics"):
+                    raise NotImplementedError("numerical diagnostics require execution='batch'")
+                magnification, report = term.curve.evaluate_with_diagnostics(dataset.time, values)
+            else:
+                magnification = term.curve.magnification(dataset.time, values)
             source = values.get(f"Fs_{dataset.name}")
             blend = values.get(f"Fb_{dataset.name}")
             flux = None
             if source is not None and blend is not None:
                 flux = source * magnification + blend
             predictions[dataset.name] = LightCurvePrediction(
-                dataset.time, magnification, flux, source, blend
+                dataset.time, magnification, flux, source, blend, report
             )
         return predictions
 

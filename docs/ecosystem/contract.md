@@ -2,6 +2,17 @@
 
 ## Current acceptance scope — user amendment, 2026-09-08
 
+Public wiring implementation: ordinary `Numerics` finite/point settings now
+materialize the fixed batch plan per dataset; users need not construct a
+low-level M1 curve. Explicit legacy controls select the documented compatibility
+route before compilation, never as a response to runtime failure. Conflicting
+controls are rejected. Prediction and likelihood share prepared adapters.
+Configuration metadata queries perform no magnification solve. In installed
+environments without git/readelf, unavailable source/build fields remain
+explicitly unavailable (binary SHA is still recorded); absence of research
+provenance tools alone is not a runtime numerical failure. Pinned scientific
+validation must still establish the required identities independently.
+
 Pipeline smoke acceptance and scientific validation are separate. The completed
 seven-physical-parameter smoke (zero production divergences) is sufficient for
 the current connection milestone. Longer warmup, R-hat/ESS improvement, dense

@@ -38,6 +38,10 @@ class LightCurveLikelihood:
             else self.microlensing.curves(data, engine=engine, numerics=numerics)
         )
         self.data = tuple(term.data for term in self._terms)
+        if any(getattr(term.curve, "_finite_source", None) == "adaptive"
+               or getattr(getattr(term.curve, "_numerics", None), "finite_source", None) == "adaptive"
+               for term in self._terms):
+            raise ValueError("adaptive source selection is prediction-only; use finite_source='finite' or a fixed evaluation_plan for likelihoods")
         names = tuple(dataset.name for dataset in self.data)
         if likelihood == "profile":
             if reference is not None:

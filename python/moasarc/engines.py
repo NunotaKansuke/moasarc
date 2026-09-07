@@ -61,6 +61,8 @@ class EvaluationPlan:
     dtype: str = "float64"
 
     def __post_init__(self):
+        if isinstance(self.finite_mask, str) and self.finite_mask not in {"all_true", "all_false"}:
+            raise ValueError("finite_mask must be 'all_true', 'all_false', or a bool array")
         for name in ("value_atol", "value_rtol", "gradient_atol"):
             value = float(getattr(self, name))
             if not np.isfinite(value) or value <= 0:
@@ -93,9 +95,7 @@ class EvaluationPlan:
             raise ValueError("times must have a nonempty rank-1 shape")
         mask_value = self.finite_mask if finite_mask is None else finite_mask
         if isinstance(mask_value, str):
-            if mask_value != "all_true":
-                raise ValueError("finite_mask string must be 'all_true'")
-            mask = np.ones(array.shape, dtype=bool)
+            mask = np.full(array.shape, mask_value == "all_true", dtype=bool)
         else:
             mask = np.asarray(mask_value)
             if mask.dtype != np.bool_:
@@ -207,18 +207,25 @@ def _runtime_provenance(module, *, source_module=None):
     source_path = Path((source_module or module).__file__).resolve()
     for parent in (source_path.parent, *source_path.parents):
         if (parent / ".git").exists():
-            completed = subprocess.run(["git", "-C", str(parent), "rev-parse", "HEAD"], capture_output=True, text=True)
+            try:
+                completed = subprocess.run(["git", "-C", str(parent), "rev-parse", "HEAD"], capture_output=True, text=True)
+            except FileNotFoundError:
+                break
             if completed.returncode == 0: commit = completed.stdout.strip(); break
-    native = next((candidate for candidate in module_path.parent.glob("*.so") if candidate.is_file()), None)
+    native = module_path if module_path.suffix == ".so" else next(
+        (candidate for candidate in module_path.parent.glob("*.so") if candidate.is_file()), None)
     if native is None:
         native = module_path
     digest = hashlib.sha256(native.read_bytes()).hexdigest()
     build = "unavailable"
-    completed = subprocess.run(["readelf", "-n", str(native)], capture_output=True, text=True)
-    for line in completed.stdout.splitlines():
-        if "Build ID:" in line: build = line.split("Build ID:", 1)[1].strip(); break
-    if commit == "unavailable" or build == "unavailable":
-        raise RuntimeError(f"cannot establish source/native provenance for {module_path}")
+    try:
+        completed = subprocess.run(["readelf", "-n", str(native)], capture_output=True, text=True)
+        for line in completed.stdout.splitlines():
+            if "Build ID:" in line: build = line.split("Build ID:", 1)[1].strip(); break
+    except FileNotFoundError:
+        pass
+    # Installed wheels need neither a git checkout nor readelf. Preserve the
+    # missing fields honestly; the actual binary SHA remains available.
     return commit, digest, build
 
 
@@ -304,7 +311,8 @@ class NativeM1Batch:
             times = jnp.asarray(checked.times, dtype=jnp.float64)
         else:
             times = jnp.asarray(times, dtype=jnp.float64)
-            mask = jnp.asarray(plan.finite_mask if not isinstance(plan.finite_mask, str) else np.ones(times.shape, bool), dtype=bool)
+            mask = jnp.asarray(plan.finite_mask if not isinstance(plan.finite_mask, str)
+                               else np.full(times.shape, plan.finite_mask == "all_true", bool), dtype=bool)
         x, y, s, q, rho, *_ = _trajectory(physical, times)
         separation = jnp.broadcast_to(s, times.shape)
         if engine == "vbm":
@@ -414,7 +422,17 @@ class _CompiledM1Curve:
             tangent = tangent + dA_dt * time_tangent
             return result.A, tangent
         return value_target(jnp.asarray(times,dtype=jnp.float64), *_physical_array(self.physical))
-    def metadata(self): return self.native(False).metadata | {"refinement_policy_id": self.plan.refinement_policy_id}
+    def metadata(self):
+        return self.plan.identity() | {"plan_hash": self.plan.plan_hash(),
+                                      "source_commit": self.plan.engine_commit,
+                                      "abi_version": "m1-native-f64-v1",
+                                      "physical_order": list(_PHYSICAL_ORDER),
+                                      "geometry_order": list(_GEOMETRY_ORDER),
+                                      "status_codes": dict(_STATUS_CODES),
+                                      "point_method_code": 0 if self.engine == "vbm" else 1,
+                                      "finite_method_code": 1 if self.engine == "vbm" else 2,
+                                      "unavailable_integer_sentinel": _UNAVAILABLE,
+                                      "warn_on_uncertified": self.plan.warn_on_uncertified}
     def lowered_native_call_counts(self, mode):
         import jax
         if mode == "ordinary":
@@ -499,8 +517,18 @@ class Engine:
     def curve(self, *, limb_darkening=None, microlensing=None, numerics=None):
         limb_darkening = limb_darkening or LimbDarkening.none()
         microlensing = microlensing or MicrolensModel()
-        numerics = numerics or Numerics()
+        numerics = Numerics() if numerics is None else numerics
+        if not isinstance(numerics, Numerics):
+            raise TypeError("numerics must be a Numerics instance")
         selected = self.resolve(limb_darkening)
+        _require_static_binary_single(microlensing, selected)
+        prototype = _public_plan(numerics, limb_darkening)
+        if prototype is not None:
+            return _BatchCurve(selected, _resolve_plan(selected, prototype))
+        if selected == "vbm" and (set(numerics._engine_options()) - {"tol", "reltol"}):
+            raise ValueError("lcbinint-only controls cannot configure vbm; use dataset-specific numerics")
+        if selected == "lcbinint" and (numerics.finite_source == "point" or numerics.grad_tol is not None):
+            raise ValueError("lcbinint point/grad_tol controls require execution='batch'")
         if selected == "vbm":
             return _VbmCurve(microlensing, numerics)
         return _LcbinintCurve(microlensing, numerics, limb_darkening)
@@ -513,6 +541,72 @@ class Engine:
             microlensing=microlensing,
             numerics=numerics,
         ).magnification(times, values)
+
+
+def _public_plan(numerics, limb_darkening):
+    """Resolve public controls once, never silently discard conflicting options."""
+    legacy_options = set(numerics._engine_options()) - {"tol", "reltol"}
+    legacy = numerics.execution == "legacy" or (
+        numerics.execution == "auto" and numerics.evaluation_plan is None
+        and (legacy_options or numerics.finite_source == "adaptive"))
+    if legacy:
+        if numerics.evaluation_plan is not None:
+            raise ValueError("evaluation_plan cannot be combined with execution='legacy'")
+        if numerics.strict is not None or numerics.warn_on_uncertified is not None:
+            raise ValueError("strict/warn_on_uncertified require execution='batch'")
+        return None
+    if legacy_options:
+        raise ValueError("legacy-only numerical options cannot configure batch execution: "
+                         + ", ".join(sorted(legacy_options)))
+    if numerics.finite_source == "adaptive":
+        raise ValueError("batch execution requires a fixed finite/point mask, not 'adaptive'")
+    overrides = {"value_atol": numerics.tol, "value_rtol": numerics.reltol,
+                 "gradient_atol": numerics.grad_tol, "strict": numerics.strict,
+                 "warn_on_uncertified": numerics.warn_on_uncertified}
+    if numerics.evaluation_plan is not None:
+        plan = EvaluationPlan.coerce(numerics.evaluation_plan)
+        for name, value in overrides.items():
+            if value is not None and value != getattr(plan, name):
+                raise ValueError(f"Numerics conflicts with evaluation_plan.{name}; configure it once")
+        if numerics.finite_source != "finite":
+            raise ValueError("evaluation_plan owns finite_mask; do not also set finite_source")
+        if plan.fixed_limb_darkening != (limb_darkening.c, limb_darkening.d):
+            raise ValueError("EvaluationPlan fixed_limb_darkening must match dataset limb darkening")
+        return plan
+    return EvaluationPlan(**{key: value for key, value in overrides.items() if value is not None},
+                          fixed_limb_darkening=(limb_darkening.c, limb_darkening.d),
+                          finite_mask="all_false" if numerics.finite_source == "point" else "all_true")
+
+
+class _BatchCurve:
+    """One resolved dataset adapter and reusable compiled value/JVP target."""
+
+    def __init__(self, engine, plan):
+        import jax
+        self.name, self._plan = engine, plan
+        def evaluate(times, *theta):
+            return _CompiledM1Curve(engine, dict(zip(_PHYSICAL_ORDER, theta)), times, plan).value()
+        self._evaluate = jax.jit(evaluate)
+
+    def magnification(self, times, values):
+        import jax.numpy as jnp
+        _eager_validate_physical(values)
+        if not _is_tracer(times):
+            self._plan.validate_inputs(times)
+        return self._evaluate(jnp.asarray(times, dtype=jnp.float64), *_physical_array(values))
+
+    def configuration(self):
+        # No magnification solve and no disk/provenance scan here.
+        return {"engine": self.name, "execution": "batch", "plan": self._plan.identity(),
+                "plan_hash": self._plan.plan_hash(), "strict": self._plan.strict,
+                "warn_on_uncertified": self._plan.warn_on_uncertified}
+
+    def evaluate_with_diagnostics(self, times, values):
+        result = NativeM1Batch.forward_f64_v1(self.name, values, times, self._plan)
+        return result.A, {"engine": self.name, "status": result.status,
+                          "method": result.method, "value_error": result.value_error,
+                          "gradient_error": result.gradient_error,
+                          "fallback_used": result.fallback_used, "metadata": result.metadata}
 
 
 def _import_backend(module_name):
