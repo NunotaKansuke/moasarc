@@ -99,7 +99,7 @@ def test_prepared_model_compile_uses_the_same_curve_plan():
     assert metadata["engine_preparation"]["I"]["plan_id"]
 
 
-def test_orbit_with_changing_separation_keeps_algebraic_route():
+def test_orbit_with_changing_separation_uses_native_trajectory_route():
     model = moasarc.BayesModel(
         data=data(),
         engine="lcbinint",
@@ -110,9 +110,36 @@ def test_orbit_with_changing_separation_keeps_algebraic_route():
     )
     values = {**P, "g1": 0.02, "g2": 0.01, "g3": 0.01}
     report = model.prepare(values)["I"]
-    assert report.status == "unsupported"
-    assert "constant lens separation" in report.reason
+    assert report.status == "prepared"
+    assert report.methods == ("trajectory_dispatch", "trajectory_dispatch")
     assert np.isfinite(model.predict(values)["I"].magnification).all()
+
+
+def test_orbit_point_route_keeps_point_source_plan_and_geometry_jvp():
+    model = moasarc.BayesModel(
+        data=data(),
+        engine="lcbinint",
+        microlensing=moasarc.MicrolensModel(
+            orbital_motion="circular", t_ref=0.0
+        ),
+        numerics=moasarc.Numerics(
+            execution="prepared", finite_source="point"
+        ),
+    )
+    curve = model._microlensing_terms()[0].curve
+    values = {**P, "g1": 0.02, "g2": 0.01, "g3": 0.01}
+    report = model.prepare(values)["I"]
+    assert report.status == "prepared"
+    assert report.methods == ("point_source", "point_source")
+    value, gradient = jax.jit(
+        jax.value_and_grad(
+            lambda t0: curve.magnification(
+                data().time, {**values, "t0": t0}
+            ).sum()
+        )
+    )(0.001)
+    assert np.isfinite(value)
+    assert np.isfinite(gradient)
 
 
 def test_vbm_preparation_is_explicit_jit_only_not_fake_route_calibration():

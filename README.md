@@ -136,9 +136,10 @@ calibrates one LCBININT route plan and shares it between prediction and
 likelihood. The plan is accepted only after value and geometry-Jacobian checks;
 otherwise the report says why it was rejected and the ordinary algebraic route
 continues. VBM reports `jit_only` because its current ABI has no separate route
-calibration. Dynamic lens separation (`s(t)`) is explicitly reported as
-unsupported in this first prepared milestone; it does not silently use a
-static plan.
+calibration. Dynamic lens separation (`s(t)`) is not forced through a static
+plan: finite-source orbital batches use LCBININT's native trajectory
+dispatcher, while point-only batches keep the point plan. This route remains
+opt-in and must pass the same value and geometry-Jacobian gate.
 
 When the optional LCBININT JAX extension is built, point-source groups use a
 batched native FFI with the engine's existing warm-start root cache; developer

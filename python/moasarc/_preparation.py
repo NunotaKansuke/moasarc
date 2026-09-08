@@ -142,14 +142,13 @@ def prepare_lcbinint_geometry(
     engine="lcbinint",
     policy="prepared",
 ):
-    """Calibrate a fixed LCBININT route for a geometry batch.
+    """Calibrate a LCBININT route for a geometry batch.
 
-    The first integration milestone intentionally accepts only constant lens
-    separation.  A changing ``s(t)`` is reported as unsupported rather than
-    silently using a plan calibrated for a different lens.  The candidate is
-    compared with the existing algebraic boundary result before it is
-    installed, so a failed or unsupported plan leaves the numerical target
-    unchanged.
+    Static binaries use grouped fixed-route kernels.  For an orbiting binary
+    finite-source rows use the native trajectory dispatcher, which accepts
+    one separation value per epoch while retaining one compiled call.  In
+    both cases the candidate is compared with the existing algebraic
+    boundary result before it is installed.
     """
 
     started = time.perf_counter()
@@ -161,16 +160,6 @@ def prepare_lcbinint_geometry(
             reason=str(error),
         )
 
-    if not np.allclose(separation, separation[0], rtol=0.0, atol=2.0e-13):
-        return None, PreparationReport(
-            engine,
-            policy,
-            "unsupported",
-            None,
-            elapsed_seconds=time.perf_counter() - started,
-            reason="planned route currently requires constant lens separation; use algebraic s(t)",
-        )
-
     try:
         import jax
         import jax.numpy as jnp
@@ -179,51 +168,71 @@ def prepare_lcbinint_geometry(
         from lcbinint_jax.cpp_backend import binary_routing_diagnostics_batch_ffi
 
         finite_mask = _mask_for(plan, x.size)
+        constant_separation = bool(
+            np.allclose(separation, separation[0], rtol=0.0, atol=2.0e-13)
+        )
         separation_scalar = jnp.asarray(separation[0], dtype=jnp.float64)
+        separation_argument = (
+            separation_scalar
+            if constant_separation
+            else jnp.asarray(separation, dtype=jnp.float64)
+        )
         q_scalar = jnp.asarray(q, dtype=jnp.float64)
         rho_scalar = jnp.asarray(rho, dtype=jnp.float64)
         jx, jy = jnp.asarray(x), jnp.asarray(y)
-        point = jax.vmap(
-            lambda sx, sy: binary_point_source_magnification(
-                sx, sy, separation_scalar, q_scalar
-            )
-        )(jx, jy)
-        diagnostics = binary_routing_diagnostics_batch_ffi(
-            jx,
-            jy,
-            point.magnification,
-            separation_scalar,
-            q_scalar,
-            rho_scalar,
-            absolute_tolerance=plan.value_atol,
-            relative_tolerance=plan.value_rtol,
-        )
-        point_safe = np.asarray(diagnostics.point_safe, dtype=bool)
-        if not np.any(finite_mask):
-            methods = np.full(x.shape, planned.POINT_SOURCE, dtype=int)
-        else:
-            # The point route is valid only when the caller explicitly asks
-            # for point sources.  Finite-source rows use hexadecapole when the
-            # native preflight says it is safe and Cartesian otherwise.
-            methods = np.where(point_safe, planned.HEXADECAPOLE, planned.CARTESIAN)
-            requested_grid = getattr(options, "inverse_ray_grid", None)
-            if requested_grid == "polar":
-                methods = np.where(
-                    point_safe, planned.HEXADECAPOLE, planned.POLAR
-                )
-            elif requested_grid == "cartesian":
-                methods = np.where(
-                    point_safe, planned.HEXADECAPOLE, planned.CARTESIAN
-                )
+        if not constant_separation:
+            # Route safety may change with s(t).  The trajectory FFI performs
+            # the per-epoch finite-source dispatch in one native call.
             methods = np.where(
-                finite_mask, methods, planned.POINT_SOURCE
+                finite_mask, planned.TRAJECTORY, planned.POINT_SOURCE
             )
+            resolutions = np.where(
+                methods == planned.TRAJECTORY,
+                _candidate_resolution(options, plan),
+                0,
+            )
+        else:
+            point = jax.vmap(
+                lambda sx, sy: binary_point_source_magnification(
+                    sx, sy, separation_scalar, q_scalar
+                )
+            )(jx, jy)
+            diagnostics = binary_routing_diagnostics_batch_ffi(
+                jx,
+                jy,
+                point.magnification,
+                separation_scalar,
+                q_scalar,
+                rho_scalar,
+                absolute_tolerance=plan.value_atol,
+                relative_tolerance=plan.value_rtol,
+            )
+            point_safe = np.asarray(diagnostics.point_safe, dtype=bool)
+            if not np.any(finite_mask):
+                methods = np.full(x.shape, planned.POINT_SOURCE, dtype=int)
+            else:
+                # Finite-source rows use hexadecapole when the native
+                # preflight says it is safe and Cartesian otherwise.
+                methods = np.where(point_safe, planned.HEXADECAPOLE, planned.CARTESIAN)
+                requested_grid = getattr(options, "inverse_ray_grid", None)
+                if requested_grid == "polar":
+                    methods = np.where(
+                        point_safe, planned.HEXADECAPOLE, planned.POLAR
+                    )
+                elif requested_grid == "cartesian":
+                    methods = np.where(
+                        point_safe, planned.HEXADECAPOLE, planned.CARTESIAN
+                    )
+                methods = np.where(
+                    finite_mask, methods, planned.POINT_SOURCE
+                )
         resolution = _candidate_resolution(options, plan)
-        resolutions = np.where(methods == planned.CARTESIAN, resolution, 0)
+        if constant_separation:
+            resolutions = np.where(methods == planned.CARTESIAN, resolution, 0)
 
         c, d = plan.fixed_limb_darkening
         baseline_value = np.asarray(
-            baseline(jx, jy, rho_scalar, q_scalar, separation_scalar), dtype=float
+            baseline(jx, jy, rho_scalar, q_scalar, separation_argument), dtype=float
         )
         budget = np.maximum(
             plan.value_atol,
@@ -245,11 +254,13 @@ def prepare_lcbinint_geometry(
                 methods_tuple,
                 resolutions_tuple,
                 moment_mode=("two_coefficient" if c or d else "uniform"),
+                absolute_tolerance=plan.value_atol,
+                relative_tolerance=plan.value_rtol,
             )
             result = function(
                 jx,
                 jy,
-                separation_scalar,
+                separation_argument,
                 q_scalar,
                 rho_scalar,
                 jnp.asarray(c, dtype=jnp.float64),
@@ -283,17 +294,23 @@ def prepare_lcbinint_geometry(
 
                 baseline_jacobian = jax.jacfwd(
                     baseline_value_fn, argnums=(0, 1, 2, 3, 4)
-                )(jx, jy, rho_scalar, q_scalar, separation_scalar)
+                )(jx, jy, rho_scalar, q_scalar, separation_argument)
                 planned_jacobian = jax.jacfwd(
                     planned_value_fn, argnums=(0, 1, 2, 3, 4)
-                )(jx, jy, rho_scalar, q_scalar, separation_scalar)
+                )(jx, jy, rho_scalar, q_scalar, separation_argument)
+                def local_column(value):
+                    array = np.asarray(value)
+                    if array.ndim == 2 and array.shape == (x.size, x.size):
+                        return np.diag(array)
+                    return array
+
                 baseline_local = np.stack(
                     (
                         np.diag(np.asarray(baseline_jacobian[0])),
                         np.diag(np.asarray(baseline_jacobian[1])),
-                        np.asarray(baseline_jacobian[2]),
-                        np.asarray(baseline_jacobian[3]),
-                        np.asarray(baseline_jacobian[4]),
+                        local_column(baseline_jacobian[2]),
+                        local_column(baseline_jacobian[3]),
+                        local_column(baseline_jacobian[4]),
                     ),
                     axis=1,
                 )
@@ -301,9 +318,9 @@ def prepare_lcbinint_geometry(
                     (
                         np.diag(np.asarray(planned_jacobian[0])),
                         np.diag(np.asarray(planned_jacobian[1])),
-                        np.asarray(planned_jacobian[2]),
-                        np.asarray(planned_jacobian[3]),
-                        np.asarray(planned_jacobian[4]),
+                        local_column(planned_jacobian[2]),
+                        local_column(planned_jacobian[3]),
+                        local_column(planned_jacobian[4]),
                     ),
                     axis=1,
                 )

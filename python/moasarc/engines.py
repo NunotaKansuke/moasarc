@@ -797,13 +797,25 @@ class _BatchCurve:
 
         plan = prepared
         c, d = self._plan.fixed_limb_darkening
+        # A static binary retains the scalar grouped FFI fast path.  An orbit
+        # must pass the full per-epoch separation array to the trajectory
+        # dispatcher installed by preparation.
+        prepared_separation_is_dynamic = not np.allclose(
+            np.asarray(arrays[4]),
+            np.asarray(arrays[4])[0],
+            rtol=0.0,
+            atol=2.0e-13,
+        )
+
+        def planned_separation(s):
+            return s if prepared_separation_is_dynamic else s[0]
 
         @jax.custom_jvp
         def prepared_geometry(x, y, rho, q, s):
             planned = plan.function(
                 x,
                 y,
-                s[0],
+                planned_separation(s),
                 q,
                 rho,
                 jnp.asarray(c, dtype=jnp.float64),
@@ -829,7 +841,7 @@ class _BatchCurve:
                 return plan.function(
                     x,
                     y,
-                    s[0],
+                    planned_separation(s),
                     q,
                     rho,
                     jnp.asarray(c, dtype=jnp.float64),
