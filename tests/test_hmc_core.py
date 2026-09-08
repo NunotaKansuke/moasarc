@@ -12,7 +12,7 @@ from moasarc.parameterization import (
 
 
 def test_scalar_supports_are_parameterized_by_moasarc():
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior("location", moasarc.Normal(2.0, 0.5))
     model.prior("scale", moasarc.LogUniform(0.1, 10.0))
     model.prior("fraction", moasarc.Uniform(0.0, 1.0))
@@ -35,7 +35,7 @@ def test_scalar_supports_are_parameterized_by_moasarc():
 
 
 def test_free_form_reparameterization_is_removed():
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     with pytest.raises(TypeError, match="managed by moasarc"):
         model.prior("tE", moasarc.LogUniform(1.0, 100.0), transform="log")
     model.prior("tE", moasarc.LogUniform(1.0, 100.0))
@@ -44,7 +44,7 @@ def test_free_form_reparameterization_is_removed():
 
 
 def test_compile_accepts_physical_initial_values_without_fixing_them():
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     assert not hasattr(model, "set_param")
     model.prior("x", moasarc.Normal(0.0, 1.0))
 
@@ -58,7 +58,7 @@ def test_compile_accepts_physical_initial_values_without_fixing_them():
 
 
 def test_compile_accepts_a_complete_initial_value_mapping():
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior("x", moasarc.Normal(0.0, 1.0))
     model.prior("y", moasarc.Normal(0.0, 1.0))
 
@@ -73,7 +73,7 @@ def test_compile_accepts_a_complete_initial_value_mapping():
 
 
 def test_initial_values_are_strictly_sampled_parameter_initialization():
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior("x", moasarc.Uniform(0.0, 1.0))
 
     @model.likelihood
@@ -83,7 +83,7 @@ def test_initial_values_are_strictly_sampled_parameter_initialization():
     with pytest.raises(ValueError, match="strictly inside"):
         model.compile(initial_values={"x": 1.5})
 
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior("x", moasarc.Normal(0.0, 1.0))
     model.fixed("y", 2.0)
 
@@ -96,7 +96,7 @@ def test_initial_values_are_strictly_sampled_parameter_initialization():
 
 
 def test_decoded_hmc_samples_exclude_fixed_parameters():
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior("x", moasarc.Normal(0.0, 1.0))
     model.fixed("offset", 2.0)
 
@@ -111,7 +111,9 @@ def test_decoded_hmc_samples_exclude_fixed_parameters():
 
 def test_lb_logpolar_chart_is_single_turn_and_has_the_correct_jacobian():
     event = moasarc.Event("", sky=moasarc.SkyCoord(267.0, -34.0))
-    model = moasarc.BayesModel(event=event)
+    model = moasarc.BayesModel(
+        event=event, microlensing=moasarc.MicrolensModel()
+    )
     model.prior("piEN", moasarc.Normal(0.0, 1.0))
     model.prior("piEE", moasarc.Normal(0.0, 1.0))
     @model.likelihood
@@ -171,7 +173,9 @@ def test_conditional_parallax_chart_roundtrips_and_has_finite_gradient():
         "MB21333",
         sky=moasarc.SkyCoord(267.060166666667, -34.1242666666667),
     )
-    model = moasarc.BayesModel(event=event)
+    model = moasarc.BayesModel(
+        event=event, microlensing=moasarc.MicrolensModel()
+    )
     model.prior("piEN", moasarc.Normal(0.0, 1.0))
     model.prior("piEE", moasarc.Normal(0.0, 1.0))
 
@@ -197,7 +201,7 @@ def test_conditional_parallax_chart_roundtrips_and_has_finite_gradient():
 
 
 def test_numpyro_nuts_smoke():
-    model = moasarc.BayesModel()
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior("x", moasarc.Normal(0.0, 1.0))
 
     @model.likelihood

@@ -14,13 +14,22 @@ def data(name="I", c=0.):
                                  name=name, limb_darkening=moasarc.LimbDarkening.linear(c))
 
 
+def test_bayes_model_requires_an_explicit_microlensing_model():
+    with pytest.raises(TypeError, match="microlensing"):
+        moasarc.BayesModel(data=data())
+    with pytest.raises(TypeError, match="MicrolensModel"):
+        moasarc.BayesModel(data=data(), microlensing=None)
+
+
 def test_default_prepares_batch_once_and_reuses_prediction_target(monkeypatch):
     calls = []
     original = engines._resolve_plan
     def resolve(*args):
         calls.append(args[0]); return original(*args)
     monkeypatch.setattr(engines, "_resolve_plan", resolve)
-    model = moasarc.BayesModel(data=[data(), data("R", .4)])
+    model = moasarc.BayesModel(
+        data=[data(), data("R", .4)], microlensing=moasarc.MicrolensModel()
+    )
     config = model.engine_diagnostics()
     assert config["engines"] == {"I": "vbm", "R": "lcbinint"}
     assert calls == ["vbm", "lcbinint"]
@@ -35,7 +44,9 @@ def test_default_prepares_batch_once_and_reuses_prediction_target(monkeypatch):
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
 def test_prediction_diagnostics_use_one_forward_solve(engine):
-    model = moasarc.BayesModel(data=data(), engine=engine)
+    model = moasarc.BayesModel(
+        data=data(), engine=engine, microlensing=moasarc.MicrolensModel()
+    )
     ordinary = model.predict(P)["I"].magnification
     jax.block_until_ready(ordinary)
     if engine == "vbm":
@@ -81,18 +92,25 @@ def test_public_jvp_is_one_jacobian_call(engine):
 
 def test_dataset_controls_are_snapshotted_and_profiles_are_local():
     controls = {"I": moasarc.Numerics(tol=2e-4), "R": moasarc.Numerics(tol=3e-4)}
-    model = moasarc.BayesModel(data=[data(), data("R", .4)], numerics=controls)
+    model = moasarc.BayesModel(
+        data=[data(), data("R", .4)], numerics=controls,
+        microlensing=moasarc.MicrolensModel(),
+    )
     controls["I"] = moasarc.Numerics(tol=.1)
     reports = model.engine_diagnostics()["datasets"]
     assert reports["I"]["plan"]["value_atol"] == 2e-4
     assert reports["R"]["plan"]["value_atol"] == 3e-4
     assert tuple(reports["R"]["plan"]["fixed_limb_darkening"]) == (.4, 0.)
     with pytest.raises(ValueError, match="dataset names"):
-        moasarc.BayesModel(data=data(), numerics={}).predict(P)
+        moasarc.BayesModel(
+            data=data(), numerics={}, microlensing=moasarc.MicrolensModel()
+        ).predict(P)
 
 
 def test_identical_dataset_configuration_shares_prepared_batch_adapter():
-    model = moasarc.BayesModel(data=[data("A"), data("B")])
+    model = moasarc.BayesModel(
+        data=[data("A"), data("B")], microlensing=moasarc.MicrolensModel()
+    )
     terms = model._microlensing_terms()
     assert terms[0].curve is terms[1].curve
     result = model.predict(P)
@@ -121,7 +139,7 @@ def test_legacy_controls_keep_explicit_compatibility_route():
 
 
 def test_prepared_configuration_cannot_silently_drift():
-    model = moasarc.BayesModel(data=data())
+    model = moasarc.BayesModel(data=data(), microlensing=moasarc.MicrolensModel())
     model.engine_diagnostics()
     model.numerics = moasarc.Numerics(tol=1e-3)
     with pytest.raises(RuntimeError, match="new BayesModel"):
@@ -130,7 +148,7 @@ def test_prepared_configuration_cannot_silently_drift():
 
 def test_prepared_event_cannot_silently_add_a_dataset():
     event = moasarc.Event().add(data("A"))
-    model = moasarc.BayesModel(event=event)
+    model = moasarc.BayesModel(event=event, microlensing=moasarc.MicrolensModel())
     model.engine_diagnostics()
     event.add(data("B"))
     with pytest.raises(RuntimeError, match="new BayesModel"):
@@ -167,14 +185,33 @@ def test_public_two_band_example_compiles_without_sampling(monkeypatch):
     assert model.engine_diagnostics()["engines"] == {"I": "vbm", "R": "lcbinint"}
 
 
+def test_public_example_keeps_higher_order_configuration_explicit():
+    import runpy
+    from pathlib import Path
+    example = runpy.run_path(str(Path(__file__).parents[1] / "examples/api_pipeline.py"))
+    model = example["build_higher_order_configuration"]()
+    assert model.microlensing.parallax is True
+    assert model.microlensing.terrestrial is True
+    assert model.microlensing.orbital_motion == "circular"
+    assert model.microlensing.xallarap == "circular_elements"
+    with pytest.raises(NotImplementedError, match="parallax=True"):
+        model.engine_diagnostics()
+
+
 def test_adaptive_prediction_route_is_not_a_fixed_likelihood():
-    model = moasarc.BayesModel(data=data(), numerics=moasarc.Numerics(finite_source="adaptive"))
+    model = moasarc.BayesModel(
+        data=data(), numerics=moasarc.Numerics(finite_source="adaptive"),
+        microlensing=moasarc.MicrolensModel(),
+    )
     with pytest.raises(ValueError, match="prediction-only"):
         model.likelihood("profile")
 
 
 def test_point_mask_is_preserved_when_traced():
-    model = moasarc.BayesModel(data=data(), numerics=moasarc.Numerics(finite_source="point"))
+    model = moasarc.BayesModel(
+        data=data(), numerics=moasarc.Numerics(finite_source="point"),
+        microlensing=moasarc.MicrolensModel(),
+    )
     curve = model._microlensing_terms()[0].curve
     assert curve._plan.finite_mask == "all_false"
     result = jax.jit(lambda t: engines.NativeM1Batch.forward_f64_v1(

@@ -21,7 +21,7 @@ def physical(w):
 def predict(w):
     if a.engine=='legacy':return problem['predict'](w)
     return moasarc.compile_m1_curve('lcbinint',physical(w),cfg['times'],plan).value()
-model=moasarc.BayesModel()
+model=moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
 for i in range(7):model.prior('w'+str(i),moasarc.Normal(0.,3.))
 @model.likelihood
 def likelihood(values):

@@ -2,6 +2,20 @@
 
 2026-09-08、ユーザーの再指示により優先順位を修正。
 
+## 2026-09-08 API境界の追加確定
+
+`BayesModel` は `microlensing=MicrolensModel(...)` を必須キーワードとする。
+暗黙の静的 `MicrolensModel` を生成しないことで、ベイズモデルがどの
+レンズ・ソース・高次効果設定を使うかを常に呼び出し側から追跡できるように
+する。`MicrolensModel` の `parallax`、`terrestrial`、`orbital_motion`、
+`xallarap`、`t_ref` は設定オブジェクトにまとめ、README と
+`examples/api_pipeline.py` で宣言例を示す。
+
+この段階で高次効果の数値アダプタまで実装済みとは扱わない。現在の native
+adapter が実行できるのは static binary-lens/single-source であり、非静的な
+設定を予測・compileへ渡した場合は `NotImplementedError` で理由を返す。
+静的へ黙ってフォールバックせず、設定契約と数値実装の受入を分離する。
+
 ## 実装済み — APIパイプライン
 
 以下の1〜4を既存API上で実装した。通常のfinite/point設定は両engineとも
@@ -29,8 +43,9 @@ batch adapterとJITキャッシュも共有する。状態を持つ旧adapterは
 診断による二重計算の不在、設定競合、同一adapterの共有、利用例を検査する。
 速度倍率や全領域の性能を主張するベンチマークではない。
 
-残る拡張は視差・軌道運動等のadapter対応、Student-t/GP尤度など。
-今回の静的二重レンズAPI接続とは別タスクであり、未実装を成功扱いしない。
+残る拡張は、宣言済みの視差・軌道運動・xallarap等を実際に計算する
+adapter対応、Student-t/GP尤度など。今回の設定境界と静的二重レンズAPI接続
+とは別タスクであり、未実装を成功扱いしない。
 
 ## 立ち位置と今回の完了条件
 

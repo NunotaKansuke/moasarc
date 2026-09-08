@@ -44,7 +44,9 @@ def _joint_model(source_prior):
     event = moasarc.Event("joint")
     event.add(moasarc.LightCurveData(np.array([0.0, 0.1]), np.ones(2), np.ones(2), name="V"))
     event.add(moasarc.LightCurveData(np.array([0.0, 0.1]), np.ones(2), np.ones(2), name="I"))
-    model = moasarc.BayesModel(event=event, engine="vbm")
+    model = moasarc.BayesModel(
+        event=event, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
     for name, value in {"t0": 0.0, "tE": 1.0, "u0": 0.1, "alpha": 0.2, "s": 1.0, "q": 0.1, "rho": 0.01}.items():
         model.fixed(name, value)
     model.photometry(reference="I")
@@ -128,7 +130,9 @@ def test_conditional_provider_cannot_claim_theta_star_ownership():
 
     event = moasarc.Event("conditional-owner")
     event.add(moasarc.LightCurveData(np.array([0.0]), np.ones(1), np.ones(1), name="I"))
-    model = moasarc.BayesModel(event=event)
+    model = moasarc.BayesModel(
+        event=event, microlensing=moasarc.MicrolensModel()
+    )
     model.photometry(reference="I")
     model.prior("Fs_I", moasarc.LogNormal(1.0, 1.0))
     model.prior("Fb_I", moasarc.Normal(0.0, 1.0))

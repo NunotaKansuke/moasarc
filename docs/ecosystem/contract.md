@@ -41,6 +41,12 @@ position and separation therefore come only from the seven public physical
 parameters below. Uniform sources use autodiff-vbm; fixed linear or
 square-root limb darkening uses lcbinint's algebraic-boundary route.
 
+The public Bayesian boundary nevertheless requires an explicit
+`microlensing=MicrolensModel(...)` on every `BayesModel`. Higher-order switches
+are validated and retained in that object so the requested physical
+configuration is visible; an M1 adapter rejects unsupported non-static
+execution rather than silently replacing it with the static model.
+
 The contract was checked against the real call sites at MOASARC commit
 `b8f985dfa87bbbb19394526044cfc88593ed392e`, autodiff-vbm commit
 `9646fa379c3ff80c6636bd30ea666bc8b69f4430`, and lcbinint commit

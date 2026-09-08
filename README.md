@@ -92,7 +92,12 @@ Configure the normal route without importing either native library:
 ```python
 numerics = moasarc.Numerics(tol=1e-4, reltol=1e-4, grad_tol=3e-4,
                            warn_on_uncertified=False)
-model = moasarc.BayesModel(data=data, engine="auto", numerics=numerics)
+model = moasarc.BayesModel(
+    data=data,
+    microlensing=microlensing,
+    engine="auto",
+    numerics=numerics,
+)
 prediction = model.predict(values)
 configuration = model.engine_diagnostics()  # no magnification evaluation
 detailed = model.predict(values, diagnostics=True)  # one solve, not two
@@ -207,11 +212,21 @@ microlensing = moasarc.MicrolensModel(
     lens="binary",
     source="single",
     parallax=True,
+    terrestrial=True,
     orbital_motion="circular",
+    xallarap="circular_elements",
     t_ref=t_ref,
 )
 model = moasarc.BayesModel(event=event, microlensing=microlensing)
 ```
+
+`microlensing=` is required on every `BayesModel`; there is no implicit static
+model. This keeps the lens/source and higher-order choices visible at the
+Bayesian-model boundary. The switches are validated and retained by
+`MicrolensModel`, but the currently migrated native adapters still support
+only static binary-lens/single-source execution. A prediction or compilation
+with a non-static configuration therefore raises an explicit
+`NotImplementedError` instead of silently dropping the requested effect.
 
 The effect coefficients themselves remain Bayesian parameters declared with
 `model.prior(...)`; the physical model only defines how they are interpreted.

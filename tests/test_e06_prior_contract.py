@@ -34,7 +34,7 @@ def test_lognormal_zero_flux_tail_is_proper_and_points_inward():
 
 def test_joint_gaussian_refuses_every_implicit_photometric_prior():
     data = moasarc.LightCurveData(np.arange(3.0), np.ones(3), np.ones(3), name="I")
-    model = moasarc.BayesModel(data=data)
+    model = moasarc.BayesModel(data=data, microlensing=moasarc.MicrolensModel())
     model.photometry(reference="I")
     with pytest.raises(ValueError, match=r"Fs_I, Fb_I, log_k_I"):
         model.likelihood("gaussian")

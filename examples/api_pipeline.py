@@ -12,14 +12,20 @@ jax.config.update("jax_enable_x64", True)
 PHYSICAL = dict(t0=0., tE=1., u0=.2, alpha=.3, s=1.2, q=.1, rho=.01)
 
 
-def build_model():
+def build_datasets():
     times = np.array([-.02, 0., .02])
-    datasets = [
+    return [
         moasarc.LightCurveData(times, np.full(3, 4.), np.full(3, .1), name="I"),
         moasarc.LightCurveData(times, np.full(3, 4.), np.full(3, .1), name="R",
                               limb_darkening=moasarc.LimbDarkening.linear(.4)),
     ]
+
+
+def build_model():
+    datasets = build_datasets()
+    microlensing = moasarc.MicrolensModel(lens="binary", source="single")
     model = moasarc.BayesModel(data=datasets, engine="auto",
+                              microlensing=microlensing,
                               numerics=moasarc.Numerics(execution="batch"))
     model.prior("t0", moasarc.Normal(0., .02))
     for name, value in PHYSICAL.items():
@@ -34,6 +40,31 @@ def build_model():
     return model
 
 
+def build_higher_order_configuration():
+    """Build the explicit higher-order configuration boundary example.
+
+    ``MicrolensModel`` validates and preserves these switches even though the
+    currently migrated native adapters still reject non-static execution.
+    Keeping the declaration here makes the intended future API concrete while
+    avoiding a silent static-curve fallback.
+    """
+    microlensing = moasarc.MicrolensModel(
+        lens="binary",
+        source="single",
+        parallax=True,
+        terrestrial=True,
+        orbital_motion="circular",
+        xallarap="circular_elements",
+        t_ref=0.0,
+    )
+    return moasarc.BayesModel(
+        data=build_datasets(),
+        microlensing=microlensing,
+        engine="auto",
+        numerics=moasarc.Numerics(execution="batch"),
+    )
+
+
 def main():
     model = build_model()
     print("engines:", model.engine_diagnostics()["engines"])
@@ -45,6 +76,17 @@ def main():
     value, gradient = target.value_and_grad(target.initial_position)
     assert np.isfinite(value) and np.isfinite(gradient).all()
     print("posterior and gradient are finite")
+    higher_order = build_higher_order_configuration()
+    print("higher-order configuration:", {
+        "parallax": higher_order.microlensing.parallax,
+        "terrestrial": higher_order.microlensing.terrestrial,
+        "orbital_motion": higher_order.microlensing.orbital_motion,
+        "xallarap": higher_order.microlensing.xallarap,
+    })
+    try:
+        higher_order.engine_diagnostics()
+    except NotImplementedError as error:
+        print("higher-order adapter boundary:", error)
     # When sampling is actually wanted, use model.nuts(...) on this model.
     # It reuses the same dataset adapters; no manual native/FFI wiring needed.
 

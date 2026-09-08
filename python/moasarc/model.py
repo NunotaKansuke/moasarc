@@ -51,11 +51,15 @@ class _ObjectTerm:
 class BayesModel:
     """A Bayesian model compiled into moasarc-managed HMC charts.
 
-    ``Event`` and ``MicrolensModel`` describe what is observed and how a
-    microlensing curve is generated.  This class adds the Bayesian pieces:
+    ``Event`` and the required ``MicrolensModel`` describe what is observed
+    and how a microlensing curve is generated.  This class adds the Bayesian pieces:
     physical parameters, priors, photometry, likelihoods, and
     conditional relations. Scalar support transforms and supported coupled
     microlensing parameterizations are selected at compile/run time by moasarc.
+
+    ``microlensing`` is deliberately a required keyword.  The Bayesian model
+    must carry an explicit physical-curve configuration; it never creates an
+    implicit static model on the caller's behalf.
     """
 
     def __init__(
@@ -66,7 +70,7 @@ class BayesModel:
         event=None,
         data=None,
         event_or_data=None,
-        microlensing=None,
+        microlensing,
         numerics=None,
     ):
         from .engines import Engine
@@ -84,16 +88,17 @@ class BayesModel:
             supplied = choices[0] if choices else None
         if engine is not None and light_curve is not None:
             raise TypeError("provide engine or light_curve, not both")
-        if microlensing is not None and not isinstance(microlensing, MicrolensModel):
+        if not isinstance(microlensing, MicrolensModel):
             raise TypeError(
-                "microlensing must be a moasarc.MicrolensModel instance"
+                "BayesModel requires microlensing=moasarc.MicrolensModel(...); "
+                "it must be a moasarc.MicrolensModel instance"
             )
         if numerics is not None and not isinstance(numerics, (Numerics, Mapping)):
             raise TypeError("numerics must be Numerics or a dataset-name mapping of Numerics")
 
         self.event = supplied if isinstance(supplied, Event) else None
         self.data = supplied
-        self.microlensing = microlensing or MicrolensModel()
+        self.microlensing = microlensing
         self.numerics = MappingProxyType(dict(numerics)) if isinstance(numerics, Mapping) else (numerics or Numerics())
         self.engine = engine if isinstance(engine, Engine) else Engine(engine or "auto")
         self.engine_name = self.engine.name

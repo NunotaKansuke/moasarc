@@ -26,13 +26,15 @@ and coefficients with every result.
 
 ## Model layer
 
-`BayesModel` owns physical parameter declarations, fixed values, guards, and
-ordered HMC terms. It is the Bayesian model builder, not the observational data
+`BayesModel` owns a required `MicrolensModel` reference, physical parameter
+declarations, fixed values, guards, and ordered HMC terms. It is the Bayesian
+model builder, not the observational data
 object or the deterministic curve calculator. A callable term receives named
 physical values. Built-in components expose a clean `log_density(values)`
 contract.
 
-`Event` owns observed datasets and event metadata. `MicrolensModel` owns the
+`Event` owns observed datasets and event metadata. `MicrolensModel` is passed
+explicitly to every `BayesModel` and owns the
 physical curve calculation, the lens/source choices, and higher-order effect
 switches. It provides magnification/flux predictions for plotting and
 diagnostics without priors or a likelihood. `BayesModel.predict()` is the

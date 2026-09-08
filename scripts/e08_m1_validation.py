@@ -53,7 +53,7 @@ def validate_target(engine,c):
         refinement_policy_id='engine-m1-explicit',fallback_policy_id='none',
         strict=False,finite_mask='all_true',fixed_limb_darkening={'c':c,'d':0.})
     plan=moasarc.compile_m1_curve(engine,PHYSICAL,TIMES,prototype).plan
-    model=moasarc.BayesModel()
+    model=moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior('t0',moasarc.Normal(0.,.01))
     model.prior('Fs',moasarc.LogNormal(1.,1.))
     model.prior('Fb',moasarc.Normal(0.,1.))

@@ -90,7 +90,9 @@ def test_joint_gaussian_selects_engines_and_uses_reference_flux_ratios():
     )
     event = moasarc.Event("mixed").add(uniform).add(darkened)
     try:
-        model = moasarc.BayesModel(event=event, engine="auto")
+        model = moasarc.BayesModel(
+            event=event, engine="auto", microlensing=moasarc.MicrolensModel()
+        )
         model.prior("t0", moasarc.Normal(0.0, 0.1))
         for name, value in PARAMETERS.items():
             if name != "t0":
@@ -118,7 +120,9 @@ def test_joint_gaussian_refuses_implicit_flux_and_error_priors():
     data = moasarc.LightCurveData(
         np.linspace(-0.1, 0.1, 4), np.ones(4), np.full(4, 0.03), name="I"
     )
-    model = moasarc.BayesModel(data=data, engine="vbm")
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
     model.photometry(reference="I")
     with pytest.raises(ValueError, match=r"Fs_I, Fb_I, log_k_I"):
         model.likelihood("gaussian")
@@ -133,7 +137,9 @@ def test_profile_likelihood_is_differentiable_without_flux_parameters():
     data = moasarc.LightCurveData(
         times, 1.7 * magnification + 0.2, np.full(times.size, 0.03), name="I"
     )
-    model = moasarc.BayesModel(data=data, engine="vbm")
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
     model.prior("t0", moasarc.Normal(0.0, 0.1))
     for name, value in PARAMETERS.items():
         if name != "t0":
@@ -147,6 +153,7 @@ def test_profile_likelihood_is_differentiable_without_flux_parameters():
         data=data,
         engine="vbm",
         numerics=moasarc.Numerics(tol=1.0e-4, reltol=1.0e-4),
+        microlensing=moasarc.MicrolensModel(),
     )
     for name, value in PARAMETERS.items():
         joint.fixed(name, value)
@@ -177,7 +184,9 @@ def test_initial_values_drive_the_joint_flux_fit_used_for_hmc_initialization():
         np.linspace(0.02, 0.05, times.size),
         name="MOA_Red",
     )
-    model = moasarc.BayesModel(data=data, engine="vbm")
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
     model.prior("t0", moasarc.Normal(0.0, 0.2))
     for name, value in fiducial.items():
         if name != "t0":
@@ -196,7 +205,7 @@ def test_initial_values_drive_the_joint_flux_fit_used_for_hmc_initialization():
 def test_old_flux_switch_is_removed_and_future_likelihoods_are_explicit():
     times = np.linspace(-0.1, 0.1, 3)
     data = moasarc.LightCurveData(times, np.ones(3), np.ones(3), name="I")
-    model = moasarc.BayesModel(data=data)
+    model = moasarc.BayesModel(data=data, microlensing=moasarc.MicrolensModel())
     with pytest.raises(TypeError, match="flux= was removed"):
         model.likelihood("gaussian", flux="fit")
     with pytest.raises(TypeError, match="base= was removed"):
@@ -210,7 +219,9 @@ def test_old_flux_switch_is_removed_and_future_likelihoods_are_explicit():
 def test_microlensing_predictions_are_available_without_a_bayesian_likelihood():
     times = np.linspace(-0.1, 0.1, 4)
     data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
-    model = moasarc.BayesModel(data=data, engine="vbm")
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
     values = dict(PARAMETERS)
 
     prediction = model.predict(values)["I"]
@@ -225,7 +236,9 @@ def test_microlensing_predictions_are_available_without_a_bayesian_likelihood():
 def test_photometry_uses_explicit_fixed_error_scale_and_conditional_theta_star():
     times = np.linspace(-0.1, 0.1, 4)
     data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
-    model = moasarc.BayesModel(data=data, engine="vbm")
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
     for name, value in PARAMETERS.items():
         model.fixed(name, value)
     model.photometry(reference="I")
@@ -250,7 +263,7 @@ def test_theta_star_relation_is_explicit_and_surface_brightness_is_pure():
     data = moasarc.LightCurveData(
         times, np.ones(3), np.ones(3), name="I"
     )
-    model = moasarc.BayesModel(data=data)
+    model = moasarc.BayesModel(data=data, microlensing=moasarc.MicrolensModel())
     model.photometry(reference="I")
     with pytest.raises(TypeError, match="requires a relation"):
         model.theta_star()
@@ -314,7 +327,9 @@ def test_galactic_prior_activates_joint_physical_route():
 
     times = np.linspace(-0.1, 0.1, 4)
     data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
-    model = moasarc.BayesModel(data=data, engine="vbm")
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
     for name, value in PARAMETERS.items():
         model.fixed(name, value)
     model.prior("DS", moasarc.dist.Normal(8.0, 1.0))
@@ -350,7 +365,7 @@ def test_galactic_prior_requires_theta_star_and_joint_photometry():
 
     times = np.linspace(-0.1, 0.1, 3)
     data = moasarc.LightCurveData(times, np.ones(3), np.ones(3), name="I")
-    model = moasarc.BayesModel(data=data)
+    model = moasarc.BayesModel(data=data, microlensing=moasarc.MicrolensModel())
     model.prior("DS", moasarc.dist.Normal(8.0, 1.0))
     model.galactic_prior(GalacticPrior())
     model.photometry(reference="I")
