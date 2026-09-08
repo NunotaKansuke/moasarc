@@ -297,7 +297,7 @@ host: rogue1。以下はローカルcheckout。元LCBININTの未コミット変�
 
 | 対象 | checkout / commit |
 | --- | --- |
-| MOASARC現行 | `/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc` / working tree（prepared dynamic route changes） |
+| MOASARC現行 | `/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc` / `c827e8a`（clean） |
 | LCBININT統合 | `/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint` / `674fcea`（clean） |
 | LCBININT warmup実装の参照元 | `/rogue1_8/nunota/lcbinint` / `08c9e39`（dirty） |
 | autodiff-vbm | `/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm` / `ebb6f90`（clean） |
