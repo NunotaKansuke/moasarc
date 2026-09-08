@@ -338,13 +338,16 @@ removed.
 
 ## Current migration stage
 
-The new branch contains the HMC compiler, automatic scalar support charts,
+The integration branch contains the HMC compiler, automatic scalar support charts,
 MB21333-compatible parallax charts, gradient checks, NumPyro execution,
 diagnostics, divergence-triggered retries, finite-source magnification,
 Gaussian multi-dataset photometry, and the Galactic-prior model hook. The
 batch adapters now connect MOASARC-owned higher-order binary-lens/single-source
 geometry to both engines. Other lens/source multiplicities, source-magnified
 common SHO-GP and the concrete GAPMOE provider remain separate slices.
+
+The public API, engine ownership and integration-branch policy are summarized in
+[repository-organization.md](docs/ecosystem/repository-organization.md).
 
 The complete pre-refresh implementation is preserved on the
 `legacy-pre-hmc-refresh` branch.

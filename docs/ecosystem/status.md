@@ -1,5 +1,20 @@
 # Ecosystem execution status
 
+## Current: API and branch organization — 2026-09-09
+
+The higher-order geometry and engine connection is now at a deliberate
+checkpoint. The public standard flow is `MicrolensModel` -> `BayesModel` ->
+`predict`/`compile`/`nuts`; `EvaluationPlan`, `compile_m1_curve` and
+`NativeM1Batch` remain advanced fixed-plan interfaces. The four integration
+repositories use `eco-system/integration` as their canonical local branch.
+
+Clean, fully merged task worktrees and duplicate local aliases were removed.
+The unmerged LCBININT E04 branch, dirty original checkouts, named archives,
+remote branches and existing research worktrees were preserved. Direct finite
+source prepared FFI expansion, VBM cross-call warmup and broader scientific
+acceptance remain optional follow-up work, not API-connection blockers. See
+[the repository/API map](repository-organization.md).
+
 ## Latest: owned geometry and engine workspace connection — 2026-09-08
 
 The high-order batch connection is implemented. MOASARC owns trajectories,
