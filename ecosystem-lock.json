@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "purpose": "Tested M1 runtime with completed requested root-isolation repairs and passing bounded HMC smoke; not a blanket scientific acceptance. Runtime commits exclude this record-only commit.",
+  "purpose": "Tested MOASARC-owned higher-order geometry/native workspace bridge. Historical M1 HMC records are retained; no global scientific acceptance. Runtime identities exclude evidence-only commits.",
   "work_root": "/rogue1_8/nunota/moasarc-ecosystem",
   "adopted_playbook": {
     "source_path": "/rogue1_8/nunota/autodiff-vbm/docs/ecosystem-execution-playbook.md",
@@ -18,7 +18,7 @@
       "source_dirty": true,
       "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc",
       "integration_branch": "eco-system/integration",
-      "integration_commit": "48dde4df4bb8ae3f2ff6f5ce3a7524308e593747",
+      "integration_commit": "e463890b5d0164e6c552c6ed305fa8ac04f7f4e3",
       "integration_dirty": false,
       "source_dirty_paths": [
         "artifacts/ (untracked, preserved)"
@@ -51,7 +51,7 @@
       "required_base_branch": "algorithm/algebraic-boundary",
       "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint",
       "integration_branch": "eco-system/integration",
-      "integration_commit": "810f39e22cba47f3aab4e92f3f66be114c3a740e",
+      "integration_commit": "b3661c31abe7e966264e5930180a92983dea457d",
       "integration_dirty": false,
       "e04_result_commit": "08d1bf323c521cb79b0776c65bc6107406adf032",
       "e04_numerical_result_commit": "08d1bf323c521cb79b0776c65bc6107406adf032",
@@ -87,14 +87,15 @@
       "GSL_ROOT": "/rogue1_8/nunota/local/gsl",
       "CMAKE_PREFIX_PATH": "/rogue1_8/nunota/local/gsl",
       "artifact": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
-      "sha256": "56e09bacfc8368e7ddf5ef2b33cfdf84e932b42d200020127c17dd56205f3f97",
-      "build_id": "c883a9f2210ef62ef2bc784ad72d0342d05be7b6",
+      "sha256": "feb89a833f40cb0446b1ab9c5a93f96985b91f4d4720e346abcf2911aac22372",
+      "build_id": "f84e9a814666f9e19a622b18601271f178f5101d",
       "build_type": "Release",
       "LCBININT_ENABLE_ALGEBRAIC_CRITICAL_EVENTS_CORE": true,
       "refinement_policy_id": "algebraic-critical-events-v2",
       "default_legacy_policy_preserved": true,
       "batch_strict_default": false,
-      "build_source_commit": "810f39e22cba47f3aab4e92f3f66be114c3a740e"
+      "build_source_commit": "b3661c31abe7e966264e5930180a92983dea457d",
+      "geometry_workspace": "worker-local magnifier plus bounded exact geometry/Jacobian cache"
     },
     "autodiff_vbm_native": {
       "artifact": "/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm/src/autodiff_vbm/_autodiff_vbm_native.cpython-310-x86_64-linux-gnu.so",
@@ -127,7 +128,8 @@
     "retained_refinement_diagnosis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-refinement-diagnosis.md",
     "historical_batch_timing": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/retained-batch-timing.log",
     "historical_batch_timing_note": "Measured before this root-isolation repair; not a fresh speed claim.",
-    "leapfrog_followup": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup"
+    "leapfrog_followup": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup",
+    "geometry_bridge": "artifacts/geometry-bridge-20260908/"
   },
   "workflow": {
     "owner": "primary-agent-only",
@@ -150,11 +152,11 @@
     "m1_accepted": true,
     "acceptance_scope": "pipeline/connection smoke only, per user correction on 2026-09-08; not scientific convergence or global numerical acceptance",
     "scientific_validation_complete": false,
-    "next_work": "public static-binary API pipeline and explicit higher-order configuration boundary implemented; higher-order numerical adapters and GP/Student-t remain separate extensions; no automatic numerical campaign",
+    "next_work": "Higher-order binary/single batch geometry and native caching implemented. Other multiplicities, GP/Student-t, and critical-event continuation/multiband sharing remain separate extensions; no automatic HMC campaign.",
     "api_pipeline": {
       "implemented": true,
-      "source_commit": "48dde4df4bb8ae3f2ff6f5ce3a7524308e593747",
-      "artifact": "artifacts/API-pipeline-20260908/manifest.json",
+      "source_commit": "e463890b5d0164e6c552c6ed305fa8ac04f7f4e3",
+      "artifact": "artifacts/geometry-bridge-20260908/manifest.json",
       "standard_finite_point_route": "explicit batch",
       "legacy_compatibility": "execution='legacy' or explicitly requested compatible legacy controls under auto",
       "adapter_and_jit_reuse": true,
@@ -164,7 +166,8 @@
       "new_numerical_algorithm_or_hmc_campaign": false,
       "explicit_microlensing_required": true,
       "higher_order_configuration_example": true,
-      "higher_order_adapter_status": "declared_and_fail_closed; static-only native adapters"
+      "higher_order_adapter_status": "MOASARC-owned geometry and AD connected through both native batch engines",
+      "geometry_owner": "moasarc"
     },
     "seven_parameter_pipeline": {
       "accepted_as_pipeline_smoke": true,
@@ -175,13 +178,18 @@
       "traced_steps": 10955,
       "production_steps": 4368,
       "warmup_divergences": 13,
-      "retained_epoch_status_counts": {"0": 1152},
+      "retained_epoch_status_counts": {
+        "0": 1152
+      },
       "artifact": "artifacts/E08/full-parameters-20260908/e08-full-m1-02/result.json",
       "remaining_computations": "stopped by user direction; partial references and legacy comparison preserved, not accepted"
     },
     "moasarc_tests": {
-      "passed": 124,
-      "xfailed": 0
+      "passed": 152,
+      "failed": 0,
+      "xfailed": 0,
+      "seconds": 60.92,
+      "source_commit": "d93d8c80d12c841fdbfc4bcb84c26926c24d9490"
     },
     "vbm_explicit_contract_tests": {
       "passed": 29,
@@ -262,7 +270,7 @@
       "Short three-sampled-parameter HMC is not a long-chain convergence or full seven-parameter recovery proof.",
       "True equal-axis/contact degeneracies and unrelated legacy/GAPMOE baseline failures remain outside smooth numerical acceptance.",
       "Scientific reference convergence and long-chain recovery are deferred by user instruction, not prerequisites for API work.",
-      "Public API wiring and lightweight connection tests are implemented. Higher-order physical effects and GP/Student-t are still explicit unsupported extensions, not hidden fallback paths."
+      "Higher-order binary/single batch geometry is connected. Other lens/source multiplicities, GP/Student-t and approximate critical-event continuation are separate extensions."
     ],
     "requested_root_isolation_repair": "implemented, independently validated and passing full traced plus installed bounded HMC",
     "m1_scope_note": "The requested counterexamples and bounded E08 gate pass. All four dependency xfails are replaced by real tests, with analytic-contact provenance explicitly amended and unresolved contact behavior preserved. Unrestricted parameter recovery is not established by these tests.",
@@ -297,6 +305,24 @@
       "recorded_steps": 2520,
       "nonfinite_proposals": 31,
       "diagnosis": "/rogue1_8/nunota/moasarc-ecosystem/artifacts/E08/leapfrog-followup/diagnosis.md"
+    },
+    "geometry_bridge": {
+      "implemented": true,
+      "artifact": "artifacts/geometry-bridge-20260908/manifest.json",
+      "runtime_source_commit": "d93d8c80d12c841fdbfc4bcb84c26926c24d9490",
+      "measurement_source_commit": "e463890b5d0164e6c552c6ed305fa8ac04f7f4e3",
+      "lcbinint_source_commit": "b3661c31abe7e966264e5930180a92983dea457d",
+      "prepared_observer_work": true,
+      "parameter_derivatives": true,
+      "observation_time_derivatives": false,
+      "exact_cache_capacity_per_worker": 1024,
+      "approximate_critical_event_continuation": false
+    },
+    "lcbinint_geometry_batch_tests": {
+      "passed": 18,
+      "failed": 0,
+      "seconds": 3.25,
+      "source_commit": "b3661c31abe7e966264e5930180a92983dea457d"
     }
   }
 }
