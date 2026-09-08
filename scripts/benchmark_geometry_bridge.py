@@ -93,10 +93,13 @@ def main():
         report['engines'][engine]['changing_cached_uncached_bitwise_equal']=True
         _, diagnostics = curve.evaluate_with_diagnostics(small,P)
         report['engines'][engine]['representative_status']=np.asarray(diagnostics['status']).tolist()
-        report['engines'][engine]['representative_value_error']=np.asarray(diagnostics['value_error']).tolist()
-        report['engines'][engine]['representative_gradient_error']=np.asarray(diagnostics['gradient_error']).tolist()
+        # Forward-only native diagnostics can be unavailable; encode null,
+        # never a fabricated zero or nonstandard JSON NaN.
+        for field in ['value_error','gradient_error']:
+            report['engines'][engine]['representative_'+field]=[
+                float(v) if np.isfinite(v) else None for v in np.asarray(diagnostics[field])]
     api.reset_geometry_cache(True)
-    print(json.dumps(report,indent=2))
+    print(json.dumps(report,indent=2,allow_nan=False))
 
 
 if __name__=='__main__':
