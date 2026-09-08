@@ -298,7 +298,7 @@ host: rogue1。以下はローカルcheckout。元LCBININTの未コミット変�
 | 対象 | checkout / commit |
 | --- | --- |
 | MOASARC現行 | `/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc` / `c827e8a`（clean） |
-| LCBININT統合 | `/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint` / `674fcea`（clean） |
+| LCBININT統合 | `/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint` / `4b9888f`（clean） |
 | LCBININT warmup実装の参照元 | `/rogue1_8/nunota/lcbinint` / `08c9e39`（dirty） |
 | autodiff-vbm | `/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm` / `ebb6f90`（clean） |
 | VBM fork | `/rogue1_8/nunota/moasarc-ecosystem/forks/VBMicrolensing` / `49d8ac9`（clean） |
