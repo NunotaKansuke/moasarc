@@ -140,6 +140,13 @@ calibration. Dynamic lens separation (`s(t)`) is explicitly reported as
 unsupported in this first prepared milestone; it does not silently use a
 static plan.
 
+When the optional LCBININT JAX extension is built, point-source groups use a
+batched native FFI with the engine's existing warm-start root cache; developer
+builds without that symbol use the differentiable JAX fallback. A certified
+planned batch does not eagerly evaluate the algebraic fallback, while any
+invalid support certificate conservatively selects that fallback for the whole
+batch. No unsupported or failed route is converted into a NaN prediction.
+
 The batch runtime is CPU/float64; enable JAX x64 before constructing models.
 The [runnable API example](examples/api_pipeline.py) demonstrates two bands,
 prediction, diagnostics and posterior compilation without starting a sampler.

@@ -800,7 +800,6 @@ class _BatchCurve:
 
         @jax.custom_jvp
         def prepared_geometry(x, y, rho, q, s):
-            current = self._value_geometry(x, y, rho, q, s)
             planned = plan.function(
                 x,
                 y,
@@ -810,15 +809,23 @@ class _BatchCurve:
                 jnp.asarray(c, dtype=jnp.float64),
                 jnp.asarray(d, dtype=jnp.float64),
             )
-            return jnp.where(planned.support_valid, planned.magnification, current)
+            # A prepared plan is a fixed, calibrated route.  When its native
+            # support certificate is valid for the whole batch, do not also
+            # evaluate the algebraic fallback: ``jnp.where`` would eagerly
+            # pay for both branches and erase the point of preparation.  If
+            # drift invalidates even one row, conservatively fall back for the
+            # complete batch so the public target never returns an uncertified
+            # planned value or NaN.
+            return jax.lax.cond(
+                jnp.all(planned.support_valid),
+                lambda _: planned.magnification,
+                lambda _: self._value_geometry(x, y, rho, q, s),
+                operand=None,
+            )
 
         @prepared_geometry.defjvp
         def prepared_geometry_jvp(primals, tangents):
-            current_value, current_tangent = jax.jvp(
-                self._value_geometry, primals, tangents
-            )
-
-            def planned_value(x, y, rho, q, s):
+            def planned_result(x, y, rho, q, s):
                 return plan.function(
                     x,
                     y,
@@ -827,24 +834,29 @@ class _BatchCurve:
                     rho,
                     jnp.asarray(c, dtype=jnp.float64),
                     jnp.asarray(d, dtype=jnp.float64),
-                ).magnification
+                )
 
+            # The planned forward and geometry Jacobian are produced by one
+            # grouped native call.  The algebraic JVP is entered only when
+            # the planned support certificate has drifted out of validity.
             planned_primal, planned_tangent = jax.jvp(
-                planned_value, primals, tangents
+                planned_result, primals, tangents
             )
-            planned_result = plan.function(
-                primals[0],
-                primals[1],
-                primals[4][0],
-                primals[3],
-                primals[2],
-                jnp.asarray(c, dtype=jnp.float64),
-                jnp.asarray(d, dtype=jnp.float64),
-            )
-            use_planned = planned_result.support_valid
-            return (
-                jnp.where(use_planned, planned_primal, current_value),
-                jnp.where(use_planned, planned_tangent, current_tangent),
+            use_planned = jnp.all(planned_primal.support_valid)
+
+            def planned_branch(_):
+                return planned_primal.magnification, planned_tangent.magnification
+
+            def fallback_branch(_):
+                return jax.jvp(
+                    self._value_geometry, primals, tangents
+                )
+
+            return jax.lax.cond(
+                use_planned,
+                planned_branch,
+                fallback_branch,
+                operand=None,
             )
 
         self._prepared_plan = plan

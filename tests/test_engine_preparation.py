@@ -55,6 +55,35 @@ def test_lcbinint_point_preparation_installs_one_fixed_plan_and_jvp():
     assert reused.calls == 2
 
 
+def test_prepared_valid_route_does_not_eagerly_run_algebraic_fallback():
+    """A certified plan must not pay for both branches of a JAX where."""
+
+    model = moasarc.BayesModel(
+        data=data(),
+        engine="lcbinint",
+        microlensing=moasarc.MicrolensModel(),
+        numerics=moasarc.Numerics(
+            execution="prepared", finite_source="point"
+        ),
+    )
+    curve = model._microlensing_terms()[0].curve
+    model.prepare(P)
+
+    from lcbinint_jax import (
+        algebraic_boundary_batch_call_counters,
+        reset_algebraic_boundary_batch_call_counters,
+    )
+
+    reset_algebraic_boundary_batch_call_counters()
+    result = curve.magnification(data().time, P)
+    result.block_until_ready()
+    assert np.isfinite(np.asarray(result)).all()
+    assert algebraic_boundary_batch_call_counters() == {
+        "forward": 0,
+        "jacobian": 0,
+    }
+
+
 def test_prepared_model_compile_uses_the_same_curve_plan():
     numerics = moasarc.Numerics(execution="prepared", finite_source="point")
     model = moasarc.BayesModel(

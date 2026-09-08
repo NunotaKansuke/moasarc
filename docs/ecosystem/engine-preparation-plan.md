@@ -1,16 +1,17 @@
 # エンジン固有のwarmup・ライトカーブ最適化 接続計画
 
-2026-09-08。調査結果を実装へ移した初回版。準備は明示的な
+2026-09-08初版、2026-09-09実装更新。準備は明示的な
 `Numerics(execution="prepared")`（別名`"warmup"`）で起動し、通常の`auto`／`batch`
 経路の数値ターゲットは変更しない。LCBININTの固定route実行器とMOASARCのcurve寿命を
 接続し、値・幾何5列の初期一致を確認できない計画はインストールせず既存経路を保持する。
 
 ## 1. 結論と今の立ち位置
 
-**幾何と微分の接続はできているが、エンジン固有の準備最適化を全部使えているわけではない。**
-特にLCBININTの `LightCurve.warmup()` による各時刻の計算法・解像度の校正と
-近傍パラメータへの計画再利用は、MOASARCの現行標準batch経路には未接続。
-前回追加したexact-result cacheはこれの代替ではない。
+**初回の幾何所有・微分接続は完了したが、エンジン固有の準備最適化を全部使えている
+わけではない。** 明示的な`prepared`で、LCBININTのstatic binary／constant `s`に対する
+固定route・group実行、値と幾何5列JVPの受入、point-source native FFIを接続した。
+一方、元repoの`LightCurve.warmup()`全機能、`s(t)`の全route、VBM固有の準備は未接続。
+exact-result cacheは準備計画の代替ではなく、native route内の再利用として別に扱う。
 
 ここでいうwarmupは**積分エンジンの事前準備**であり、NUTSのステップ幅／質量行列
 適応ではない。JITコンパイル、native seedの初回充填、計算法の校正も分けて扱う。
@@ -20,10 +21,10 @@
 | 天体暦・観測点の事前計算、幾何JIT | 接続済み | MOASARC所有を維持 |
 | ライトカーブをまとめてnativeへ渡す | 両engineで接続済み | Pythonから時刻ごとに呼んでいない |
 | 同じadapter／JITを予測と尤度で共有 | 接続済み | engineの準備計画も同じ寿命で保持する |
-| LCBININTのworker-local計算器 | 接続済み | 内部の既存cacheを保持。ただしcritical-event経路は旧caustic/routerを通らない |
+| LCBININTのworker-local計算器 | 接続済み | 既存exact cacheを保持。prepared point forwardは`binary_mag0_cached`の連続warm-startを使用。critical-event経路は旧caustic/routerを通らない |
 | LCBININTの同一幾何・値／Jacobian cache | 接続済み | 1 worker最大1,024件。入力変更では原則miss |
 | LCBININTの時刻別route／解像度のwarmup | **明示preparedで接続** | geometry batchを校正し、point／hex／Cartesian／polarの固定routeを保持。`s(t)`が変わる場合は初回版ではunsupportedとしてalgebraicへ戻す |
-| LCBININTのplanned JAX grouped execution | **初回版を接続** | `lcbinint_jax.planned` がgroup化し、固定routeをJAX微分可能なcallableとして保持。dynamic-separation対応は次段階 |
+| LCBININTのplanned JAX grouped execution | **初回版を接続** | `lcbinint_jax.planned` がgroup化し、固定routeをJAX微分可能なcallableとして保持。point groupはnative batched FFI（未ビルド時はJAX fallback）。dynamic-separation対応は次段階 |
 | LCBININTのCartesian seed/support cache | 現行critical-event経路では未使用 | inverse-ray側の機能。結果cacheとも近接入力continuationとも別 |
 | VBMの1呼び出し内の計算器共有 | 接続済み | native epoch loop内で同じVBMインスタンスを使用 |
 | VBMの呼び出し間の永続workspace | 専用接続なし | 一方で関数staticの係数cacheは存在。「毎回全状態を捨てる」とは言えない |
@@ -31,8 +32,8 @@
 
 前回の152件＋18件の成功は現行geometry bridgeの検証であり、今回のprepared routeの
 受入とは別である。約35 ms→16 µsも3時刻の完全一致入力の結果cache測定であり、
-近傍パラメータを連続評価するwarmupの高速化実績に読み替えない。今回も速度倍率は
-まだ主張せず、準備費用と変更入力の行列をP5で測る。
+近傍パラメータを連続評価するwarmupの高速化実績に読み替えない。preparedの実測は
+下記P5の小規模smokeに限定し、route全体の採用判断はまだ行わない。
 
 ## 2. 実際に確認したコード
 
@@ -157,6 +158,14 @@ native routing diagnosticsのpoint-safe行をhexadecapole、それ以外をCarte
 algebraic baselineと比較し、予算を満たさなければ計画を捨てる。したがってprepared
 routeの不一致がNaNへ変換されることはなく、既存algebraic評価へ戻る。
 
+point-source groupは、LCBININTをJAX拡張込みでビルドした場合は
+`binary_point_source_batch_ffi`を使う。forwardでは既存の
+`PointSourceMagnifier.binary_mag0_cached`をepoch順のworker-local warm-startとして
+再利用し、拡張がない開発環境では従来のJAX root実装へフォールバックする。MOASARCの
+prepared adapterはsupportがbatch全体で有効なときだけplanned値を返す
+`lax.cond`を使い、algebraic fallbackを毎回同時計算しない。supportが一行でも無効なら
+その評価全体を既存algebraic routeへ戻すため、失敗をNaNへ変換しない。
+
 初回はscalar lens separationのplanned FFIを使うため、`s(t)`が一定でないparallax／
 orbital motionの準備は`unsupported` reportとなる。幾何自体と既存algebraic routeは
 引き続き軌道を処理する。次段階でseparation-array対応をLCBININT側へ追加し、同じ
@@ -197,8 +206,9 @@ polarについても実際のnative batchが必要か呼出回数で判断する
 現行algebraic policyは独立に保持し、比較のために呼び直せること。
 
 **実装状況：初回範囲を完了。** static binary、constant `s` のplanned routeを
-値／5列JVP gate付きで接続した。`s(t)`はまだunsupportedであり、P2の残作業として
-LCBININTのarray-separation FFIとroute校正を追加する。
+値／5列JVP gate付きで接続し、point-sourceのnative grouped FFIとJAX fallbackを追加した。
+`s(t)`はまだunsupportedであり、P2の残作業としてLCBININTのarray-separation FFIと
+route校正を追加する。
 
 ### P3：反復中の再利用とdriftをJIT側までつなぐ
 
@@ -250,14 +260,28 @@ CPU・精度・誤差設定・入力・同期／転送境界を揃え、method�
 受入は「engine選択が簡単なまま、変更入力の反復が速く、計画と失敗理由を追える」。
 速度倍率の目標をソース読解だけで先に約束しない。
 
+### 初回P5 smoke（観測値、受入判定ではない）
+
+2026-09-09、rogue1上の同一CPU、JAX x64、`OMP_NUM_THREADS=1`、JIT完了後に、
+static point-sourceで`t0`を少しずつ変えたforwardを測った。native point FFIと
+LCBININTの連続warm-startを有効にしたprepared／既存algebraic batchの中央値は、
+64 epochで`0.138 / 0.169 ms`、256 epochで`0.229 / 0.868 ms`、1024 epochで
+`0.821 / 2.476 ms`（prepared / batch）だった。thread-local warm-startにより、
+小規模でもこの測定ではpreparedが僅かに速く、
+大きいgroupではforwardの改善が見えた。JVP中央値は同じ順で
+`0.325 / 0.257`、`0.741 / 0.839`、`2.987 / 2.212 ms`となり、微分経路は一貫した
+改善ではない。準備費用は64 epoch例で約`1.33 s`だった。この結果はstatic pointの限定的な
+観測であり、LD、caustic近傍、視差／軌道、cache無効化、複数workerを含むP5 matrixを
+完了するまで通常`auto`へ昇格しない。
+
 ## 5. 調査時の実体と根拠
 
 host: rogue1。以下はローカルcheckout。元LCBININTの未コミット変更は保護した。
 
 | 対象 | checkout / commit |
 | --- | --- |
-| MOASARC現行 | `/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc` / `d3d707d`（clean） |
-| LCBININT統合 | `/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint` / `b3661c3`（clean） |
+| MOASARC現行 | `/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc` / `0de4c48`＋最終接続修正（clean予定） |
+| LCBININT統合 | `/rogue1_8/nunota/moasarc-ecosystem/integration/lcbinint` / `5726733`（clean） |
 | LCBININT warmup実装の参照元 | `/rogue1_8/nunota/lcbinint` / `08c9e39`（dirty） |
 | autodiff-vbm | `/rogue1_8/nunota/moasarc-ecosystem/integration/autodiff-vbm` / `ebb6f90`（clean） |
 | VBM fork | `/rogue1_8/nunota/moasarc-ecosystem/forks/VBMicrolensing` / `49d8ac9`（clean） |
@@ -276,6 +300,7 @@ host: rogue1。以下はローカルcheckout。元LCBININTの未コミット変�
 現行接続の検証と測定：[前回の結果](../../artifacts/geometry-bridge-20260908/README.md)。
 既存の責務契約：[geometry bridge](geometry-bridge.md)。
 
-次の着手点はP2の残り（`s(t)`を受ける全route）とP3のdrift／support状態のJIT返却。
-初回planned routeは明示policyのまま維持し、まず変更入力・準備費用・route group数を
-P5の小規模matrixで測る。その実測と失敗理由を確認してから`auto`へ広げる条件を決める。
+次の着手点はP2の残り（`s(t)`を受ける全route）、P3のdrift／support状態のJIT返却、
+point JVPのwarm-start／cache設計である。初回planned routeは明示policyのまま維持し、
+まずLD・caustic近傍・視差／軌道・複数workerを含むP5 matrixで変更入力・準備費用・
+route group数を測る。その実測と失敗理由を確認してから`auto`へ広げる条件を決める。

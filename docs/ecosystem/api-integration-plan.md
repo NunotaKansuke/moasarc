@@ -8,7 +8,9 @@
 [engine-preparation-plan.md](engine-preparation-plan.md) にまとめた。
 現行geometry bridgeとexact cacheに加え、明示的な`execution="prepared"`で
 LCBININTの固定route／解像度planned実行を接続した。幾何の所有をMOASARCへ保ったまま
-engine固有計画をcurve寿命へ保持する。dynamic `s(t)` と通常`auto`への昇格は次段階で、
+engine固有計画をcurve寿命へ保持する。point-source groupには、ビルド済みの場合は
+LCBININTのnative batched FFIと既存warm-start cacheを使い、未ビルド時はJAX fallbackを
+使う。dynamic `s(t)` と通常`auto`への昇格は次段階で、
 詳細は計画書の実装状況を参照する。
 
 ## 2026-09-08 API境界の追加確定
