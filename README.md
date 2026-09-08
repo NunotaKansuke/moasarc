@@ -222,17 +222,21 @@ model = moasarc.BayesModel(event=event, microlensing=microlensing)
 
 `microlensing=` is required on every `BayesModel`; there is no implicit static
 model. This keeps the lens/source and higher-order choices visible at the
-Bayesian-model boundary. The switches are validated and retained by
-`MicrolensModel`, but the currently migrated native adapters still support
-only static binary-lens/single-source execution. A prediction or compilation
-with a non-static configuration therefore raises an explicit
-`NotImplementedError` instead of silently dropping the requested effect.
+Bayesian-model boundary. The batch adapters support binary-lens/single-source
+annual/ground/space parallax, circular/Kepler lens orbits and all four declared
+xallarap modes. MOASARC prepares observer geometry and differentiates the
+physical trajectory; the engines only compute magnification and its geometry
+Jacobian. Unsupported lens/source combinations and higher effects with legacy
+execution raise explicitly instead of silently dropping an effect.
 
 The effect coefficients themselves remain Bayesian parameters declared with
 `model.prior(...)`; the physical model only defines how they are interpreted.
-The calculation engine can combine these settings once the corresponding
-adapter is migrated. For now, the built-in engines still reject non-static
-effects explicitly.
+Supply every active coefficient, plus `Event.sky` and fixed observation times
+for parallax. See [the geometry boundary and parameter table](docs/ecosystem/geometry-bridge.md)
+for units, preparation, cache lifetime and remaining limitations. Engine choice
+is still just `engine="vbm"` or `engine="lcbinint"`; no user cache management is
+needed. Prepared parallax supports physical-parameter derivatives, not time or
+ephemeris derivatives.
 
 The microlensing model can be used through the Bayesian model before any
 likelihood is configured:
@@ -319,9 +323,9 @@ The new branch contains the HMC compiler, automatic scalar support charts,
 MB21333-compatible parallax charts, gradient checks, NumPyro execution,
 diagnostics, divergence-triggered retries, finite-source magnification,
 Gaussian multi-dataset photometry, and the Galactic-prior model hook. The
-current engine adapters intentionally start with static binary-lens/single-
-source curves. Annual parallax, circular-LOM, source-magnified common SHO-GP,
-and the concrete GAPMOE provider remain the next slices.
+batch adapters now connect MOASARC-owned higher-order binary-lens/single-source
+geometry to both engines. Other lens/source multiplicities, source-magnified
+common SHO-GP and the concrete GAPMOE provider remain separate slices.
 
 The complete pre-refresh implementation is preserved on the
 `legacy-pre-hmc-refresh` branch.

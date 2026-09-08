@@ -176,6 +176,7 @@ class MicrolensModel:
         """Build one frozen magnification curve for each observed dataset."""
 
         from .engines import Engine
+        from ._geometry import PreparedGeometry
 
         datasets = _datasets(data)
         selected = engine if isinstance(engine, Engine) else Engine(engine)
@@ -196,11 +197,13 @@ class MicrolensModel:
         for dataset in datasets:
             profile = dataset.limb_darkening or LimbDarkening.none()
             controls = configurations[dataset.name]
-            key = (profile, controls)
+            key = (profile, controls, dataset.name if self.parallax else None)
             curve = prepared.get(key)
             if curve is None:
                 curve = selected.curve(limb_darkening=profile, microlensing=self,
-                                       numerics=controls)
+                                       numerics=controls,
+                                       _geometry=PreparedGeometry(self, times=dataset.time,
+                                           sky=getattr(data, 'sky', None), site=dataset.site))
                 # Batch adapters are immutable apart from JAX's compilation
                 # cache. Do not share stateful legacy curve instances.
                 if hasattr(curve, "configuration"):

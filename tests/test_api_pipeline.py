@@ -194,8 +194,7 @@ def test_public_example_keeps_higher_order_configuration_explicit():
     assert model.microlensing.terrestrial is True
     assert model.microlensing.orbital_motion == "circular"
     assert model.microlensing.xallarap == "circular_elements"
-    with pytest.raises(NotImplementedError, match="parallax=True"):
-        model.engine_diagnostics()
+    assert model.engine_diagnostics()['datasets']['I']['geometry']['owner'] == 'moasarc'
 
 
 def test_adaptive_prediction_route_is_not_a_fixed_likelihood():

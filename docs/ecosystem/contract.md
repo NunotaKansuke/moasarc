@@ -1,5 +1,14 @@
 # M1 technical contract
 
+## Higher-order geometry extension — 2026-09-08
+
+The static M1 ABI below remains compatible. The public batch adapters now
+compose MOASARC-owned trajectories/parallax/orbits/xallarap with that native
+geometry boundary. See [geometry-bridge.md](geometry-bridge.md) for the current
+ownership, parameter, preparation and cache contract. Engines receive geometry
+only; physical derivatives are chained in MOASARC. This extension is tested as
+an API/derivative connection, not a new global numerical-acceptance campaign.
+
 ## Current acceptance scope — user amendment, 2026-09-08
 
 Public wiring implementation: ordinary `Numerics` finite/point settings now
@@ -44,8 +53,9 @@ square-root limb darkening uses lcbinint's algebraic-boundary route.
 The public Bayesian boundary nevertheless requires an explicit
 `microlensing=MicrolensModel(...)` on every `BayesModel`. Higher-order switches
 are validated and retained in that object so the requested physical
-configuration is visible; an M1 adapter rejects unsupported non-static
-execution rather than silently replacing it with the static model.
+configuration is visible. This historical static M1 scope is extended by the
+MOASARC-owned geometry bridge above; the public batch route now supports those
+effects. Legacy execution still rejects them rather than dropping them.
 
 The contract was checked against the real call sites at MOASARC commit
 `b8f985dfa87bbbb19394526044cfc88593ed392e`, autodiff-vbm commit

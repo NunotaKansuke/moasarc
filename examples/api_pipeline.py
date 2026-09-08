@@ -41,13 +41,7 @@ def build_model():
 
 
 def build_higher_order_configuration():
-    """Build the explicit higher-order configuration boundary example.
-
-    ``MicrolensModel`` validates and preserves these switches even though the
-    currently migrated native adapters still reject non-static execution.
-    Keeping the declaration here makes the intended future API concrete while
-    avoiding a silent static-curve fallback.
-    """
+    """Prepare MOASARC-owned geometry with both native magnification engines."""
     microlensing = moasarc.MicrolensModel(
         lens="binary",
         source="single",
@@ -55,10 +49,15 @@ def build_higher_order_configuration():
         terrestrial=True,
         orbital_motion="circular",
         xallarap="circular_elements",
-        t_ref=0.0,
+        t_ref=9500.0,
     )
+    event = moasarc.Event(sky=moasarc.SkyCoord(267., -34.))
+    for dataset in build_datasets():
+        dataset.time = dataset.time + 9500.
+        dataset.site = moasarc.Site('ground', -30., -70.)
+        event.add(dataset)
     return moasarc.BayesModel(
-        data=build_datasets(),
+        event=event,
         microlensing=microlensing,
         engine="auto",
         numerics=moasarc.Numerics(execution="batch"),
@@ -83,10 +82,12 @@ def main():
         "orbital_motion": higher_order.microlensing.orbital_motion,
         "xallarap": higher_order.microlensing.xallarap,
     })
-    try:
-        higher_order.engine_diagnostics()
-    except NotImplementedError as error:
-        print("higher-order adapter boundary:", error)
+    values = dict(PHYSICAL, t0=9500., piEN=.1, piEE=.03,
+                  g1=.001, g2=.002, g3=.003, xi_1=.01, xi_2=.02,
+                  period_xa=100., inc_xa=.4, peri_xa=.2)
+    for name, result in higher_order.predict(values, diagnostics=True).items():
+        assert np.isfinite(result.magnification).all()
+        print('higher-order', name, np.asarray(result.magnification))
     # When sampling is actually wanted, use model.nuts(...) on this model.
     # It reuses the same dataset adapters; no manual native/FFI wiring needed.
 

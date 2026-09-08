@@ -129,9 +129,14 @@ class BayesModel:
         from .physics import _datasets
         if self.data is None:
             raise RuntimeError("model predictions require configured Event data")
+        sky = getattr(self.data, 'sky', None)
+        sky_key = None if sky is None else (sky.ra_deg, sky.dec_deg)
+        def site_key(dataset):
+            site = dataset.site
+            return None if site is None else (site.kind, site.lat_deg, site.lon_deg, id(site.table))
         configuration = (tuple(id(value) for value in (self.data, self.engine, self.microlensing, self.numerics)),
-                         tuple((id(dataset), dataset.name, dataset.limb_darkening)
-                               for dataset in _datasets(self.data)))
+                         tuple((id(dataset), id(dataset.time), dataset.name, dataset.limb_darkening, site_key(dataset))
+                               for dataset in _datasets(self.data)), sky_key)
         if self._prepared_configuration is not None and configuration != self._prepared_configuration:
             raise RuntimeError("model data/engine/numerics changed after preparation; construct a new BayesModel so prediction and likelihood use the same configuration")
         if self._microlensing_curves is None:

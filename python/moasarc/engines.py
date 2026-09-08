@@ -315,6 +315,14 @@ class NativeM1Batch:
                                else np.full(times.shape, plan.finite_mask == "all_true", bool), dtype=bool)
         x, y, s, q, rho, *_ = _trajectory(physical, times)
         separation = jnp.broadcast_to(s, times.shape)
+        return NativeM1Batch._run_geometry(engine, (x, y, rho, q, separation), mask, plan, jacobian=jacobian)
+
+    @staticmethod
+    def _run_geometry(engine, geometry, mask, plan, *, jacobian):
+        """Internal geometry-only ABI; no orbital parameters cross this boundary."""
+        import jax.numpy as jnp
+        x, y, rho, q, separation = geometry
+        times = x  # shape only
         if engine == "vbm":
             from autodiff_vbm import _kernel
             native = _kernel.native_value_jacobian_f64_v1 if jacobian else _kernel.native_forward_f64_v1
@@ -514,17 +522,20 @@ class Engine:
             )
         return selected
 
-    def curve(self, *, limb_darkening=None, microlensing=None, numerics=None):
+    def curve(self, *, limb_darkening=None, microlensing=None, numerics=None, _geometry=None):
         limb_darkening = limb_darkening or LimbDarkening.none()
         microlensing = microlensing or MicrolensModel()
         numerics = Numerics() if numerics is None else numerics
         if not isinstance(numerics, Numerics):
             raise TypeError("numerics must be a Numerics instance")
         selected = self.resolve(limb_darkening)
-        _require_static_binary_single(microlensing, selected)
         prototype = _public_plan(numerics, limb_darkening)
         if prototype is not None:
-            return _BatchCurve(selected, _resolve_plan(selected, prototype))
+            if _geometry is None:
+                from ._geometry import PreparedGeometry
+                _geometry = PreparedGeometry(microlensing)
+            return _BatchCurve(selected, _resolve_plan(selected, prototype), _geometry)
+        _require_static_binary_single(microlensing, selected)
         if selected == "vbm" and (set(numerics._engine_options()) - {"tol", "reltol"}):
             raise ValueError("lcbinint-only controls cannot configure vbm; use dataset-specific numerics")
         if selected == "lcbinint" and (numerics.finite_source == "point" or numerics.grad_tol is not None):
@@ -581,32 +592,61 @@ def _public_plan(numerics, limb_darkening):
 class _BatchCurve:
     """One resolved dataset adapter and reusable compiled value/JVP target."""
 
-    def __init__(self, engine, plan):
+    def __init__(self, engine, plan, geometry=None):
         import jax
+        import jax.numpy as jnp
+        from ._geometry import PreparedGeometry
+        from .physics import MicrolensModel
         self.name, self._plan = engine, plan
+        self.geometry = geometry or PreparedGeometry(MicrolensModel())
+        mask_spec = plan.finite_mask
+        def mask_for(x):
+            return jnp.asarray(mask_spec if not isinstance(mask_spec, str)
+                               else jnp.full(x.shape, mask_spec == "all_true", dtype=bool))
+        def native(g, jacobian):
+            return NativeM1Batch._run_geometry(engine, g, mask_for(g[0]), plan, jacobian=jacobian)
+        @jax.custom_jvp
+        def value_geometry(x, y, rho, q, s):
+            return native((x, y, rho, q, s), False).A
+        @value_geometry.defjvp
+        def geometry_jvp(primals, tangents):
+            result = native(primals, True)
+            tangent = sum(result.J_geom[:, i] * tangents[i] for i in range(5))
+            return result.A, tangent
         def evaluate(times, *theta):
-            return _CompiledM1Curve(engine, dict(zip(_PHYSICAL_ORDER, theta)), times, plan).value()
+            return value_geometry(*self.geometry.evaluate(times, *theta))
         self._evaluate = jax.jit(evaluate)
+        def diagnostic(times, *theta):
+            result = native(self.geometry.evaluate(times, *theta), False)
+            return (result.A, result.status, result.method, result.value_error,
+                    result.gradient_error, result.fallback_used)
+        self._diagnostic = jax.jit(diagnostic)
 
     def magnification(self, times, values):
         import jax.numpy as jnp
+        _require_cpu_x64()
         _eager_validate_physical(values)
         if not _is_tracer(times):
             self._plan.validate_inputs(times)
-        return self._evaluate(jnp.asarray(times, dtype=jnp.float64), *_physical_array(values))
+        return self._evaluate(jnp.asarray(times, dtype=jnp.float64), *self.geometry.pack(values))
 
     def configuration(self):
         # No magnification solve and no disk/provenance scan here.
         return {"engine": self.name, "execution": "batch", "plan": self._plan.identity(),
                 "plan_hash": self._plan.plan_hash(), "strict": self._plan.strict,
-                "warn_on_uncertified": self._plan.warn_on_uncertified}
+                "warn_on_uncertified": self._plan.warn_on_uncertified,
+                "geometry": self.geometry.metadata()}
 
     def evaluate_with_diagnostics(self, times, values):
-        result = NativeM1Batch.forward_f64_v1(self.name, values, times, self._plan)
-        return result.A, {"engine": self.name, "status": result.status,
-                          "method": result.method, "value_error": result.value_error,
-                          "gradient_error": result.gradient_error,
-                          "fallback_used": result.fallback_used, "metadata": result.metadata}
+        import jax.numpy as jnp
+        _require_cpu_x64()
+        _eager_validate_physical(values)
+        self._plan.validate_inputs(times)
+        A, status, method, ve, ge, fallback = self._diagnostic(
+            jnp.asarray(times, dtype=jnp.float64), *self.geometry.pack(values))
+        return A, {"engine": self.name, "status": status, "method": method,
+                   "value_error": ve, "gradient_error": ge, "fallback_used": fallback,
+                   "metadata": self.configuration()}
 
 
 def _import_backend(module_name):

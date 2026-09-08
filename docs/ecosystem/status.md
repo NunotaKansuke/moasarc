@@ -1,6 +1,37 @@
 # Ecosystem execution status
 
-## Latest: explicit microlensing boundary and higher-order configuration — 2026-09-08
+## Latest: owned geometry and engine workspace connection — 2026-09-08
+
+The high-order batch connection is implemented. MOASARC owns trajectories,
+annual/ground/space observer projections, circular/Kepler lens orbits, four
+xallarap modes and the physical chain rule. Engines receive only geometry and
+fixed integration controls. Observer work is prepared once, repeated geometry
+is JIT compiled, and value/JVP requires one native Jacobian call per dataset.
+No extra user-facing cache or geometry API is required.
+
+LCBININT runtime `b3661c3` retains a worker-local magnifier and up to 1,024 exact
+geometry/Jacobian results per worker. The current critical-event route bypasses
+its older caustic cache; exact-result hits are not approximate warm starts or a
+claim of faster changing-parameter HMC. Reset, changed keys and concurrent
+workers are tested. VBM needs no ABI change; its existing geometry FFI is used.
+
+Final MOASARC suite: **152 passed** in 60.92 s. LCBININT native batch suite:
+**18 passed** in 3.25 s. The runnable two-band example passes, and a wheel build
+verifies the bundled ephemeris hash. Tests include native geometry agreement,
+all active parameter gradients through both engines at two FD steps, high-e
+Kepler residuals, zero-rate/zero-amplitude derivatives and prepared-data guards.
+Historical build fixtures are preserved; the new native fingerprint is an
+additional runtime record, not an overwritten E04 result.
+
+See [the geometry contract](geometry-bridge.md) and
+`artifacts/geometry-bridge-20260908/` for reproducible timing and provenance.
+Binary-lens/single-source batch physics is connected; other multiplicities,
+GP/Student-t and critical-event continuation/multiband-moment reuse remain
+separate extensions. Prepared parallax differentiates physical parameters,
+not observation times or ephemerides. No new HMC or global numerical-acceptance
+campaign was run. All work is local and single-agent; originals are preserved.
+
+## Previous: explicit microlensing boundary and higher-order configuration — 2026-09-08
 
 MOASARC commit `48dde4d` now requires every `BayesModel` to receive an
 explicit `microlensing=MicrolensModel(...)`; the constructor no longer creates

@@ -49,7 +49,7 @@ def test_microlensing_model_collects_all_effect_configuration():
     assert model.microlensing is microlensing
     assert not hasattr(moasarc, "Model")
     assert hasattr(moasarc, "MicrolensModel")
-    with pytest.raises(NotImplementedError, match="parallax=True"):
+    with pytest.raises(ValueError, match="Event.sky"):
         model.predict(PARAMETERS)
 
 

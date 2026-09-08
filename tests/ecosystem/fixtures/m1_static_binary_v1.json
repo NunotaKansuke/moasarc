@@ -83,6 +83,15 @@
       "native_sha256": "f764cb824aa9c76fa6044fc7ba342ab1aab4e753b907540fa5cf9cf3b65687be",
       "native_build_id": "761dc1150a9aaa09c7b50aff220679071270c35e"
     },
+    "lcbinint_geometry_runtime": {
+      "source_commit": "b3661c31abe7e966264e5930180a92983dea457d",
+      "first_parent": "810f39e22cba47f3aab4e92f3f66be114c3a740e",
+      "refinement_policy_id": "algebraic-critical-events-v2",
+      "native_path": "/rogue1_8/nunota/moasarc-ecosystem/envs/integration/lib/python3.10/site-packages/lcbinint/_lcbinint.cpython-310-x86_64-linux-gnu.so",
+      "native_sha256": "feb89a833f40cb0446b1ab9c5a93f96985b91f4d4720e346abcf2911aac22372",
+      "native_build_id": "f84e9a814666f9e19a622b18601271f178f5101d",
+      "note": "Bounded exact geometry cache and worker magnifier; E04 historical record unchanged."
+    },
     "lcbinint_e04_runtime": {
       "source_commit": "810f39e22cba47f3aab4e92f3f66be114c3a740e",
       "first_parent": "5c166927d3bb611eaedb656ba976f07deeefd14e",

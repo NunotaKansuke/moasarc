@@ -11,10 +11,12 @@
 `xallarap`、`t_ref` は設定オブジェクトにまとめ、README と
 `examples/api_pipeline.py` で宣言例を示す。
 
-この段階で高次効果の数値アダプタまで実装済みとは扱わない。現在の native
-adapter が実行できるのは static binary-lens/single-source であり、非静的な
-設定を予測・compileへ渡した場合は `NotImplementedError` で理由を返す。
-静的へ黙ってフォールバックせず、設定契約と数値実装の受入を分離する。
+追加実装で、binary-lens/single-sourceの視差・地上／宇宙観測点補正・
+円／Kepler軌道・4種類のxallarapを両engineのbatch経路へ接続した。
+軌道・幾何・その微分はMOASARCが所有し、nativeは幾何から増光率と
+幾何Jacobianだけを返す。天体暦は準備時、native workspaceはengine内部で
+保持する。仕様・係数・制約は [geometry bridge](geometry-bridge.md) に集約。
+legacy実行と他のlens/source構成は、未対応設定を明示的に拒否する。
 
 ## 実装済み — APIパイプライン
 
@@ -43,9 +45,9 @@ batch adapterとJITキャッシュも共有する。状態を持つ旧adapterは
 診断による二重計算の不在、設定競合、同一adapterの共有、利用例を検査する。
 速度倍率や全領域の性能を主張するベンチマークではない。
 
-残る拡張は、宣言済みの視差・軌道運動・xallarap等を実際に計算する
-adapter対応、Student-t/GP尤度など。今回の設定境界と静的二重レンズAPI接続
-とは別タスクであり、未実装を成功扱いしない。
+残る拡張は、他のlens/source構成、Student-t/GP尤度、critical-eventの
+近接入力間の継続計算、多band moment共有など。今回のexact-result cacheと
+同一視せず、未実装を成功扱いしない。
 
 ## 立ち位置と今回の完了条件
 
@@ -105,7 +107,9 @@ adapter対応、Student-t/GP尤度など。今回の設定境界と静的二重�
 ## 今は実行しない
 
 長いHMCと収束調整、広範なparameter recovery、精密参照の収束走査、
-カウスティック全領域の網羅、積分器の高速化、再利用・新サンプラー研究。
+カウスティック全領域の網羅、積分器アルゴリズム・新サンプラー研究。
+ユーザーが追加指示した接続部分の高速化（準備の再利用、幾何JIT、
+native workspace/cacheとその小規模実測）は今回の実装範囲に含む。
 既に保存した未収束・接触点・旧経路の制約は残すが、API作業の阻害条件にしない。
 接続中に明白な不具合が再現した場合のみ、最小の再現例で修正する。
 

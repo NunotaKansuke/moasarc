@@ -46,6 +46,16 @@ All microlensing configuration stays in one object, using the LCBINT-style
 ordinary `BayesModel` parameters and priors; the physical model does not
 own their Bayesian declarations.
 
+On the batch route, MOASARC's internal `PreparedGeometry` owns all trajectories,
+observer projections and physical derivatives. Fixed ephemeris/observer work
+is prepared once. A compiled parameter-to-geometry map feeds `(x,y,rho,q,s)` to
+either engine, whose five-column Jacobian is chained by JAX in the same target.
+The native engines own integration workspaces/caches, not event geometry.
+LCBININT retains a worker-local magnifier and bounded exact-result cache;
+changing engines requires no change to physical model arguments. See the
+[geometry bridge contract](ecosystem/geometry-bridge.md) for supported effects,
+parameter conventions, cache invalidation and the fixed-observation-time limit.
+
 Photometric calibration already present in `LightCurveData` (`k` and `emin`)
 stays in the data layer. Latent source/blend fluxes and conditional Bayesian
 quantities such as `theta_star` are configured on `BayesModel` through

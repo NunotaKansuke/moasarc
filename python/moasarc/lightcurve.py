@@ -84,7 +84,9 @@ class LightCurveLikelihood:
 
     @property
     def required_parameters(self):
-        physical = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
+        base = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
+        physical = tuple(dict.fromkeys(name for term in self._terms
+            for name in getattr(getattr(term.curve, 'geometry', None), 'names', base)))
         return (
             physical
             + self.required_flux_parameters

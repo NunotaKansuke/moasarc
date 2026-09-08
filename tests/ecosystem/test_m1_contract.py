@@ -895,11 +895,12 @@ def test_runtime_source_and_native_build_provenance():
     import lcbinint._lcbinint as lcbinint_native
 
     provenance = FIXTURE["provenance"]
-    expected_lcbinint_build = os.environ.get("E01_EXPECT_LCBININT_BUILD", "lcbinint_e04_runtime")
+    expected_lcbinint_build = os.environ.get("E01_EXPECT_LCBININT_BUILD", "lcbinint_geometry_runtime")
     assert expected_lcbinint_build in {
         "lcbinint_contract_base",
         "lcbinint_e02_runtime",
         "lcbinint_e04_runtime",
+        "lcbinint_geometry_runtime",
     }
 
     autodiff_path = Path(autodiff_native.__file__).resolve()

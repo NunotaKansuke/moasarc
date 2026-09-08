@@ -24,5 +24,8 @@ package-dir = {"" = "python"}
 [tool.setuptools.packages.find]
 where = ["python"]
 
+[tool.setuptools.package-data]
+moasarc = ["data/*.txt"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
