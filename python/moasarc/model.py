@@ -115,6 +115,7 @@ class BayesModel:
         self._likelihood_configured = False
         self._microlensing_curves = None
         self._prepared_configuration = None
+        self._preparation_reports = {}
         self._galactic_prior_term = None
         self._theta_star_configured = False
         self._theta_star_provider_owned = False
@@ -157,6 +158,32 @@ class BayesModel:
             curves=self._microlensing_terms(),
             diagnostics=diagnostics,
         )
+
+    def prepare(self, values):
+        """Prepare engine-owned curve plans for concrete physical values.
+
+        The operation is explicit so ordinary predictions never pay route
+        calibration cost. Curves configured with ``execution='prepared'``
+        retain the resulting plan for both prediction and likelihood calls;
+        other execution policies return a cheap ``not_requested`` report.
+        """
+
+        if not isinstance(values, Mapping):
+            raise TypeError("preparation values must be a mapping")
+        if self._microlensing_curves is None:
+            if self.data is None:
+                return {}
+            terms = self._microlensing_terms()
+        else:
+            terms = self._microlensing_curves
+        reports = {}
+        for term in terms:
+            prepare = getattr(term.curve, "prepare", None)
+            if prepare is None:
+                continue
+            reports[term.data.name] = prepare(values, times=term.data.time)
+        self._preparation_reports = reports
+        return dict(reports)
 
     def photometry(
         self,

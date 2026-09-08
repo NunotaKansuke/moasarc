@@ -18,6 +18,7 @@ from .parameterization import (
     ParameterizationPlan,
 )
 from .physics import LimbDarkening, MicrolensModel, Numerics
+from ._preparation import PreparationReport
 from .stellar import StellarModel
 from .dist import CmdFluxSupport, Flat, LogFlat, LogNormal, LogUniform, Normal, Prior, Uniform
 from .target import CompiledTarget, GradientCheck
@@ -46,6 +47,7 @@ __all__ = [
     "BayesModel",
     "Normal",
     "Numerics",
+    "PreparationReport",
     "ParameterizationConfig",
     "ParameterizationPlan",
     "Prior",

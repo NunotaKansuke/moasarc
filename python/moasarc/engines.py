@@ -531,10 +531,23 @@ class Engine:
         selected = self.resolve(limb_darkening)
         prototype = _public_plan(numerics, limb_darkening)
         if prototype is not None:
+            if selected == "vbm" and (
+                set(numerics._engine_options()) - {"tol", "reltol"}
+            ):
+                raise ValueError(
+                    "lcbinint-only controls cannot configure vbm; use "
+                    "dataset-specific numerics"
+                )
             if _geometry is None:
                 from ._geometry import PreparedGeometry
                 _geometry = PreparedGeometry(microlensing)
-            return _BatchCurve(selected, _resolve_plan(selected, prototype), _geometry)
+            return _BatchCurve(
+                selected,
+                _resolve_plan(selected, prototype),
+                _geometry,
+                preparation_policy=numerics.execution,
+                preparation_options=numerics,
+            )
         _require_static_binary_single(microlensing, selected)
         if selected == "vbm" and (set(numerics._engine_options()) - {"tol", "reltol"}):
             raise ValueError("lcbinint-only controls cannot configure vbm; use dataset-specific numerics")
@@ -557,6 +570,7 @@ class Engine:
 def _public_plan(numerics, limb_darkening):
     """Resolve public controls once, never silently discard conflicting options."""
     legacy_options = set(numerics._engine_options()) - {"tol", "reltol"}
+    preparing = numerics.execution == "prepared"
     legacy = numerics.execution == "legacy" or (
         numerics.execution == "auto" and numerics.evaluation_plan is None
         and (legacy_options or numerics.finite_source == "adaptive"))
@@ -566,11 +580,13 @@ def _public_plan(numerics, limb_darkening):
         if numerics.strict is not None or numerics.warn_on_uncertified is not None:
             raise ValueError("strict/warn_on_uncertified require execution='batch'")
         return None
-    if legacy_options:
+    if legacy_options and not preparing:
         raise ValueError("legacy-only numerical options cannot configure batch execution: "
                          + ", ".join(sorted(legacy_options)))
     if numerics.finite_source == "adaptive":
-        raise ValueError("batch execution requires a fixed finite/point mask, not 'adaptive'")
+        raise ValueError(
+            "batch/prepared execution requires a fixed finite/point mask, not 'adaptive'"
+        )
     overrides = {"value_atol": numerics.tol, "value_rtol": numerics.reltol,
                  "gradient_atol": numerics.grad_tol, "strict": numerics.strict,
                  "warn_on_uncertified": numerics.warn_on_uncertified}
@@ -592,30 +608,63 @@ def _public_plan(numerics, limb_darkening):
 class _BatchCurve:
     """One resolved dataset adapter and reusable compiled value/JVP target."""
 
-    def __init__(self, engine, plan, geometry=None):
+    def __init__(
+        self,
+        engine,
+        plan,
+        geometry=None,
+        *,
+        preparation_policy="batch",
+        preparation_options=None,
+    ):
         import jax
         import jax.numpy as jnp
         from ._geometry import PreparedGeometry
         from .physics import MicrolensModel
+        from ._preparation import no_op_report
+
         self.name, self._plan = engine, plan
         self.geometry = geometry or PreparedGeometry(MicrolensModel())
+        self._preparation_policy = preparation_policy
+        self._preparation_options = preparation_options
+        self._prepared_plan = None
+        self._preparation_report = no_op_report(
+            engine,
+            preparation_policy,
+            status="not_requested" if preparation_policy != "prepared" else "pending",
+        )
+        self._preparation_calls = 0
+        self._prepared_geometry = None
         mask_spec = plan.finite_mask
+
         def mask_for(x):
             return jnp.asarray(mask_spec if not isinstance(mask_spec, str)
                                else jnp.full(x.shape, mask_spec == "all_true", dtype=bool))
+
         def native(g, jacobian):
             return NativeM1Batch._run_geometry(engine, g, mask_for(g[0]), plan, jacobian=jacobian)
+
         @jax.custom_jvp
         def value_geometry(x, y, rho, q, s):
             return native((x, y, rho, q, s), False).A
+
         @value_geometry.defjvp
         def geometry_jvp(primals, tangents):
             result = native(primals, True)
             tangent = sum(result.J_geom[:, i] * tangents[i] for i in range(5))
             return result.A, tangent
-        def evaluate(times, *theta):
-            return value_geometry(*self.geometry.evaluate(times, *theta))
-        self._evaluate = jax.jit(evaluate)
+
+        self._value_geometry = value_geometry
+
+        def install(value_function):
+            def evaluate(times, *theta):
+                return value_function(*self.geometry.evaluate(times, *theta))
+
+            self._evaluate = jax.jit(evaluate)
+
+        self._install = install
+        install(value_geometry)
+
         def diagnostic(times, *theta):
             result = native(self.geometry.evaluate(times, *theta), False)
             return (result.A, result.status, result.method, result.value_error,
@@ -628,13 +677,242 @@ class _BatchCurve:
         _eager_validate_physical(values)
         if not _is_tracer(times):
             self._plan.validate_inputs(times)
+            self._maybe_warn_preparation_drift(times, values)
         return self._evaluate(jnp.asarray(times, dtype=jnp.float64), *self.geometry.pack(values))
+
+    def prepare(self, values, *, times=None, force=False):
+        """Prepare an engine-owned route for the supplied initial geometry.
+
+        This is an explicit operation.  Ordinary ``auto``/``batch`` curves do
+        not pay calibration cost, while ``execution='prepared'`` curves are
+        prepared by :class:`CompiledTarget` before its JAX target is built.
+        """
+
+        import jax
+        import jax.numpy as jnp
+        from ._preparation import (
+            _as_geometry_arrays,
+            _geometry_fingerprint,
+            no_op_report,
+            prepare_lcbinint_geometry,
+        )
+
+        if self._preparation_policy != "prepared" and not force:
+            return self._preparation_report
+        if times is None:
+            times = self.geometry.times
+        if times is None:
+            self._preparation_report = no_op_report(
+                self.name,
+                self._preparation_policy,
+                status="unsupported",
+                reason="preparation needs the fixed dataset time array",
+            )
+            return self._preparation_report
+        self._plan.validate_inputs(times)
+        self._preparation_calls += 1
+        theta = self.geometry.pack(values)
+        geometry = self.geometry.evaluate(
+            jnp.asarray(times, dtype=jnp.float64), *theta
+        )
+        try:
+            arrays = _as_geometry_arrays(geometry)
+        except Exception as error:
+            self._preparation_report = no_op_report(
+                self.name,
+                self._preparation_policy,
+                status="rejected",
+                reason=str(error),
+            )
+            return self._preparation_report
+        fingerprint = _geometry_fingerprint(
+            arrays[0], arrays[1], arrays[4], arrays[3], arrays[2]
+        )
+        if (
+            not force
+            and self._prepared_plan is not None
+            and self._prepared_plan.geometry_fingerprint == fingerprint
+        ):
+            from dataclasses import replace
+
+            self._preparation_report = replace(
+                self._preparation_report,
+                reused=True,
+                calls=self._preparation_calls,
+            )
+            return self._preparation_report
+
+        if self.name == "vbm":
+            # VBM has no separate route planner in the integration ABI.  A
+            # requested preparation still primes the exact curve executable,
+            # but it never pretends to own an LCBININT-style route plan.
+            self._evaluate(
+                jnp.asarray(times, dtype=jnp.float64), *theta
+            ).block_until_ready()
+            from ._preparation import PreparationReport
+
+            self._preparation_report = PreparationReport(
+                self.name,
+                self._preparation_policy,
+                "jit_only",
+                None,
+                elapsed_seconds=0.0,
+                calls=self._preparation_calls,
+                geometry_fingerprint=fingerprint,
+                reason="VBM has no geometry-independent route calibration ABI",
+            )
+            self._prepared_geometry = arrays
+            return self._preparation_report
+
+        if self.name != "lcbinint":
+            self._preparation_report = no_op_report(
+                self.name,
+                self._preparation_policy,
+                status="not_applicable",
+            )
+            return self._preparation_report
+
+        prepared, report = prepare_lcbinint_geometry(
+            geometry=arrays,
+            plan=self._plan,
+            options=self._preparation_options,
+            baseline=lambda x, y, rho, q, s: self._value_geometry(
+                x,
+                y,
+                rho,
+                q,
+                jnp.broadcast_to(s, x.shape),
+            ),
+            policy=self._preparation_policy,
+        )
+        from dataclasses import replace
+
+        self._preparation_report = replace(
+            report, calls=self._preparation_calls
+        )
+        if prepared is None:
+            self._prepared_plan = None
+            self._prepared_geometry = None
+            return self._preparation_report
+
+        plan = prepared
+        c, d = self._plan.fixed_limb_darkening
+
+        @jax.custom_jvp
+        def prepared_geometry(x, y, rho, q, s):
+            current = self._value_geometry(x, y, rho, q, s)
+            planned = plan.function(
+                x,
+                y,
+                s[0],
+                q,
+                rho,
+                jnp.asarray(c, dtype=jnp.float64),
+                jnp.asarray(d, dtype=jnp.float64),
+            )
+            return jnp.where(planned.support_valid, planned.magnification, current)
+
+        @prepared_geometry.defjvp
+        def prepared_geometry_jvp(primals, tangents):
+            current_value, current_tangent = jax.jvp(
+                self._value_geometry, primals, tangents
+            )
+
+            def planned_value(x, y, rho, q, s):
+                return plan.function(
+                    x,
+                    y,
+                    s[0],
+                    q,
+                    rho,
+                    jnp.asarray(c, dtype=jnp.float64),
+                    jnp.asarray(d, dtype=jnp.float64),
+                ).magnification
+
+            planned_primal, planned_tangent = jax.jvp(
+                planned_value, primals, tangents
+            )
+            planned_result = plan.function(
+                primals[0],
+                primals[1],
+                primals[4][0],
+                primals[3],
+                primals[2],
+                jnp.asarray(c, dtype=jnp.float64),
+                jnp.asarray(d, dtype=jnp.float64),
+            )
+            use_planned = planned_result.support_valid
+            return (
+                jnp.where(use_planned, planned_primal, current_value),
+                jnp.where(use_planned, planned_tangent, current_tangent),
+            )
+
+        self._prepared_plan = plan
+        self._prepared_geometry = arrays
+        self._install(prepared_geometry)
+        return self._preparation_report
+
+    @property
+    def preparation_report(self):
+        return self._preparation_report
+
+    def preparation_drift(self, values, *, times=None):
+        """Return a lightweight concrete drift report for an installed plan."""
+
+        if self._prepared_plan is None:
+            return {"available": False, "changed": False, "reason": "no prepared plan"}
+        if times is None:
+            times = self.geometry.times
+        if times is None:
+            return {"available": False, "changed": False, "reason": "times unavailable"}
+        import jax.numpy as jnp
+        from ._preparation import _as_geometry_arrays, _geometry_fingerprint
+
+        geometry = self.geometry.evaluate(
+            jnp.asarray(times, dtype=jnp.float64), *self.geometry.pack(values)
+        )
+        arrays = _as_geometry_arrays(geometry)
+        fingerprint = _geometry_fingerprint(
+            arrays[0], arrays[1], arrays[4], arrays[3], arrays[2]
+        )
+        return {
+            "available": True,
+            "changed": fingerprint != self._prepared_plan.geometry_fingerprint,
+            "geometry_fingerprint": fingerprint,
+            "plan_id": self._preparation_report.plan_id,
+        }
+
+    def _maybe_warn_preparation_drift(self, times, values):
+        import warnings
+
+        if not (
+            self._prepared_plan is not None
+            and self._preparation_options is not None
+            and getattr(self._preparation_options, "warn_on_preparation_drift", False)
+        ):
+            return
+        if any(_is_tracer(value) for value in values.values()):
+            return
+        report = self.preparation_drift(values, times=times)
+        if report.get("changed"):
+            warnings.warn(
+                "prepared engine route is being evaluated at geometry different "
+                "from its calibration snapshot; call curve.prepare() at a new "
+                "compile boundary to recalibrate",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
     def configuration(self):
         # No magnification solve and no disk/provenance scan here.
-        return {"engine": self.name, "execution": "batch", "plan": self._plan.identity(),
+        execution = (
+            "prepared" if self._preparation_policy == "prepared" else "batch"
+        )
+        return {"engine": self.name, "execution": execution,
+                "plan": self._plan.identity(),
                 "plan_hash": self._plan.plan_hash(), "strict": self._plan.strict,
                 "warn_on_uncertified": self._plan.warn_on_uncertified,
+                "preparation": self._preparation_report.as_dict(),
                 "geometry": self.geometry.metadata()}
 
     def evaluate_with_diagnostics(self, times, values):
@@ -646,6 +924,7 @@ class _BatchCurve:
             jnp.asarray(times, dtype=jnp.float64), *self.geometry.pack(values))
         return A, {"engine": self.name, "status": status, "method": method,
                    "value_error": ve, "gradient_error": ge, "fallback_used": fallback,
+                   "preparation": self._preparation_report.as_dict(),
                    "metadata": self.configuration()}
 
 

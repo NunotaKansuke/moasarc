@@ -129,6 +129,17 @@ applied to VBM: use per-dataset settings when mixing engines. Adaptive source
 selection is prediction-only, not a fixed likelihood target. No runtime
 failure causes a silent switch to another engine or numerical method.
 
+For repeated static-binary evaluations, opt into the engine preparation route
+with `Numerics(execution="prepared")` (the `"warmup"` spelling is accepted as
+an alias). `BayesModel.compile(initial_values=...)` or `model.prepare(values)`
+calibrates one LCBININT route plan and shares it between prediction and
+likelihood. The plan is accepted only after value and geometry-Jacobian checks;
+otherwise the report says why it was rejected and the ordinary algebraic route
+continues. VBM reports `jit_only` because its current ABI has no separate route
+calibration. Dynamic lens separation (`s(t)`) is explicitly reported as
+unsupported in this first prepared milestone; it does not silently use a
+static plan.
+
 The batch runtime is CPU/float64; enable JAX x64 before constructing models.
 The [runnable API example](examples/api_pipeline.py) demonstrates two bands,
 prediction, diagnostics and posterior compilation without starting a sampler.

@@ -40,9 +40,12 @@ class Numerics:
     ``strict`` and ``warn_on_uncertified`` default to False when unset.
     ``execution='auto'`` retains the legacy route for explicitly requested
     inverse-ray controls or adaptive prediction. ``batch`` rejects those
-    controls; ``legacy`` explicitly selects compatibility behavior. Conflicting
-    settings are rejected instead of silently ignored. An advanced
-    ``evaluation_plan`` owns its mask and must agree with other supplied fields.
+    controls; ``legacy`` explicitly selects compatibility behavior. The
+    explicit ``prepared`` (alias ``warmup``) route calibrates an engine-owned
+    fixed execution plan at compile time; unsupported plans report a no-op or
+    fallback without changing the numerical target. Conflicting settings are
+    rejected instead of silently ignored. An advanced ``evaluation_plan`` owns
+    its mask and must agree with other supplied fields.
     """
 
     tol: Optional[float] = None
@@ -64,16 +67,23 @@ class Numerics:
     execution: str = "auto"
     strict: Optional[bool] = None
     warn_on_uncertified: Optional[bool] = None
+    warn_on_preparation_drift: bool = False
 
     def __post_init__(self):
-        if self.execution not in {"auto", "batch", "legacy"}:
-            raise ValueError("execution must be 'auto', 'batch', or 'legacy'")
+        if self.execution == "warmup":
+            object.__setattr__(self, "execution", "prepared")
+        if self.execution not in {"auto", "batch", "prepared", "legacy"}:
+            raise ValueError(
+                "execution must be 'auto', 'batch', 'prepared', or 'legacy'"
+            )
         if self.evaluation_plan is not None:
             from .engines import EvaluationPlan
             object.__setattr__(self, "evaluation_plan", EvaluationPlan.coerce(self.evaluation_plan))
         for name in ("strict", "warn_on_uncertified"):
             if getattr(self, name) is not None and not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool or None")
+        if not isinstance(self.warn_on_preparation_drift, bool):
+            raise TypeError("warn_on_preparation_drift must be bool")
         for name in ("tol", "reltol", "grad_tol"):
             value = getattr(self, name)
             if value is not None and (

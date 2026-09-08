@@ -2,6 +2,15 @@
 
 2026-09-08、ユーザーの再指示により優先順位を修正。
 
+## 次の接続作業：engine固有の準備最適化
+
+ユーザーの追加指示に基づくソース調査と実装順は
+[engine-preparation-plan.md](engine-preparation-plan.md) にまとめた。
+現行geometry bridgeとexact cacheに加え、明示的な`execution="prepared"`で
+LCBININTの固定route／解像度planned実行を接続した。幾何の所有をMOASARCへ保ったまま
+engine固有計画をcurve寿命へ保持する。dynamic `s(t)` と通常`auto`への昇格は次段階で、
+詳細は計画書の実装状況を参照する。
+
 ## 2026-09-08 API境界の追加確定
 
 `BayesModel` は `microlensing=MicrolensModel(...)` を必須キーワードとする。
@@ -22,7 +31,7 @@ legacy実行と他のlens/source構成は、未対応設定を明示的に拒否
 
 以下の1〜4を既存API上で実装した。通常のfinite/point設定は両engineとも
 明示的batch経路に接続する。`Numerics.execution` は `auto`（既定）、
-`batch`、`legacy`。旧方式の設定を明示したautoは互換経路を選び、競合や
+`batch`、`prepared`（別名`warmup`）、`legacy`。旧方式の設定を明示したautoは互換経路を選び、競合や
 非対応設定は例外にする。旧wrapperとの数値targetの違いはREADMEに明記した。
 
 モデルは準備したadapterを予測と尤度で共有し、同一設定のバンド間では
@@ -43,6 +52,8 @@ batch adapterとJITキャッシュも共有する。状態を持つ旧adapterは
 有限なposterior値/勾配を確認する。自動でHMCを開始しない。
 `tests/test_api_pipeline.py` で設定解決の再利用、native forward/JVP各1回、
 診断による二重計算の不在、設定競合、同一adapterの共有、利用例を検査する。
+`tests/test_engine_preparation.py` ではprepared planのID／再利用、値・JVP gate、
+軌道` s(t) `の明示unsupported、VBMのjit-only、drift警告のopt-inを検査する。
 速度倍率や全領域の性能を主張するベンチマークではない。
 
 残る拡張は、他のlens/source構成、Student-t/GP尤度、critical-eventの

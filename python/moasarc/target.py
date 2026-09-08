@@ -178,6 +178,12 @@ class CompiledTarget:
                         )
                     effective_initial[name] = numeric
                     initialization_values[name] = numeric
+        # Engine preparation is a compile-boundary operation.  It sees the
+        # same concrete physical initial values that initialize the chart and
+        # therefore cannot be repeated independently by prediction and
+        # likelihood evaluation.  Non-prepared curves return a no-op report.
+        if getattr(model, "_microlensing_curves", None) is not None:
+            model.prepare(initialization_values)
         self._initial_values = dict(effective_initial)
         self.model = model
         self.parameterization = build_parameterization(
@@ -331,6 +337,13 @@ class CompiledTarget:
                     plans[term.data.name] = plan.identity() | {"plan_hash": plan.plan_hash()}
             if plans:
                 result["m1_evaluation_plans"] = plans
+        reports = getattr(self.model, "_preparation_reports", None)
+        if reports:
+            result["engine_preparation"] = {
+                name: report.as_dict()
+                for name, report in reports.items()
+                if hasattr(report, "as_dict")
+            }
         return result
 
 
