@@ -1,6 +1,19 @@
 # Ecosystem execution status
 
-## Latest: public API pipeline implemented — 2026-09-08
+## Latest: explicit microlensing boundary and higher-order configuration — 2026-09-08
+
+MOASARC commit `48dde4d` now requires every `BayesModel` to receive an
+explicit `microlensing=MicrolensModel(...)`; the constructor no longer creates
+an implicit static model. The runnable API example declares static and
+higher-order (`parallax`, `terrestrial`, circular orbital motion and xallarap)
+configurations. The latter is validated and preserved, then rejected by the
+current static-only adapter with an explicit `NotImplementedError`; there is no
+silent static fallback. The integration environment rerun is **124 passed** in
+29.58 s, and `examples/api_pipeline.py` produced finite values/gradients with
+status 0 for both static two-band datasets. This confirms the public boundary,
+not numerical acceptance of higher-order effects.
+
+## Previous: public API pipeline implemented — 2026-09-08
 
 Runtime commit `12db902`: full suite **122 passed, 0 failed/xfail** in 29.18 s.
 The two-band example also ran successfully with both native status arrays 0

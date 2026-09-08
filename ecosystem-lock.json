@@ -18,7 +18,7 @@
       "source_dirty": true,
       "integration_path": "/rogue1_8/nunota/moasarc-ecosystem/integration/moasarc",
       "integration_branch": "eco-system/integration",
-      "integration_commit": "12db902c07569c8eac539cb0738ead4d3fd8b2ec",
+      "integration_commit": "48dde4df4bb8ae3f2ff6f5ce3a7524308e593747",
       "integration_dirty": false,
       "source_dirty_paths": [
         "artifacts/ (untracked, preserved)"
@@ -150,10 +150,10 @@
     "m1_accepted": true,
     "acceptance_scope": "pipeline/connection smoke only, per user correction on 2026-09-08; not scientific convergence or global numerical acceptance",
     "scientific_validation_complete": false,
-    "next_work": "public static-binary API pipeline implemented; higher-order effects and GP/Student-t remain separate extensions; no automatic numerical campaign",
+    "next_work": "public static-binary API pipeline and explicit higher-order configuration boundary implemented; higher-order numerical adapters and GP/Student-t remain separate extensions; no automatic numerical campaign",
     "api_pipeline": {
       "implemented": true,
-      "source_commit": "12db902c07569c8eac539cb0738ead4d3fd8b2ec",
+      "source_commit": "48dde4df4bb8ae3f2ff6f5ce3a7524308e593747",
       "artifact": "artifacts/API-pipeline-20260908/manifest.json",
       "standard_finite_point_route": "explicit batch",
       "legacy_compatibility": "execution='legacy' or explicitly requested compatible legacy controls under auto",
@@ -161,7 +161,10 @@
       "metadata_queries_evaluate_magnification": false,
       "diagnostic_prediction_forward_calls_per_dataset": 1,
       "jvp_native_jacobian_calls_per_dataset": 1,
-      "new_numerical_algorithm_or_hmc_campaign": false
+      "new_numerical_algorithm_or_hmc_campaign": false,
+      "explicit_microlensing_required": true,
+      "higher_order_configuration_example": true,
+      "higher_order_adapter_status": "declared_and_fail_closed; static-only native adapters"
     },
     "seven_parameter_pipeline": {
       "accepted_as_pipeline_smoke": true,
@@ -177,7 +180,7 @@
       "remaining_computations": "stopped by user direction; partial references and legacy comparison preserved, not accepted"
     },
     "moasarc_tests": {
-      "passed": 122,
+      "passed": 124,
       "xfailed": 0
     },
     "vbm_explicit_contract_tests": {
