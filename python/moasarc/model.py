@@ -162,10 +162,12 @@ class BayesModel:
     def prepare(self, values):
         """Prepare engine-owned curve plans for concrete physical values.
 
-        The operation is explicit so ordinary predictions never pay route
-        calibration cost. Curves configured with ``execution='prepared'``
-        retain the resulting plan for both prediction and likelihood calls;
-        other execution policies return a cheap ``not_requested`` report.
+        The operation is explicit for ordinary uniform-source curves.  A
+        limb-darkened LCBININT curve is prepared here even under the public
+        ``batch``/``auto`` policy, because its whole-curve finite-source
+        dispatcher must be frozen before a prediction or HMC trace can run.
+        Curves configured with ``execution='prepared'`` retain the resulting
+        plan for both prediction and likelihood calls.
         """
 
         if not isinstance(values, Mapping):

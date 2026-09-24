@@ -254,8 +254,18 @@ def _resolve_plan(engine, prototype):
             "engine-m1-explicit", "engine-m1-tight-reference-v1", "algebraic-critical-events-v2"
         }:
             raise ValueError(f"unsupported lcbinint refinement policy {prototype.refinement_policy_id!r}")
-        if not getattr(native_module._jax_ir, "algebraic_critical_events_enabled", lambda: False)():
-            raise RuntimeError("lcbinint M1 requires a build with certified critical events enabled")
+        critical_events_enabled = getattr(
+            native_module._jax_ir,
+            "algebraic_critical_events_enabled",
+            lambda: False,
+        )()
+        if not critical_events_enabled and not any(
+            float(value) != 0.0 for value in prototype.fixed_limb_darkening
+        ):
+            raise RuntimeError(
+                "lcbinint uniform-source M1 requires a build with certified "
+                "critical events enabled"
+            )
         integrator, native_policy = "lcbinint-algebraic-critical-events-v2", "algebraic-critical-events-v2"
     else:
         raise ValueError("engine must be 'vbm' or 'lcbinint'")
@@ -647,7 +657,17 @@ class _BatchCurve:
         )
         self._preparation_calls = 0
         self._prepared_geometry = None
+        self._prepared_separation_is_dynamic = False
+        self._traced_finite_route_cache = {}
         mask_spec = plan.finite_mask
+        # A limb-darkened LCBININT curve must use the ordinary finite-source
+        # dispatcher even under the public ``batch``/``auto`` policy.  The
+        # algebraic critical-event ABI is only a local caustic route and is
+        # not a valid whole-curve fallback for such data.
+        self._requires_finite_route_plan = bool(
+            self.name == "lcbinint"
+            and any(float(value) != 0.0 for value in plan.fixed_limb_darkening)
+        )
 
         def mask_for(x):
             return jnp.asarray(mask_spec if not isinstance(mask_spec, str)
@@ -689,8 +709,92 @@ class _BatchCurve:
         _eager_validate_physical(values)
         if not _is_tracer(times):
             self._plan.validate_inputs(times)
+        if self._requires_finite_route_plan and self._prepared_plan is None:
+            if _is_tracer(times) or any(_is_tracer(value) for value in values.values()):
+                # A direct ``jax.grad`` call may arrive before a concrete
+                # compile boundary, so its physical parameters cannot be used
+                # to discover a native route.  Use one fixed Cartesian plan
+                # for this exceptional direct-call path; model/HMC targets
+                # always prepare the faster point/hexadecapole grouping first.
+                return self._traced_finite_route(times, values)
+            # Preserve the public direct-call signature while making the first
+            # concrete call the compile/preparation boundary.  When ``times``
+            # is itself traced, use the immutable dataset time array captured
+            # by PreparedGeometry; route discovery cannot run inside a trace.
+            preparation_times = self.geometry.times if _is_tracer(times) else times
+            self.prepare(values, times=preparation_times)
+            if self._prepared_plan is None:
+                reason = self._preparation_report.reason or "finite-source route unavailable"
+                raise RuntimeError(
+                    "linear limb-darkened lcbinint requires a finite-source "
+                    f"route plan; preparation failed: {reason}"
+                )
+        if not _is_tracer(times):
             self._maybe_warn_preparation_drift(times, values)
         return self._evaluate(jnp.asarray(times, dtype=jnp.float64), *self.geometry.pack(values))
+
+    def _traced_finite_route(self, times, values):
+        """Evaluate a fixed finite-source fallback when no concrete plan exists.
+
+        This path is only for a direct differentiable call made before an
+        explicit preparation point is available.  Its route tuple is built
+        from shape and the immutable finite mask, never from traced source
+        positions, so route discovery remains outside the JAX evaluation.
+        """
+
+        import jax.numpy as jnp
+        from lcbinint_jax import planned
+        from ._preparation import _candidate_resolution, _make_planned_function
+
+        theta = self.geometry.pack(values)
+        geometry = self.geometry.evaluate(
+            jnp.asarray(times, dtype=jnp.float64), *theta
+        )
+        x, y, rho, q, separation = geometry
+        count = int(x.shape[0])
+        mask = self._plan.finite_mask
+        if isinstance(mask, str):
+            finite_mask = np.full(count, mask == "all_true", dtype=bool)
+        else:
+            finite_mask = np.asarray(mask, dtype=bool)
+        methods = np.where(
+            finite_mask, planned.CARTESIAN, planned.POINT_SOURCE
+        )
+        resolution = _candidate_resolution(self._preparation_options, self._plan)
+        resolutions = np.where(
+            methods == planned.CARTESIAN, resolution, 0
+        )
+        key = (count, tuple(int(value) for value in methods), resolution)
+        function = self._traced_finite_route_cache.get(key)
+        if function is None:
+            c, d = self._plan.fixed_limb_darkening
+            function = _make_planned_function(
+                planned,
+                tuple(int(value) for value in methods),
+                tuple(int(value) for value in resolutions),
+                moment_mode=(
+                    "uniform" if c == 0.0 and d == 0.0
+                    else "linear" if d == 0.0
+                    else "two_coefficient"
+                ),
+                plan=self._plan,
+            )
+            self._traced_finite_route_cache[key] = function
+        c, d = self._plan.fixed_limb_darkening
+        model = getattr(self.geometry, "model", None)
+        dynamic_separation = bool(
+            model is not None and getattr(model, "orbital_motion", "static") != "static"
+        )
+        planned_separation = separation if dynamic_separation else separation[0]
+        return function(
+            x,
+            y,
+            planned_separation,
+            q,
+            rho,
+            jnp.asarray(c, dtype=jnp.float64),
+            jnp.asarray(d, dtype=jnp.float64),
+        ).magnification
 
     def prepare(self, values, *, times=None, force=False):
         """Prepare an engine-owned route for the supplied initial geometry.
@@ -709,7 +813,11 @@ class _BatchCurve:
             prepare_lcbinint_geometry,
         )
 
-        if self._preparation_policy != "prepared" and not force:
+        if (
+            self._preparation_policy != "prepared"
+            and not self._requires_finite_route_plan
+            and not force
+        ):
             return self._preparation_report
         if times is None:
             times = self.geometry.times
@@ -818,9 +926,28 @@ class _BatchCurve:
             rtol=0.0,
             atol=2.0e-13,
         )
+        self._prepared_separation_is_dynamic = prepared_separation_is_dynamic
 
         def planned_separation(s):
             return s if prepared_separation_is_dynamic else s[0]
+
+        fallback_function = plan.fallback_function
+
+        def fixed_fallback(x, y, rho, q, s):
+            if fallback_function is None:
+                # Existing uniform-source plans retain their algebraic fallback
+                # for backwards compatibility.  Limb-darkened plans always
+                # carry a finite-source fallback and never reach this branch.
+                return self._value_geometry(x, y, rho, q, s)
+            return fallback_function(
+                x,
+                y,
+                planned_separation(s),
+                q,
+                rho,
+                jnp.asarray(c, dtype=jnp.float64),
+                jnp.asarray(d, dtype=jnp.float64),
+            )
 
         @jax.custom_jvp
         def prepared_geometry(x, y, rho, q, s):
@@ -840,10 +967,15 @@ class _BatchCurve:
             # drift invalidates even one row, conservatively fall back for the
             # complete batch so the public target never returns an uncertified
             # planned value or NaN.
+            primary_valid = jnp.all(
+                planned.support_valid & jnp.isfinite(planned.magnification)
+            )
             return jax.lax.cond(
-                jnp.all(planned.support_valid),
+                primary_valid,
                 lambda _: planned.magnification,
-                lambda _: self._value_geometry(x, y, rho, q, s),
+                lambda _: fixed_fallback(x, y, rho, q, s).magnification
+                if fallback_function is not None
+                else self._value_geometry(x, y, rho, q, s),
                 operand=None,
             )
 
@@ -860,21 +992,33 @@ class _BatchCurve:
                     jnp.asarray(d, dtype=jnp.float64),
                 )
 
+            def fallback_result(x, y, rho, q, s):
+                if fallback_function is None:
+                    return self._value_geometry(x, y, rho, q, s)
+                return fixed_fallback(x, y, rho, q, s)
+
             # The planned forward and geometry Jacobian are produced by one
-            # grouped native call.  The algebraic JVP is entered only when
-            # the planned support certificate has drifted out of validity.
+            # grouped native call.  Limb-darkened curves use the precompiled
+            # finite-source fallback only when the primary support certificate
+            # has drifted out of validity; uniform curves retain their legacy
+            # algebraic fallback.
             planned_primal, planned_tangent = jax.jvp(
                 planned_result, primals, tangents
             )
-            use_planned = jnp.all(planned_primal.support_valid)
+            use_planned = jnp.all(
+                planned_primal.support_valid & jnp.isfinite(planned_primal.magnification)
+            )
 
             def planned_branch(_):
                 return planned_primal.magnification, planned_tangent.magnification
 
             def fallback_branch(_):
-                return jax.jvp(
-                    self._value_geometry, primals, tangents
+                if fallback_function is None:
+                    return jax.jvp(self._value_geometry, primals, tangents)
+                fallback_primal, fallback_tangent = jax.jvp(
+                    fallback_result, primals, tangents
                 )
+                return fallback_primal.magnification, fallback_tangent.magnification
 
             return jax.lax.cond(
                 use_planned,
@@ -956,6 +1100,72 @@ class _BatchCurve:
         _require_cpu_x64()
         _eager_validate_physical(values)
         self._plan.validate_inputs(times)
+        if self._requires_finite_route_plan:
+            if self._prepared_plan is None:
+                self.prepare(values, times=times)
+            if self._prepared_plan is None:
+                reason = self._preparation_report.reason or "finite-source route unavailable"
+                raise RuntimeError(
+                    "linear limb-darkened lcbinint requires a finite-source "
+                    f"route plan; preparation failed: {reason}"
+                )
+            if self._prepared_plan is not None:
+                geometry = self.geometry.evaluate(
+                    jnp.asarray(times, dtype=jnp.float64),
+                    *self.geometry.pack(values),
+                )
+                x, y, rho, q, separation = geometry
+                prepared_separation = (
+                    separation
+                    if self._prepared_separation_is_dynamic
+                    else separation[0]
+                )
+                c, d = self._plan.fixed_limb_darkening
+                planned = self._prepared_plan.function(
+                    x,
+                    y,
+                    prepared_separation,
+                    q,
+                    rho,
+                    jnp.asarray(c, dtype=jnp.float64),
+                    jnp.asarray(d, dtype=jnp.float64),
+                )
+                primary_valid = planned.support_valid & jnp.isfinite(planned.magnification)
+                if self._prepared_plan.fallback_function is not None:
+                    fallback = self._prepared_plan.fallback_function(
+                        x,
+                        y,
+                        prepared_separation,
+                        q,
+                        rho,
+                        jnp.asarray(c, dtype=jnp.float64),
+                        jnp.asarray(d, dtype=jnp.float64),
+                    )
+                    A = jnp.where(primary_valid, planned.magnification, fallback.magnification)
+                    method = jnp.where(
+                        primary_valid,
+                        jnp.asarray(self._prepared_plan.methods, dtype=jnp.int32),
+                        jnp.asarray(self._prepared_plan.fallback_methods, dtype=jnp.int32),
+                    )
+                    fallback_used = ~primary_valid
+                else:
+                    A = planned.magnification
+                    method = jnp.asarray(self._prepared_plan.methods, dtype=jnp.int32)
+                    fallback_used = jnp.zeros_like(primary_valid)
+                finite = jnp.isfinite(A)
+                status = jnp.where(finite, _STATUS_CODES["OK"], _STATUS_CODES["VALUE_UNCERTIFIED"])
+                ve = jnp.where(finite, 0.0, jnp.inf)
+                ge = jnp.where(finite, 0.0, jnp.inf)
+                return A, {
+                    "engine": self.name,
+                    "status": status,
+                    "method": method,
+                    "value_error": ve,
+                    "gradient_error": ge,
+                    "fallback_used": fallback_used,
+                    "preparation": self._preparation_report.as_dict(),
+                    "metadata": self.configuration(),
+                }
         A, status, method, ve, ge, fallback = self._diagnostic(
             jnp.asarray(times, dtype=jnp.float64), *self.geometry.pack(values))
         return A, {"engine": self.name, "status": status, "method": method,

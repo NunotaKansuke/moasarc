@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import inspect
 import json
 import time
 from typing import Any
@@ -70,6 +71,14 @@ class PreparedPlan:
     resolutions: tuple[int, ...]
     geometry_fingerprint: str
     report: PreparationReport
+    # A prepared route is allowed to have a fixed, finite-source fallback.
+    # This is deliberately another planned callable, never the legacy
+    # algebraic-critical-events path.  Keeping it on the immutable plan means
+    # a support failure during a traced evaluation cannot trigger route
+    # discovery (or an uncertified NaN-producing native call).
+    fallback_function: Any = None
+    fallback_methods: tuple[int, ...] = ()
+    fallback_resolutions: tuple[int, ...] = ()
 
 
 def _geometry_fingerprint(x, y, separation, mass_ratio, source_radius) -> str:
@@ -133,6 +142,141 @@ def _candidate_resolution(options, plan):
     return min(maximum, max(2, value))
 
 
+# ``binary_magnification_native_pipeline_trajectory`` accepts only the
+# calibrated resolution buckets.  Keep this small copy in the MOASARC
+# preparation boundary rather than making a private lcbinint implementation
+# detail part of the public API.
+_NATIVE_RESOLUTION_BUCKETS = (
+    16, 24, 32, 40, 50, 64, 80, 100, 128, 160, 200, 256, 320, 400
+)
+
+
+def _native_reference_resolution(options, plan):
+    requested = _candidate_resolution(options, plan)
+    for resolution in _NATIVE_RESOLUTION_BUCKETS:
+        if resolution >= requested:
+            return resolution
+    return _NATIVE_RESOLUTION_BUCKETS[-1]
+
+
+def _native_route_reference(
+    source_x,
+    source_y,
+    separation,
+    mass_ratio,
+    source_radius,
+    limb_c,
+    limb_d,
+    *,
+    options,
+    plan,
+):
+    """Evaluate lcbinint's ordinary finite-source dispatcher once at prepare.
+
+    The returned route/magnification is a preparation-time oracle.  The
+    steady-state MOASARC callable is still built from ``planned`` fixed-route
+    functions below, so no route discovery is performed inside an HMC trace.
+    """
+
+    from lcbinint_jax.trajectory import binary_magnification_native_pipeline_trajectory
+
+    moment_mode = (
+        "uniform" if limb_c == 0.0 and limb_d == 0.0
+        else "linear" if limb_d == 0.0
+        else "two_coefficient"
+    )
+    return binary_magnification_native_pipeline_trajectory(
+        source_x,
+        source_y,
+        separation,
+        mass_ratio,
+        source_radius,
+        limb_c,
+        limb_d,
+        absolute_tolerance=plan.value_atol,
+        relative_tolerance=plan.value_rtol,
+        maximum_source_bins=_native_reference_resolution(options, plan),
+        moment_mode=moment_mode,
+    )
+
+
+def _native_method_plan(result, *, finite_mask, planned):
+    """Translate the ordinary LCBININT dispatcher into planned route codes.
+
+    ``trajectory`` reports the native route actually used at each epoch:
+    4=point, 0=hexadecapole, 1=Cartesian inverse-ray, 2=polar inverse-ray,
+    and 3=source-plane quadrature.  The planned ABI has the same finite
+    source choices except that source-plane is represented by Cartesian.  A
+    row without a finite native certificate is armed on Cartesian so it can
+    still be evaluated by a finite-source route at the compile boundary.
+    """
+
+    native_method = np.asarray(result.method, dtype=np.int32)
+    native_support = np.asarray(result.support_valid, dtype=bool)
+    native_value = np.asarray(result.magnification, dtype=float)
+    usable = (
+        native_support
+        & np.isfinite(native_value)
+        & np.asarray(finite_mask, dtype=bool)
+    )
+    methods = np.full(native_method.shape, planned.CARTESIAN, dtype=int)
+    methods[native_method == 4] = planned.POINT_SOURCE
+    methods[native_method == 0] = planned.HEXADECAPOLE
+    methods[native_method == 1] = planned.CARTESIAN
+    methods[native_method == 2] = planned.POLAR
+    # Source-plane is a finite-source route, but the planned ABI has no
+    # separate source-plane code.  Cartesian inverse-ray is the conservative
+    # reusable equivalent for the fixed plan.
+    methods[native_method == 3] = planned.CARTESIAN
+    methods = np.where(usable, methods, planned.CARTESIAN)
+    methods = np.where(np.asarray(finite_mask, dtype=bool), methods, planned.POINT_SOURCE)
+    return methods, native_support, native_value
+
+
+def _fixed_fallback_methods(methods, resolutions, *, planned, maximum):
+    """Build a finite-source-only fallback plan from a primary route plan."""
+
+    methods = np.asarray(methods, dtype=int)
+    resolutions = np.asarray(resolutions, dtype=int)
+    fallback_methods = np.full(methods.shape, planned.CARTESIAN, dtype=int)
+    fallback_methods[methods == planned.POINT_SOURCE] = planned.HEXADECAPOLE
+    fallback_methods[methods == planned.HEXADECAPOLE] = planned.CARTESIAN
+    fallback_methods[methods == planned.POLAR] = planned.CARTESIAN
+    fallback_methods[methods == planned.CARTESIAN] = planned.CARTESIAN
+    trajectory_code = getattr(planned, "TRAJECTORY", None)
+    if trajectory_code is not None:
+        fallback_methods[methods == trajectory_code] = trajectory_code
+    fallback_resolution = max(
+        2,
+        int(maximum),
+        int(np.max(resolutions)) if resolutions.size else 2,
+    )
+    fallback_resolutions = np.where(
+        np.isin(fallback_methods, (planned.CARTESIAN, planned.POLAR)),
+        fallback_resolution,
+        0,
+    )
+    return fallback_methods, fallback_resolutions
+
+
+def _make_planned_function(planned, methods, resolutions, moment_mode, plan):
+    """Call both supported LCBININT planned-ABI generations.
+
+    The repository's current branch accepts explicit tolerance controls, while
+    the installed stable LCBININT wheel keeps those controls in its route
+    defaults.  MOASARC can use either without changing the public engine API.
+    """
+
+    kwargs = {"moment_mode": moment_mode}
+    parameters = inspect.signature(planned.make_result_function).parameters
+    if "absolute_tolerance" in parameters:
+        kwargs.update(
+            absolute_tolerance=plan.value_atol,
+            relative_tolerance=plan.value_rtol,
+        )
+    return planned.make_result_function(methods, resolutions, **kwargs)
+
+
 def prepare_lcbinint_geometry(
     *,
     geometry,
@@ -145,10 +289,12 @@ def prepare_lcbinint_geometry(
     """Calibrate a LCBININT route for a geometry batch.
 
     Static binaries use grouped fixed-route kernels.  For an orbiting binary
-    finite-source rows use the native trajectory dispatcher, which accepts
-    one separation value per epoch while retaining one compiled call.  In
-    both cases the candidate is compared with the existing algebraic
-    boundary result before it is installed.
+    finite-source rows use the native trajectory dispatcher when that ABI is
+    available (otherwise a fixed Cartesian plan), retaining one compiled call.
+    For a static limb-darkened curve, the ordinary LCBININT finite-source dispatcher
+    is the preparation reference; the algebraic critical-event result is not
+    used because it is undefined away from a caustic.  Uniform-source plans
+    retain their established algebraic reference.
     """
 
     started = time.perf_counter()
@@ -166,6 +312,11 @@ def prepare_lcbinint_geometry(
         from lcbinint_jax import planned
         from lcbinint_jax.multipole import binary_point_source_magnification
         from lcbinint_jax.cpp_backend import binary_routing_diagnostics_batch_ffi
+        method_names = getattr(
+            planned,
+            "METHOD_NAMES",
+            ("point_source", "hexadecapole", "inverse_ray_cartesian", "inverse_ray_polar"),
+        )
 
         finite_mask = _mask_for(plan, x.size)
         constant_separation = bool(
@@ -180,14 +331,40 @@ def prepare_lcbinint_geometry(
         q_scalar = jnp.asarray(q, dtype=jnp.float64)
         rho_scalar = jnp.asarray(rho, dtype=jnp.float64)
         jx, jy = jnp.asarray(x), jnp.asarray(y)
-        if not constant_separation:
+        c, d = plan.fixed_limb_darkening
+        native_reference = None
+        native_support = None
+        native_reference_value = None
+        # For a limb-darkened static binary, the ordinary LCBININT dispatcher
+        # is the route oracle.  The result is consumed only at preparation;
+        # the installed callable below is still a fixed grouped plan.
+        if constant_separation and (c != 0.0 or d != 0.0):
+            native_reference = _native_route_reference(
+                jx,
+                jy,
+                separation_scalar,
+                q_scalar,
+                rho_scalar,
+                c,
+                d,
+                options=options,
+                plan=plan,
+            )
+            methods, native_support, native_reference_value = _native_method_plan(
+                native_reference,
+                finite_mask=finite_mask,
+                planned=planned,
+            )
+        elif not constant_separation:
             # Route safety may change with s(t).  The trajectory FFI performs
-            # the per-epoch finite-source dispatch in one native call.
+            # the per-epoch finite-source dispatch in one native call while
+            # retaining one compiled call.
+            trajectory_code = getattr(planned, "TRAJECTORY", planned.CARTESIAN)
             methods = np.where(
-                finite_mask, planned.TRAJECTORY, planned.POINT_SOURCE
+                finite_mask, trajectory_code, planned.POINT_SOURCE
             )
             resolutions = np.where(
-                methods == planned.TRAJECTORY,
+                methods == trajectory_code,
                 _candidate_resolution(options, plan),
                 0,
             )
@@ -211,8 +388,10 @@ def prepare_lcbinint_geometry(
             if not np.any(finite_mask):
                 methods = np.full(x.shape, planned.POINT_SOURCE, dtype=int)
             else:
-                # Finite-source rows use hexadecapole when the native
-                # preflight says it is safe and Cartesian otherwise.
+                # Uniform-source preparation retains the established
+                # diagnostics route.  Limb-darkened rows take the native
+                # route plan above because algebraic critical-event output is
+                # not a valid baseline away from a caustic.
                 methods = np.where(point_safe, planned.HEXADECAPOLE, planned.CARTESIAN)
                 requested_grid = getattr(options, "inverse_ray_grid", None)
                 if requested_grid == "polar":
@@ -228,16 +407,94 @@ def prepare_lcbinint_geometry(
                 )
         resolution = _candidate_resolution(options, plan)
         if constant_separation:
-            resolutions = np.where(methods == planned.CARTESIAN, resolution, 0)
+            resolutions = np.where(
+                np.isin(methods, (planned.CARTESIAN, planned.POLAR)),
+                resolution,
+                0,
+            )
 
-        c, d = plan.fixed_limb_darkening
-        baseline_value = np.asarray(
-            baseline(jx, jy, rho_scalar, q_scalar, separation_argument), dtype=float
-        )
+        finite_mask_jnp = jnp.asarray(finite_mask, dtype=jnp.bool_)
+        if native_reference is not None:
+            # The algebraic critical-event result is intentionally not used as
+            # a value or gradient reference for limb darkening.  It can be NaN
+            # for a perfectly valid far-from-caustic epoch.
+            point_reference = np.asarray(
+                jax.vmap(
+                    lambda sx, sy: binary_point_source_magnification(
+                        sx, sy, separation_scalar, q_scalar
+                    )
+                )(jx, jy).magnification,
+                dtype=float,
+            )
+            reference_value = np.where(
+                finite_mask,
+                np.asarray(native_reference_value, dtype=float),
+                point_reference,
+            )
+        else:
+            reference_value = np.asarray(
+                baseline(jx, jy, rho_scalar, q_scalar, separation_argument), dtype=float
+            )
         budget = np.maximum(
             plan.value_atol,
-            plan.value_rtol * np.maximum(np.abs(baseline_value), 1.0),
+            plan.value_rtol * np.maximum(np.abs(reference_value), 1.0),
         )
+
+        if native_reference is not None:
+            def reference_value_fn(xx, yy, rr, qq, ss):
+                native_value = _native_route_reference(
+                    xx,
+                    yy,
+                    ss,
+                    qq,
+                    rr,
+                    c,
+                    d,
+                    options=options,
+                    plan=plan,
+                ).magnification
+                point_value = jax.vmap(
+                    lambda sx, sy: binary_point_source_magnification(
+                        sx, sy, ss, qq
+                    )
+                )(xx, yy).magnification
+                return jnp.where(finite_mask_jnp, native_value, point_value)
+        else:
+            def reference_value_fn(xx, yy, rr, qq, ss):
+                return baseline(
+                    xx, yy, rr, qq, jnp.broadcast_to(ss, xx.shape)
+                )
+
+        # Each geometry row is independent.  JVPs with one row-wise tangent
+        # therefore recover the local derivative columns without materialising
+        # the O(N^2) jacfwd arrays used by the old preparation path.
+        def local_jacobian(value_fn):
+            args = (jx, jy, rho_scalar, q_scalar, separation_argument)
+            tangents = (
+                (jnp.ones_like(jx), jnp.zeros_like(jy), jnp.zeros_like(rho_scalar),
+                 jnp.zeros_like(q_scalar), jnp.zeros_like(separation_argument)),
+                (jnp.zeros_like(jx), jnp.ones_like(jy), jnp.zeros_like(rho_scalar),
+                 jnp.zeros_like(q_scalar), jnp.zeros_like(separation_argument)),
+                (jnp.zeros_like(jx), jnp.zeros_like(jy), jnp.ones_like(rho_scalar),
+                 jnp.zeros_like(q_scalar), jnp.zeros_like(separation_argument)),
+                (jnp.zeros_like(jx), jnp.zeros_like(jy), jnp.zeros_like(rho_scalar),
+                 jnp.ones_like(q_scalar), jnp.zeros_like(separation_argument)),
+                (jnp.zeros_like(jx), jnp.zeros_like(jy), jnp.zeros_like(rho_scalar),
+                 jnp.zeros_like(q_scalar), jnp.ones_like(separation_argument)),
+            )
+            return np.stack(
+                [np.asarray(jax.jvp(value_fn, args, tangent)[1]) for tangent in tangents],
+                axis=1,
+            )
+
+        try:
+            reference_local = local_jacobian(reference_value_fn)
+            reference_finite = np.isfinite(reference_value) & np.all(
+                np.isfinite(reference_local), axis=1
+            )
+        except Exception:
+            reference_local = None
+            reference_finite = np.isfinite(reference_value)
 
         # A small bounded refinement is preparation work, not a production
         # fallback.  Rows that do not certify are switched from hexadecapole
@@ -250,12 +507,16 @@ def prepare_lcbinint_geometry(
         for _ in range(4):
             methods_tuple = tuple(int(value) for value in methods)
             resolutions_tuple = tuple(int(value) for value in resolutions)
-            function = planned.make_result_function(
+            function = _make_planned_function(
+                planned,
                 methods_tuple,
                 resolutions_tuple,
-                moment_mode=("two_coefficient" if c or d else "uniform"),
-                absolute_tolerance=plan.value_atol,
-                relative_tolerance=plan.value_rtol,
+                moment_mode=(
+                    "uniform" if c == 0.0 and d == 0.0
+                    else "linear" if d == 0.0
+                    else "two_coefficient"
+                ),
+                plan=plan,
             )
             result = function(
                 jx,
@@ -270,17 +531,12 @@ def prepare_lcbinint_geometry(
                 result.magnification.block_until_ready()
             values = np.asarray(result.magnification, dtype=float)
             support = np.asarray(result.support_valid, dtype=bool)
-            passed = support & np.isfinite(values) & np.isfinite(baseline_value)
-            passed &= np.abs(values - baseline_value) <= budget
+            passed = support & np.isfinite(values) & reference_finite
+            passed &= np.abs(values - reference_value) <= budget
             # Value agreement alone is insufficient for a differentiable
             # target.  Compare the five local geometry columns at the
             # calibration point before installing a planned callable.
             try:
-                def baseline_value_fn(xx, yy, rr, qq, ss):
-                    return baseline(
-                        xx, yy, rr, qq, jnp.broadcast_to(ss, xx.shape)
-                    )
-
                 def planned_value_fn(xx, yy, rr, qq, ss):
                     return function(
                         xx,
@@ -292,47 +548,18 @@ def prepare_lcbinint_geometry(
                         jnp.asarray(d, dtype=jnp.float64),
                     ).magnification
 
-                baseline_jacobian = jax.jacfwd(
-                    baseline_value_fn, argnums=(0, 1, 2, 3, 4)
-                )(jx, jy, rho_scalar, q_scalar, separation_argument)
-                planned_jacobian = jax.jacfwd(
-                    planned_value_fn, argnums=(0, 1, 2, 3, 4)
-                )(jx, jy, rho_scalar, q_scalar, separation_argument)
-                def local_column(value):
-                    array = np.asarray(value)
-                    if array.ndim == 2 and array.shape == (x.size, x.size):
-                        return np.diag(array)
-                    return array
-
-                baseline_local = np.stack(
-                    (
-                        np.diag(np.asarray(baseline_jacobian[0])),
-                        np.diag(np.asarray(baseline_jacobian[1])),
-                        local_column(baseline_jacobian[2]),
-                        local_column(baseline_jacobian[3]),
-                        local_column(baseline_jacobian[4]),
-                    ),
-                    axis=1,
-                )
-                planned_local = np.stack(
-                    (
-                        np.diag(np.asarray(planned_jacobian[0])),
-                        np.diag(np.asarray(planned_jacobian[1])),
-                        local_column(planned_jacobian[2]),
-                        local_column(planned_jacobian[3]),
-                        local_column(planned_jacobian[4]),
-                    ),
-                    axis=1,
-                )
-                gradient_difference = np.abs(planned_local - baseline_local)
+                planned_local = local_jacobian(planned_value_fn)
+                if reference_local is None:
+                    raise RuntimeError("reference geometry JVP is not finite")
+                gradient_difference = np.abs(planned_local - reference_local)
                 maximum_gradient_error = float(np.nanmax(gradient_difference))
                 gradient_budget = np.maximum(
                     plan.gradient_atol,
-                    plan.value_rtol * np.maximum(np.abs(baseline_local), 1.0),
+                    plan.value_rtol * np.maximum(np.abs(reference_local), 1.0),
                 )
                 gradient_passed = np.all(
                     np.isfinite(planned_local)
-                    & np.isfinite(baseline_local)
+                    & np.isfinite(reference_local)
                     & (gradient_difference <= gradient_budget),
                     axis=1,
                 )
@@ -363,8 +590,8 @@ def prepare_lcbinint_geometry(
             raise RuntimeError("planned execution produced no result")
         values = np.asarray(result.magnification, dtype=float)
         support = np.asarray(result.support_valid, dtype=bool)
-        passed = support & np.isfinite(values) & np.isfinite(baseline_value)
-        passed &= np.abs(values - baseline_value) <= budget
+        passed = support & np.isfinite(values) & reference_finite
+        passed &= np.abs(values - reference_value) <= budget
         passed &= gradient_passed
         if not np.all(passed):
             failed = np.flatnonzero(~passed)
@@ -373,14 +600,14 @@ def prepare_lcbinint_geometry(
                 policy,
                 "rejected",
                 None,
-                methods=tuple(planned.METHOD_NAMES[int(value)] for value in methods),
+                methods=tuple(method_names[int(value)] for value in methods),
                 resolutions=tuple(int(value) for value in resolutions),
                 groups=len(set(zip(methods.tolist(), resolutions.tolist()))),
                 elapsed_seconds=time.perf_counter() - started,
-                reason=f"candidate did not match algebraic baseline at rows {failed[:8].tolist()}",
+                reason=f"candidate did not match finite-source reference at rows {failed[:8].tolist()}",
                 support_count=int(np.count_nonzero(support)),
                 maximum_initial_error=float(
-                    np.nanmax(np.abs(values - baseline_value))
+                    np.nanmax(np.abs(values - reference_value))
                 ),
                 maximum_initial_gradient_error=maximum_gradient_error,
             )
@@ -405,15 +632,45 @@ def prepare_lcbinint_geometry(
             policy,
             "prepared",
             plan_id,
-            methods=tuple(planned.METHOD_NAMES[int(value)] for value in methods),
+            methods=tuple(method_names[int(value)] for value in methods),
             resolutions=tuple(int(value) for value in resolutions),
             groups=len(set(zip(methods.tolist(), resolutions.tolist()))),
             elapsed_seconds=time.perf_counter() - started,
             geometry_fingerprint=geometry_fp,
             support_count=int(np.count_nonzero(support)),
-            maximum_initial_error=float(np.nanmax(np.abs(values - baseline_value))),
+            maximum_initial_error=float(np.nanmax(np.abs(values - reference_value))),
             maximum_initial_gradient_error=maximum_gradient_error,
         )
+        fallback_function = None
+        fallback_methods_tuple = ()
+        fallback_resolutions_tuple = ()
+        # The fallback is compiled once beside the primary plan.  It is not a
+        # discovery path: if a later parameter point invalidates the primary
+        # support certificate, the evaluator selects this already-fixed
+        # finite-source route.  This is what prevents the old algebraic
+        # critical-event ABI from reappearing as an accidental NaN fallback.
+        fallback_methods, fallback_resolutions = _fixed_fallback_methods(
+            methods,
+            resolutions,
+            planned=planned,
+            maximum=maximum,
+        )
+        fallback_methods[~finite_mask] = planned.POINT_SOURCE
+        fallback_resolutions[~finite_mask] = 0
+        if not np.array_equal(fallback_methods, methods) or native_reference is not None:
+            fallback_methods_tuple = tuple(int(value) for value in fallback_methods)
+            fallback_resolutions_tuple = tuple(int(value) for value in fallback_resolutions)
+            fallback_function = _make_planned_function(
+                planned,
+                fallback_methods_tuple,
+                fallback_resolutions_tuple,
+                moment_mode=(
+                    "uniform" if c == 0.0 and d == 0.0
+                    else "linear" if d == 0.0
+                    else "two_coefficient"
+                ),
+                plan=plan,
+            )
         return (
             PreparedPlan(
                 function=function,
@@ -421,6 +678,9 @@ def prepare_lcbinint_geometry(
                 resolutions=tuple(int(value) for value in resolutions),
                 geometry_fingerprint=geometry_fp,
                 report=report,
+                fallback_function=fallback_function,
+                fallback_methods=fallback_methods_tuple,
+                fallback_resolutions=fallback_resolutions_tuple,
             ),
             report,
         )
