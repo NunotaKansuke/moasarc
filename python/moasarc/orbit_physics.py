@@ -15,8 +15,11 @@ reports only the Jacobian of ``gamma`` with respect to the old orbit block.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, Protocol
+
+import numpy as np
 
 import jax
 import jax.numpy as jnp
@@ -28,6 +31,7 @@ from .orbit import (
     _finite_scalar,
     _permutation,
     _branch_sign,
+    _runtime_provenance,
 )
 
 
@@ -59,6 +63,100 @@ _GAPMOE_CIRCULAR_ORDER = (
     "g2",
     "g3",
 )
+_GAPMOE_KEPLER_ORDER = _GAPMOE_CIRCULAR_ORDER + ("lom_szs", "lom_ar")
+_PHYSICAL_THETA_ORDER = ("t0", "tE", "u0", "rho", "q", "s", "alpha")
+
+
+class OrbitPhysicalAdapterProtocol(Protocol):
+    """Common contract consumed by :class:`ParameterizationPlan`.
+
+    Adapters decode a named raw orbit block plus already-decoded model context.
+    They return only derived physical orbit values and the Jacobian owned by
+    that raw-to-orbit map.  Priors on raw coordinates and any downstream
+    GAPMOE LC-to-physical Jacobian remain outside this contract.
+    """
+
+    name: str
+    kind: str
+    sampler_coordinate_names: tuple[str, ...]
+    physical_output_names: tuple[str, ...]
+    context_requirements: tuple[str, ...]
+
+    def decode_values(self, values: Mapping[str, Any], *, safe: bool = False):
+        ...
+
+    def encode(self, values: Mapping[str, Any]):
+        ...
+
+    def metadata(self) -> dict[str, Any]:
+        ...
+
+
+def _theta_from_named_values(values: Mapping[str, Any], config):
+    """Assemble the adapter's canonical log/rho-raw theta from model values.
+
+    MOASARC's public geometry names are physical (``tE``, ``rho``, ``q``,
+    ``s``), while the historical MB21333 helper used log/interval coordinates.
+    The low-level adapter still accepts the historical vector unchanged; this
+    bridge lets the compiled target use ordinary MOASARC physical names without
+    asking callers to write another closure.
+    """
+
+    supplied_order = tuple(config.theta_coordinate_order)
+    if all(name in values for name in supplied_order):
+        return jnp.stack([jnp.asarray(values[name]) for name in supplied_order], axis=-1)
+    required = set(_PHYSICAL_THETA_ORDER)
+    if not required.issubset(values):
+        missing = sorted(required - set(values))
+        raise ValueError(
+            "orbit adapter context is missing theta values: " + ", ".join(missing)
+        )
+    theta_physical = jnp.stack(
+        (
+            jnp.asarray(values["t0"]),
+            jnp.asarray(values["tE"]),
+            jnp.asarray(values["u0"]),
+            jnp.asarray(values["rho"]),
+            jnp.asarray(values["q"]),
+            jnp.asarray(values["s"]),
+            jnp.asarray(values["alpha"]),
+        ),
+        axis=-1,
+    )
+    canonical = _theta_to_canonical(theta_physical, config, physical=True)
+    permutation = _permutation(
+        config.theta_coordinate_order, _THETA_ORDER, "theta_coordinate_order"
+    )
+    return _restore_permutation(canonical, permutation)
+
+
+def _theta_to_canonical(theta, config, *, physical=False):
+    """Return canonical ``(t0, log_tE, u0, log_q, log_s, rho_raw, alpha)``."""
+
+    theta = _as_float_array(theta)
+    if physical:
+        if theta.shape[-1:] != (7,):
+            raise ValueError("physical theta must have a final dimension of length seven")
+        t0, t_e, u0, rho, q, s, alpha = [theta[..., index] for index in range(7)]
+        fraction = rho / jnp.asarray(config.rho_max, dtype=theta.dtype)
+        tiny = jnp.finfo(theta.dtype).tiny
+        fraction = jnp.clip(fraction, tiny, 1.0 - jnp.finfo(theta.dtype).eps)
+        return jnp.stack(
+            (
+                t0,
+                jnp.log(jnp.maximum(t_e, tiny)),
+                u0,
+                jnp.log(jnp.maximum(q, tiny)),
+                jnp.log(jnp.maximum(s, tiny)),
+                jnp.log(fraction) - jnp.log1p(-fraction),
+                alpha,
+            ),
+            axis=-1,
+        )
+    if theta.shape[-1:] != (7,):
+        raise ValueError("theta must have a final dimension of length seven")
+    permutation = _permutation(config.theta_coordinate_order, _THETA_ORDER, "theta_coordinate_order")
+    return theta[..., jnp.asarray(permutation, dtype=jnp.int32)]
 
 
 def _positive_scalar(value: Any, name: str) -> float:
@@ -118,6 +216,10 @@ class CircularOrbitAdapterConfig:
     ds_raw_scale: float = 1.0
     theta_coordinate_order: tuple[str, ...] = _THETA_ORDER
     gapmoe_coordinate_order: tuple[str, ...] = _GAPMOE_CIRCULAR_ORDER
+    theta_star_name: str = "theta_star"
+    pi_en_name: str = "piEN"
+    pi_ee_name: str = "piEE"
+    lom_reference_epoch: float | None = None
 
     def __post_init__(self):
         if not isinstance(self.ds_config, DSRawConfig):
@@ -140,6 +242,16 @@ class CircularOrbitAdapterConfig:
         object.__setattr__(
             self, "ds_raw_scale", _positive_scalar(self.ds_raw_scale, "ds_raw_scale")
         )
+        for name in ("theta_star_name", "pi_en_name", "pi_ee_name"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"{name} must be a non-empty string")
+        if self.lom_reference_epoch is not None:
+            object.__setattr__(
+                self,
+                "lom_reference_epoch",
+                _finite_scalar(self.lom_reference_epoch, "lom_reference_epoch"),
+            )
         theta_order = tuple(self.theta_coordinate_order)
         gapmoe_order = tuple(self.gapmoe_coordinate_order)
         _permutation(theta_order, _THETA_ORDER, "theta_coordinate_order")
@@ -158,6 +270,10 @@ class CircularOrbitAdapterConfig:
             "ds_raw_scale": self.ds_raw_scale,
             "theta_coordinate_order": list(self.theta_coordinate_order),
             "gapmoe_coordinate_order": list(self.gapmoe_coordinate_order),
+            "theta_star_name": self.theta_star_name,
+            "pi_en_name": self.pi_en_name,
+            "pi_ee_name": self.pi_ee_name,
+            "lom_reference_epoch": self.lom_reference_epoch,
         }
 
 
@@ -476,6 +592,7 @@ class CircularOrbitPhysicalAdapter:
                     if gapmoe_coordinate_order is None
                     else gapmoe_coordinate_order
                 ),
+                lom_reference_epoch=chart.lom_reference_epoch,
             )
         if not isinstance(config, CircularOrbitAdapterConfig):
             raise TypeError("config must be a CircularOrbitAdapterConfig")
@@ -496,6 +613,36 @@ class CircularOrbitPhysicalAdapter:
         )
         self._gamma_jacobian_safe_fn = jax.jit(
             jax.jacfwd(self._gamma_from_old_safe, argnums=0)
+        )
+
+    kind = "circular"
+    physical_output_names = ("g1", "g2", "g3")
+
+    @property
+    def sampler_coordinate_names(self):
+        """Named old-chart block supplied by the model's raw priors."""
+
+        return tuple(self.chart.old_coordinate_order)
+
+    @property
+    def coordinate_names(self):
+        """Actual sampler coordinates emitted by the velocity chart."""
+
+        return tuple(self.chart.coordinate_order)
+
+    @property
+    def context_requirements(self):
+        return tuple(
+            self.config.theta_coordinate_order
+            + (self.config.theta_star_name, self.config.pi_en_name, self.config.pi_ee_name)
+        )
+
+    @property
+    def lom_reference_epoch(self):
+        return (
+            self.config.lom_reference_epoch
+            if self.config.lom_reference_epoch is not None
+            else self.chart.lom_reference_epoch
         )
 
     def _theta_canonical(self, theta):
@@ -613,6 +760,15 @@ class CircularOrbitPhysicalAdapter:
             pi_ee,
             safe=safe,
         ) + self.chart.log_abs_det_jacobian(coordinates)
+
+    def log_abs_det_orbit_wrt_raw(
+        self, old_coordinates, theta, theta_star, pi_en, pi_ee, *, safe=False
+    ):
+        """Common-contract alias for the old-block orbit Jacobian."""
+
+        return self.log_abs_det_gamma_wrt_old(
+            old_coordinates, theta, theta_star, pi_en, pi_ee, safe=safe
+        )
 
     def hmc_to_circular_log_abs_det_jacobian(
         self,
@@ -732,7 +888,14 @@ class CircularOrbitPhysicalAdapter:
             safe=safe,
         )
         sign, logdet = jnp.linalg.slogdet(jacobian)
-        valid = (sign != 0.0) & jnp.isfinite(logdet)
+        pi_e_input = jnp.hypot(pi_en, pi_ee)
+        valid_context = (
+            jnp.isfinite(pi_e_input)
+            & (pi_e_input > jnp.finfo(jnp.asarray(pi_e_input).dtype).tiny)
+            & jnp.isfinite(theta_star)
+            & (jnp.asarray(theta_star) > 0.0)
+        )
+        valid = (sign != 0.0) & jnp.isfinite(logdet) & valid_context
         logdet = jnp.where(valid, logdet, -jnp.inf)
         return CircularOrbitState(
             raw,
@@ -763,6 +926,57 @@ class CircularOrbitPhysicalAdapter:
             pi_ee,
             safe=safe,
         )
+
+    def decode(self, raw_coordinates, context: Mapping[str, Any], *, safe: bool = False):
+        """Decode the common adapter contract in the old-chart domain.
+
+        ``raw_coordinates`` are ordered by :attr:`sampler_coordinate_names`;
+        the velocity chart Jacobian is owned by the parameterization block that
+        produced this old block.  The returned mapping contains the physical
+        orbit values and the old-block gamma Jacobian.
+        """
+
+        if not isinstance(context, Mapping):
+            raise TypeError("orbit adapter context must be a mapping")
+        theta = _theta_from_named_values(context, self.config)
+        state = self.decode_old(
+            raw_coordinates,
+            theta,
+            context[self.config.theta_star_name],
+            context[self.config.pi_en_name],
+            context[self.config.pi_ee_name],
+            safe=safe,
+        )
+        return {
+            "g1": state.gamma[..., 0],
+            "g2": state.gamma[..., 1],
+            "g3": state.gamma[..., 2],
+        }, state.log_abs_det_gamma_wrt_old
+
+    def decode_values(self, values: Mapping[str, Any], *, safe: bool = False):
+        """Decode named model values for ``ParameterizationPlan``."""
+
+        raw = jnp.stack(
+            [jnp.asarray(values[name]) for name in self.sampler_coordinate_names],
+            axis=-1,
+        )
+        return self.decode(raw, values, safe=safe)
+
+    def encode(self, values: Mapping[str, Any]):
+        """Return the old-chart block from named raw values.
+
+        Physical ``g`` values are context-dependent and intentionally are not
+        inverted here; :meth:`ParameterizationPlan.encode` operates on the raw
+        sampled block, which is the only unambiguous inverse at this boundary.
+        """
+
+        missing = [name for name in self.sampler_coordinate_names if name not in values]
+        if missing:
+            raise ValueError(
+                "circular adapter encode requires raw coordinates: "
+                + ", ".join(missing)
+            )
+        return np.asarray([float(values[name]) for name in self.sampler_coordinate_names])
 
     def compose_new_target(self, physical_target: Callable[[CircularOrbitState], Any]):
         """Build a target hook with chart and gamma Jacobians added once.
@@ -799,7 +1013,12 @@ class CircularOrbitPhysicalAdapter:
     def metadata(self) -> dict[str, Any]:
         return {
             "name": self.name,
-            "kind": "circular_physical_adapter",
+            "kind": self.kind,
+            "sampler_coordinate_names": list(self.sampler_coordinate_names),
+            "coordinate_names": list(self.coordinate_names),
+            "physical_output_names": list(self.physical_output_names),
+            "context_requirements": list(self.context_requirements),
+            "adapter_type": "circular_physical_adapter",
             "chart": self.chart.metadata(),
             "configuration": self.config.metadata(),
             "gamma3_branch": self.chart.gamma3_branch,
@@ -823,7 +1042,557 @@ class CircularOrbitPhysicalAdapter:
             },
             "chart_jacobian_added_by_compose_new_target": True,
             "ds_physical_jacobian_included": False,
+            "orbit_jacobian_owner": "circular_orbit_physical_adapter",
+            "raw_coordinate_prior_owner": "model",
             "provenance": self.chart.metadata()["provenance"],
+        }
+
+
+@dataclass(frozen=True)
+class KeplerOrbitAdapterConfig:
+    """Configuration for the independent eccentricity-vector LOM chart.
+
+    The chart's canonical raw block is ``(DS_raw, q1, q2, a1, a2)``.  ``q1``
+    and ``q2`` are the instantaneous circular-rate coordinates from the
+    MB21333 q chart.  The last two entries are unconstrained coordinates whose
+    interpretation is selected explicitly by ``eccentricity_mode``.
+
+    ``thermal`` keeps the historical map ``e_vec = a *
+    sqrt(-expm1(-|a|²/2)/|a|²)``; its natural Cartesian coordinate is
+    ``e(cos omega, sin omega)``.  ``uniform_e`` uses the historical radial
+    map ``|e| = 1-exp(-|a|²/2)`` and exposes the corresponding natural
+    ``sqrt(e) (cos omega, sin omega)`` coordinate.  ``rayleigh``/``direct``
+    use a smooth ``tanh`` disk map for a direct Cartesian eccentricity vector;
+    the normal raw prior is owned by the model, not by this adapter.
+    """
+
+    ds_config: DSRawConfig = field(
+        default_factory=lambda: DSRawConfig("logit", 0.1, 15.9)
+    )
+    rho_max: float = MB21333_RHO_MAX
+    kappa: float = MB21333_KAPPA
+    gravitational_constant: float = MB21333_GRAVITATIONAL_CONSTANT
+    days_per_year: float = MB21333_DAYS_PER_YEAR
+    gamma3_branch: int | str = 1
+    eccentricity_mode: str = "thermal"
+    eccentricity_scale: float = 0.2
+    theta_coordinate_order: tuple[str, ...] = _THETA_ORDER
+    coordinate_order: tuple[str, ...] = (
+        "DS_raw", "q1", "q2", "a1", "a2"
+    )
+    gapmoe_coordinate_order: tuple[str, ...] = _GAPMOE_KEPLER_ORDER
+    theta_star_name: str = "theta_star"
+    pi_en_name: str = "piEN"
+    pi_ee_name: str = "piEE"
+    lom_reference_epoch: float | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.ds_config, DSRawConfig):
+            raise TypeError("ds_config must be a DSRawConfig")
+        for name in ("rho_max", "kappa", "gravitational_constant", "days_per_year"):
+            object.__setattr__(self, name, _positive_scalar(getattr(self, name), name))
+        object.__setattr__(self, "gamma3_branch", _branch_sign(self.gamma3_branch))
+        mode = str(self.eccentricity_mode).lower()
+        if mode not in {"thermal", "uniform_e", "rayleigh", "direct"}:
+            raise ValueError(
+                "eccentricity_mode must be 'thermal', 'uniform_e', 'rayleigh', or 'direct'"
+            )
+        object.__setattr__(self, "eccentricity_mode", mode)
+        object.__setattr__(
+            self,
+            "eccentricity_scale",
+            _positive_scalar(self.eccentricity_scale, "eccentricity_scale"),
+        )
+        _permutation(self.theta_coordinate_order, _THETA_ORDER, "theta_coordinate_order")
+        _permutation(self.coordinate_order, ("DS_raw", "q1", "q2", "a1", "a2"), "coordinate_order")
+        _permutation(self.gapmoe_coordinate_order, _GAPMOE_KEPLER_ORDER, "gapmoe_coordinate_order")
+        object.__setattr__(self, "theta_coordinate_order", tuple(self.theta_coordinate_order))
+        object.__setattr__(self, "coordinate_order", tuple(self.coordinate_order))
+        object.__setattr__(self, "gapmoe_coordinate_order", tuple(self.gapmoe_coordinate_order))
+        for name in ("theta_star_name", "pi_en_name", "pi_ee_name"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"{name} must be a non-empty string")
+        if self.lom_reference_epoch is not None:
+            object.__setattr__(
+                self, "lom_reference_epoch",
+                _finite_scalar(self.lom_reference_epoch, "lom_reference_epoch"),
+            )
+
+    def metadata(self):
+        return {
+            "ds": self.ds_config.metadata(),
+            "rho_max": self.rho_max,
+            "kappa": self.kappa,
+            "gravitational_constant": self.gravitational_constant,
+            "days_per_year": self.days_per_year,
+            "gamma3_branch": self.gamma3_branch,
+            "eccentricity_mode": self.eccentricity_mode,
+            "eccentricity_scale": self.eccentricity_scale,
+            "eccentricity_coordinate_convention": (
+                "sqrt(e)*(cos(omega),sin(omega))" if self.eccentricity_mode == "uniform_e"
+                else "e*(cos(omega),sin(omega))" if self.eccentricity_mode == "thermal"
+                else "direct_cartesian_disk"
+            ),
+            "theta_coordinate_order": list(self.theta_coordinate_order),
+            "coordinate_order": list(self.coordinate_order),
+            "gapmoe_coordinate_order": list(self.gapmoe_coordinate_order),
+            "theta_star_name": self.theta_star_name,
+            "pi_en_name": self.pi_en_name,
+            "pi_ee_name": self.pi_ee_name,
+            "lom_reference_epoch": self.lom_reference_epoch,
+        }
+
+
+class KeplerOrbitState(NamedTuple):
+    """Differentiable output of :class:`KeplerOrbitPhysicalAdapter`."""
+
+    orbit_raw: Any
+    ds: Any
+    rho: Any
+    theta_star: Any
+    theta_e: Any
+    pi_e: Any
+    ml: Any
+    orbital_scale: Any
+    rate_squared: Any
+    gamma: Any
+    lom_szs: Any
+    lom_ar: Any
+    gapmoe_coordinates: Any
+    eccentricity_vector: Any
+    eccentricity_coordinates: Any
+    eccentricity_magnitude: Any
+    r0: Any
+    v0: Any
+    gm: Any
+    gamma_jacobian_sign: Any
+    log_abs_det_orbit_wrt_raw: Any
+
+
+def _kepler_eccentricity_coordinates(a1, a2, *, mode="thermal", scale=0.2):
+    """Return ``(e_vec, natural_coordinates)`` with a regular origin.
+
+    The two natural conventions requested by the ecosystem are explicit:
+    thermal uses the Cartesian eccentricity vector ``e(cosω,sinω)``; the
+    uniform-in-e mode uses ``sqrt(e)(cosω,sinω)`` and reconstructs the physical
+    vector by multiplying that coordinate by its norm.  Both maps remain in
+    the open unit disk for every finite raw input.
+    """
+
+    a1 = _as_float_array(a1)
+    a2 = _as_float_array(a2)
+    mode = str(mode).lower()
+    raw = jnp.stack((a1, a2), axis=-1)
+    r2 = jnp.sum(raw * raw, axis=-1)
+    safe_r2 = jnp.where(r2 > 0.0, r2, jnp.ones_like(r2))
+    r = jnp.sqrt(safe_r2)
+    if mode == "thermal":
+        # With iid standard-normal ``a`` coordinates this is the historical
+        # thermal map: |e|^2 is uniform, hence p(|e|)=2|e|.  The safe
+        # denominator keeps the exact origin finite and also works for
+        # batched values under JAX tracing.
+        factor_ratio = jnp.where(
+            r2 > 1e-12,
+            -jnp.expm1(-0.5 * r2) / safe_r2,
+            jnp.asarray(0.5, dtype=raw.dtype),
+        )
+        factor = jnp.sqrt(factor_ratio)
+        e_vec = raw * factor[..., None]
+        natural = e_vec
+    elif mode == "uniform_e":
+        # The old chart's uniform-e radial CDF is F(e)=e, so a standard
+        # normal raw radius maps to e=1-exp(-r^2/2).  The physical vector is
+        # ``e(cos omega,sin omega)``; its natural sampling coordinates are
+        # recovered below as ``sqrt(e)(cos omega,sin omega)``.
+        safe_r = jnp.where(r2 > 1e-12, r, jnp.ones_like(r))
+        radial_e = jnp.where(
+            r2 > 1e-12,
+            -jnp.expm1(-0.5 * r2),
+            jnp.zeros_like(r2),
+        )
+        e_vec = raw * (radial_e / safe_r)[..., None]
+        natural = e_vec
+    else:
+        scaled = raw * jnp.asarray(scale, dtype=raw.dtype)
+        scaled_r2 = jnp.sum(scaled * scaled, axis=-1)
+        safe_scaled_r = jnp.sqrt(
+            jnp.where(scaled_r2 > 0.0, scaled_r2, jnp.ones_like(scaled_r2))
+        )
+        factor = jnp.where(
+            scaled_r2 > 1e-16,
+            jnp.tanh(safe_scaled_r) / safe_scaled_r,
+            jnp.ones_like(safe_scaled_r),
+        )
+        e_vec = scaled * factor[..., None]
+        natural = e_vec
+    e_norm2 = jnp.sum(e_vec * e_vec, axis=-1)
+    safe_e_mag = jnp.sqrt(jnp.where(e_norm2 > 0.0, e_norm2, jnp.ones_like(e_norm2)))
+    upper = jnp.asarray(1.0, dtype=raw.dtype) - jnp.finfo(raw.dtype).eps
+    clip_scale = jnp.where(e_norm2 >= upper**2, upper / safe_e_mag, jnp.ones_like(safe_e_mag))
+    e_vec = e_vec * clip_scale[..., None]
+    if mode == "uniform_e":
+        # Explicitly expose the requested Cartesian natural coordinates.  At
+        # e=0 the angle is undefined; zero is the finite representative and
+        # the physical map/Jacobian remains finite there.
+        e_mag = jnp.sqrt(jnp.sum(e_vec * e_vec, axis=-1))
+        safe_e_mag = jnp.where(e_mag > 0.0, e_mag, jnp.ones_like(e_mag))
+        natural = e_vec / jnp.sqrt(safe_e_mag)[..., None]
+    return e_vec, natural
+
+
+def kepler_eccentricity_vector(a1, a2, *, mode="thermal", scale=0.2):
+    """Public functional eccentricity-vector map used by the Kepler chart."""
+
+    return _kepler_eccentricity_coordinates(a1, a2, mode=mode, scale=scale)[0]
+
+
+def _scale_squared_kepler(orbit_raw, theta, theta_star, pi_en, pi_ee, config, *, safe=False):
+    orbit_raw = _as_float_array(orbit_raw)
+    theta = _as_float_array(theta)
+    theta_star = _as_float_array(theta_star)
+    pi_en = _as_float_array(pi_en)
+    pi_ee = _as_float_array(pi_ee)
+    dtype = jnp.result_type(orbit_raw.dtype, theta.dtype, theta_star.dtype, pi_en.dtype, pi_ee.dtype)
+    orbit_raw, theta = orbit_raw.astype(dtype), theta.astype(dtype)
+    theta_star, pi_en, pi_ee = theta_star.astype(dtype), pi_en.astype(dtype), pi_ee.astype(dtype)
+    ds = config.ds_config.forward(orbit_raw[..., 0])
+    rho = jnp.asarray(config.rho_max, dtype=dtype) * jax.nn.sigmoid(theta[..., 5])
+    rho = jnp.maximum(rho, jnp.finfo(dtype).tiny) if safe else rho
+    theta_e = theta_star / rho
+    pi_e = jnp.hypot(pi_en, pi_ee)
+    pi_e = jnp.maximum(pi_e, jnp.finfo(dtype).tiny) if safe else pi_e
+    ml = theta_e / jnp.asarray(config.kappa, dtype=dtype) / pi_e
+    orbital_scale = pi_e + 1.0 / (ds * theta_e)
+    rate_squared = (
+        orbital_scale**3 * ml * jnp.asarray(config.gravitational_constant, dtype=dtype)
+        / jnp.exp(theta[..., 4]) ** 3
+    )
+    if safe:
+        rate_squared = jnp.maximum(rate_squared, jnp.finfo(dtype).tiny)
+    return ds, rho, theta_e, pi_e, ml, orbital_scale, rate_squared
+
+
+def _gamma_from_q_with_config(orbit_raw, theta, theta_star, pi_en, pi_ee, config, *, safe=False):
+    _, _, _, _, _, _, rate_squared = _scale_squared_kepler(
+        orbit_raw, theta, theta_star, pi_en, pi_ee, config, safe=safe
+    )
+    omega0 = jnp.sqrt(rate_squared)
+    if safe:
+        omega0 = jnp.maximum(omega0, jnp.finfo(omega0.dtype).tiny)
+    q1, q2 = orbit_raw[..., 1], orbit_raw[..., 2]
+    x = -q1 / omega0
+    y = q2 / omega0
+    log_cosh_x = jnp.logaddexp(x, -x) - jnp.log(jnp.asarray(2.0, dtype=x.dtype))
+    log_cosh_y = jnp.logaddexp(y, -y) - jnp.log(jnp.asarray(2.0, dtype=y.dtype))
+    sech_x = jnp.exp(-log_cosh_x)
+    sech_y = jnp.exp(-log_cosh_y)
+    omega = omega0 * jnp.exp(-0.5 * log_cosh_x)
+    gamma = omega[..., None] * jnp.stack(
+        (-sech_y * jnp.tanh(x), jnp.tanh(y), sech_y * sech_x), axis=-1
+    )
+    return jnp.asarray(config.gamma3_branch, dtype=gamma.dtype) * gamma
+
+
+def circular_gamma_from_q(
+    orbit_raw,
+    theta,
+    theta_star,
+    pi_en,
+    pi_ee,
+    *,
+    ds_config=None,
+    rho_max=MB21333_RHO_MAX,
+    kappa=MB21333_KAPPA,
+    gravitational_constant=MB21333_GRAVITATIONAL_CONSTANT,
+    gamma3_branch=1,
+    safe=False,
+):
+    """Functional MB21333 q-chart map used by the Kepler ``e=0`` limit."""
+
+    config = KeplerOrbitAdapterConfig(
+        ds_config=ds_config or DSRawConfig("logit", 0.1, 15.9),
+        rho_max=rho_max,
+        kappa=kappa,
+        gravitational_constant=gravitational_constant,
+        gamma3_branch=gamma3_branch,
+    )
+    raw = _as_float_array(orbit_raw)
+    if raw.shape[-1:] != (3,):
+        raise ValueError("q-chart orbit_raw must have a final dimension of length three")
+    return _gamma_from_q_with_config(
+        jnp.pad(raw, ((0, 0),) * (raw.ndim - 1) + ((0, 2),)),
+        theta,
+        theta_star,
+        pi_en,
+        pi_ee,
+        config,
+        safe=safe,
+    )
+
+
+def _kepler_circular_state_with_config(orbit_raw, theta, theta_star, pi_en, pi_ee, config, *, safe=False):
+    ds, _, _, _, _, _, rate_squared = _scale_squared_kepler(
+        orbit_raw, theta, theta_star, pi_en, pi_ee, config, safe=safe
+    )
+    omega0 = jnp.sqrt(rate_squared)
+    if safe:
+        omega0 = jnp.maximum(omega0, jnp.finfo(omega0.dtype).tiny)
+    q1 = orbit_raw[..., 1]
+    x = -q1 / omega0
+    gamma_c = _gamma_from_q_with_config(
+        orbit_raw, theta, theta_star, pi_en, pi_ee, config, safe=safe
+    )
+    s0 = jnp.exp(theta[..., 4])
+    alpha0 = theta[..., 6]
+    cosh_x = jnp.exp(jnp.logaddexp(x, -x) - jnp.log(jnp.asarray(2.0, dtype=x.dtype)))
+    s_z = s0 * jnp.sinh(x)
+    r0 = jnp.stack((s0 * jnp.cos(alpha0), s0 * jnp.sin(alpha0), s_z), axis=-1)
+    ca, sa = jnp.cos(alpha0), jnp.sin(alpha0)
+    v0_circ = s0[..., None] * jnp.stack(
+        (gamma_c[..., 0] * ca - gamma_c[..., 1] * sa,
+         gamma_c[..., 0] * sa + gamma_c[..., 1] * ca,
+         gamma_c[..., 2]),
+        axis=-1,
+    )
+    gm = rate_squared * s0**3
+    r0m = s0 * cosh_x
+    return ds, rate_squared, gm, s0, alpha0, x, r0, r0m, v0_circ
+
+
+def _kepler_natural5_with_config(orbit_raw, theta, theta_star, pi_en, pi_ee, config, *, safe=False):
+    e_vec, _natural = _kepler_eccentricity_coordinates(
+        orbit_raw[..., 3], orbit_raw[..., 4],
+        mode=config.eccentricity_mode, scale=config.eccentricity_scale,
+    )
+    e1, e2 = e_vec[..., 0], e_vec[..., 1]
+    (_, _, gm, s0, _, x, r0, r0m, v0_circ) = _kepler_circular_state_with_config(
+        orbit_raw, theta, theta_star, pi_en, pi_ee, config, safe=safe
+    )
+    r_hat = r0 / jnp.maximum(r0m, jnp.finfo(r0m.dtype).tiny)[..., None]
+    t_raw = v0_circ - jnp.sum(v0_circ * r_hat, axis=-1)[..., None] * r_hat
+    t_norm = jnp.sqrt(jnp.sum(t_raw * t_raw, axis=-1))
+    t_hat = t_raw / jnp.maximum(t_norm, jnp.finfo(t_norm.dtype).tiny)[..., None]
+    one_plus_e1 = 1.0 + e1
+    speed = jnp.sqrt(gm / (jnp.maximum(r0m, jnp.finfo(r0m.dtype).tiny) * one_plus_e1))
+    v0 = speed[..., None] * (one_plus_e1[..., None] * t_hat - e2[..., None] * r_hat)
+    w1 = jnp.sum(r0[..., :2] * v0[..., :2], axis=-1) / s0**2
+    w2 = (r0[..., 0] * v0[..., 1] - r0[..., 1] * v0[..., 0]) / s0**2
+    w3 = v0[..., 2] / s0
+    szs = jnp.sinh(x)
+    denom = 1.0 - e1**2 - e2**2
+    if safe:
+        denom = jnp.maximum(denom, jnp.finfo(denom.dtype).tiny)
+    ar = (1.0 + e1) / denom
+    return jnp.stack((w1, w2, w3, szs, ar), axis=-1), e_vec, _natural, r0, v0, gm
+
+
+class KeplerOrbitPhysicalAdapter:
+    """Decode the MB21333 eccentricity-vector LOM chart.
+
+    The adapter owns only the raw-orbit to natural GAPMOE orbit block
+    ``(g1,g2,g3,lom_szs,lom_ar)`` and its exact five-dimensional Jacobian.
+    Physical Galactic density conversion and its Jacobian remain a downstream
+    GAPMOE responsibility.
+    """
+
+    name = "kepler_orbit_physical_adapter"
+    kind = "kepler"
+    physical_output_names = ("g1", "g2", "g3", "lom_szs", "lom_ar")
+
+    def __init__(self, *, config: KeplerOrbitAdapterConfig | None = None, **overrides):
+        if config is not None and overrides:
+            raise TypeError("config cannot be combined with adapter configuration overrides")
+        config = config or KeplerOrbitAdapterConfig(**overrides)
+        if not isinstance(config, KeplerOrbitAdapterConfig):
+            raise TypeError("config must be a KeplerOrbitAdapterConfig")
+        self.config = config
+        self._raw_permutation = _permutation(
+            config.coordinate_order, ("DS_raw", "q1", "q2", "a1", "a2"), "coordinate_order"
+        )
+        self._theta_permutation = _permutation(
+            config.theta_coordinate_order, _THETA_ORDER, "theta_coordinate_order"
+        )
+        self._jacobian_fn = jax.jit(jax.jacfwd(self._natural5_from_raw, argnums=0))
+        self._safe_jacobian_fn = jax.jit(jax.jacfwd(self._natural5_from_raw_safe, argnums=0))
+        self._provenance = _runtime_provenance()
+
+    @property
+    def sampler_coordinate_names(self):
+        return tuple(self.config.coordinate_order)
+
+    @property
+    def coordinate_names(self):
+        return tuple(f"z_{name}" for name in self.config.coordinate_order)
+
+    @property
+    def context_requirements(self):
+        return tuple(
+            _PHYSICAL_THETA_ORDER
+            + (self.config.theta_star_name, self.config.pi_en_name, self.config.pi_ee_name)
+        )
+
+    @property
+    def lom_reference_epoch(self):
+        return self.config.lom_reference_epoch
+
+    def _raw_canonical(self, raw):
+        return _canonical_named(
+            raw, self.config.coordinate_order,
+            ("DS_raw", "q1", "q2", "a1", "a2"), "coordinate_order"
+        )
+
+    def _theta(self, values):
+        return _theta_from_named_values(values, self.config)
+
+    def _natural5_from_raw(self, raw, theta, theta_star, pi_en, pi_ee):
+        raw = self._raw_canonical(raw)
+        theta = theta[..., jnp.asarray(self._theta_permutation, dtype=jnp.int32)]
+        return _kepler_natural5_with_config(
+            raw, theta, theta_star, pi_en, pi_ee, self.config, safe=False
+        )[0]
+
+    def _natural5_from_raw_safe(self, raw, theta, theta_star, pi_en, pi_ee):
+        raw = self._raw_canonical(raw)
+        theta = theta[..., jnp.asarray(self._theta_permutation, dtype=jnp.int32)]
+        return _kepler_natural5_with_config(
+            raw, theta, theta_star, pi_en, pi_ee, self.config, safe=True
+        )[0]
+
+    def jacobian_from_raw(self, raw, theta, theta_star, pi_en, pi_ee, *, safe=False):
+        """Return ``d(g1,g2,g3,lom_szs,lom_ar)/d(raw orbit)``."""
+
+        fn = self._safe_jacobian_fn if safe else self._jacobian_fn
+        return fn(raw, theta, theta_star, pi_en, pi_ee)
+
+    def log_abs_det_orbit_wrt_raw(
+        self, raw, theta, theta_star, pi_en, pi_ee, *, safe=False
+    ):
+        """Return the adapter-owned orbit-block log absolute determinant."""
+
+        sign, logdet = jnp.linalg.slogdet(
+            self.jacobian_from_raw(raw, theta, theta_star, pi_en, pi_ee, safe=safe)
+        )
+        return jnp.where((sign != 0.0) & jnp.isfinite(logdet), logdet, -jnp.inf)
+
+    def decode_raw(self, raw, theta, theta_star, pi_en, pi_ee, *, safe=False):
+        raw = _as_float_array(raw)
+        if raw.shape[-1:] != (5,):
+            raise ValueError("Kepler orbit raw coordinates must have a final dimension of length five")
+        raw_canonical = self._raw_canonical(raw)
+        theta = _as_float_array(theta)
+        theta_canonical = theta[..., jnp.asarray(self._theta_permutation, dtype=jnp.int32)]
+        ds, rho, theta_e, pi_e, ml, orbital_scale, rate_squared = _scale_squared_kepler(
+            raw_canonical, theta_canonical, theta_star, pi_en, pi_ee, self.config, safe=safe
+        )
+        natural5, e_vec, natural, r0, v0, gm = _kepler_natural5_with_config(
+            raw_canonical, theta_canonical, theta_star, pi_en, pi_ee, self.config, safe=safe
+        )
+        jacobian = self.jacobian_from_raw(raw, theta, theta_star, pi_en, pi_ee, safe=safe)
+        sign, logdet = jnp.linalg.slogdet(jacobian)
+        pi_e_input = jnp.hypot(pi_en, pi_ee)
+        valid_context = (
+            jnp.isfinite(pi_e_input)
+            & (pi_e_input > jnp.finfo(jnp.asarray(pi_e_input).dtype).tiny)
+            & jnp.isfinite(theta_star)
+            & (jnp.asarray(theta_star) > 0.0)
+        )
+        valid = (
+            (sign != 0.0)
+            & jnp.all(jnp.isfinite(natural5))
+            & jnp.all(jnp.isfinite(e_vec))
+            & (jnp.sum(e_vec * e_vec, axis=-1) < 1.0)
+            & jnp.isfinite(logdet)
+            & valid_context
+        )
+        logdet = jnp.where(valid, logdet, -jnp.inf)
+        e_mag = jnp.sqrt(jnp.sum(e_vec * e_vec, axis=-1))
+        gamma = natural5[..., :3]
+        gapmoe = _restore_named(
+            jnp.concatenate(
+                (
+                    theta_canonical[..., 0, None],
+                    jnp.exp(theta_canonical[..., 1, None]),
+                    theta_canonical[..., 2, None],
+                    rho[..., None],
+                    jnp.exp(theta_canonical[..., 3, None]),
+                    jnp.exp(theta_canonical[..., 4, None]),
+                    theta_canonical[..., 6, None],
+                    jnp.asarray(pi_en)[..., None],
+                    jnp.asarray(pi_ee)[..., None],
+                    gamma,
+                    natural5[..., 3:],
+                ), axis=-1,
+            ),
+            self.config.gapmoe_coordinate_order,
+            _GAPMOE_KEPLER_ORDER,
+        )
+        return KeplerOrbitState(
+            raw_canonical, ds, rho, _as_float_array(theta_star), theta_e, pi_e,
+            ml, orbital_scale, rate_squared, gamma, natural5[..., 3], natural5[..., 4],
+            gapmoe, e_vec, natural, e_mag, r0, v0, gm, sign, logdet,
+        )
+
+    def decode(self, raw_coordinates, context: Mapping[str, Any], *, safe=False):
+        if not isinstance(context, Mapping):
+            raise TypeError("orbit adapter context must be a mapping")
+        theta = self._theta(context)
+        state = self.decode_raw(
+            raw_coordinates, theta,
+            context[self.config.theta_star_name],
+            context[self.config.pi_en_name],
+            context[self.config.pi_ee_name],
+            safe=safe,
+        )
+        return {
+            "g1": state.gamma[..., 0], "g2": state.gamma[..., 1],
+            "g3": state.gamma[..., 2], "lom_szs": state.lom_szs, "lom_ar": state.lom_ar,
+        }, state.log_abs_det_orbit_wrt_raw
+
+    def decode_values(self, values: Mapping[str, Any], *, safe=False):
+        raw = jnp.stack([jnp.asarray(values[name]) for name in self.sampler_coordinate_names], axis=-1)
+        return self.decode(raw, values, safe=safe)
+
+    def encode(self, values: Mapping[str, Any]):
+        missing = [name for name in self.sampler_coordinate_names if name not in values]
+        if missing:
+            raise ValueError("Kepler adapter encode requires raw coordinates: " + ", ".join(missing))
+        return np.asarray([float(values[name]) for name in self.sampler_coordinate_names])
+
+    def compose_target(self, physical_target: Callable[[KeplerOrbitState], Any]):
+        if not callable(physical_target):
+            raise TypeError("physical_target must be callable")
+
+        def target(raw, theta, theta_star, pi_en, pi_ee):
+            state = self.decode_raw(raw, theta, theta_star, pi_en, pi_ee)
+            return jnp.asarray(physical_target(state)) + state.log_abs_det_orbit_wrt_raw
+
+        target.__name__ = "kepler_orbit_physical_target"
+        return target
+
+    def metadata(self):
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "sampler_coordinate_names": list(self.sampler_coordinate_names),
+            "coordinate_names": list(self.coordinate_names),
+            "physical_output_names": list(self.physical_output_names),
+            "context_requirements": list(self.context_requirements),
+            "configuration": self.config.metadata(),
+            "jacobian_convention": "log|det d(g1,g2,g3,lom_szs,lom_ar)/d(raw orbit)|",
+            "orbit_jacobian_owner": "kepler_orbit_physical_adapter",
+            "raw_coordinate_prior_owner": "model",
+            "gapmoe_interface": {
+                "coordinate_order": list(self.config.gapmoe_coordinate_order),
+                "physical_mapper_owner": "gapmoe",
+                "physical_jacobian_included": False,
+            },
+            "theta_star": {
+                "input": "realized_theta_star_mas",
+                "scatter_owner": "caller/model",
+                "deterministic_flux_relation": False,
+            },
+            "provenance": dict(self._provenance),
         }
 
 
@@ -831,9 +1600,15 @@ __all__ = [
     "CircularOrbitAdapterConfig",
     "CircularOrbitPhysicalAdapter",
     "CircularOrbitState",
+    "KeplerOrbitAdapterConfig",
+    "KeplerOrbitPhysicalAdapter",
+    "KeplerOrbitState",
+    "OrbitPhysicalAdapterProtocol",
     "circular_gamma_from_ratios",
     "circular_orbit_scale_squared",
     "hmc_to_circular_log_abs_det_jacobian",
+    "circular_gamma_from_q",
+    "kepler_eccentricity_vector",
     "MB21333_DAYS_PER_YEAR",
     "MB21333_GRAVITATIONAL_CONSTANT",
     "MB21333_KAPPA",

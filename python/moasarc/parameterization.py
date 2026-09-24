@@ -40,6 +40,7 @@ class ParameterizationConfig:
     orbit: str = "auto"
     conditional_harmonics: int = 5
     orbit_chart: VelocityStereographicOrbitChart | None = None
+    orbit_adapter: Any = None
 
     def __post_init__(self):
         if self.parallax not in {"auto", "direct", "lb_logpolar", "lb_conditional"}:
@@ -47,9 +48,11 @@ class ParameterizationConfig:
                 "parallax must be 'auto', 'direct', 'lb_logpolar', or "
                 "'lb_conditional'"
             )
-        if self.orbit not in {"auto", "linear", "q", VELOCITY_STEREOGRAPHIC}:
+        if self.orbit not in {
+            "auto", "linear", "q", VELOCITY_STEREOGRAPHIC, "circular", "kepler"
+        }:
             raise ValueError(
-                "orbit must be 'auto', 'linear', 'q', or "
+                "orbit must be 'auto', 'linear', 'q', 'circular', 'kepler', or "
                 "'velocity_stereographic'"
             )
         if self.orbit_chart is not None and not isinstance(
@@ -66,6 +69,20 @@ class ParameterizationConfig:
             raise ValueError(
                 "orbit_chart is only valid with orbit='velocity_stereographic'"
             )
+        if self.orbit in {"circular", "kepler"} and self.orbit_adapter is None:
+            raise ValueError(
+                f"orbit={self.orbit!r} requires an explicit orbit_adapter"
+            )
+        if self.orbit not in {"circular", "kepler"} and self.orbit_adapter is not None:
+            raise ValueError(
+                "orbit_adapter is only valid with orbit='circular' or orbit='kepler'"
+            )
+        if self.orbit_adapter is not None:
+            kind = getattr(self.orbit_adapter, "kind", None)
+            if kind != self.orbit:
+                raise ValueError(
+                    f"orbit_adapter kind {kind!r} does not match orbit={self.orbit!r}"
+                )
         if (
             isinstance(self.conditional_harmonics, bool)
             or int(self.conditional_harmonics) != self.conditional_harmonics
@@ -538,19 +555,109 @@ class _VelocityStereographicBlock(_Block):
         return result
 
 
+class _OrbitRawBlock(_Block):
+    """Raw scalar-prior block followed by an adapter-owned derived map."""
+
+    def __init__(self, parameters, initial):
+        self._blocks = tuple(_scalar_block(parameter) for parameter in parameters)
+        self.names = tuple(parameter.name for parameter in parameters)
+        self.coordinate_names = tuple(
+            name for block in self._blocks for name in block.coordinate_names
+        )
+        self._initial = dict(initial)
+
+    @property
+    def dimension(self):
+        return sum(block.dimension for block in self._blocks)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        values = {}
+        logdet = jnp.asarray(0.0, dtype=jnp.asarray(coordinates).dtype)
+        offset = 0
+        for block in self._blocks:
+            decoded, block_logdet = block.decode(
+                coordinates[offset:offset + block.dimension]
+            )
+            values.update(decoded)
+            logdet = logdet + block_logdet
+            offset += block.dimension
+        return values, logdet
+
+    def encode(self, values):
+        return np.concatenate([block.encode(values) for block in self._blocks])
+
+    def metadata(self):
+        return {
+            "kind": "orbit_raw",
+            "physical": list(self.names),
+            "coordinate_names": list(self.coordinate_names),
+            "blocks": [block.metadata() for block in self._blocks],
+        }
+
+
+class _OrbitAdapterBlock(_Block):
+    """Adapter route whose scalar block emits raw values for post-decode use."""
+
+    def __init__(self, adapter, raw_block):
+        self.adapter = adapter
+        self.raw_block = raw_block
+        self.names = tuple(raw_block.names)
+        self.coordinate_names = tuple(raw_block.coordinate_names)
+
+    @property
+    def dimension(self):
+        return self.raw_block.dimension
+
+    def decode(self, coordinates):
+        return self.raw_block.decode(coordinates)
+
+    def encode(self, values):
+        return self.raw_block.encode(values)
+
+    def metadata(self):
+        result = self.adapter.metadata()
+        result["kind"] = "orbit_adapter"
+        result["raw_block"] = self.raw_block.metadata()
+        return result
+
+
 class ParameterizationPlan:
     """Concrete built-in mapping from sampler coordinates to physical values."""
 
-    def __init__(self, parameters, blocks, initial_values, config, *, orbit_chart=None):
+    def __init__(
+        self,
+        parameters,
+        blocks,
+        initial_values,
+        config,
+        *,
+        orbit_chart=None,
+        orbit_adapter=None,
+    ):
         self.parameters = tuple(parameters)
         self.blocks = tuple(blocks)
         self.config = config
         self.orbit_chart = orbit_chart
+        self.orbit_adapter = orbit_adapter
         self._initial_values = dict(initial_values)
         self.coordinate_names = tuple(
             name for block in self.blocks for name in block.coordinate_names
         )
         self.physical_names = tuple(parameter.name for parameter in self.parameters)
+        self.derived_names = tuple(
+            getattr(orbit_adapter, "physical_output_names", ())
+            if orbit_adapter is not None else ()
+        )
+        if set(self.physical_names) & set(self.derived_names):
+            raise ValueError(
+                "orbit adapter derived outputs cannot also be independently sampled: "
+                + ", ".join(sorted(set(self.physical_names) & set(self.derived_names)))
+            )
+        self.output_names = self.physical_names + tuple(
+            name for name in self.derived_names if name not in self.physical_names
+        )
         if len(self.coordinate_names) != len(self.physical_names):
             raise RuntimeError("parameterization changed target dimension")
 
@@ -558,7 +665,7 @@ class ParameterizationPlan:
     def dimension(self):
         return len(self.coordinate_names)
 
-    def decode(self, position):
+    def decode(self, position, *, context=None):
         import jax.numpy as jnp
 
         position = jnp.asarray(position)
@@ -577,6 +684,18 @@ class ParameterizationPlan:
             values.update(decoded)
             logdet = logdet + block_logdet
             offset += block.dimension
+        if self.orbit_adapter is not None:
+            adapter_context = dict(context or {})
+            adapter_context.update(values)
+            # The adapter evaluates a finite stabilized branch for invalid
+            # physical contexts and returns ``-inf`` through its validity
+            # mask.  This keeps reverse-mode gradients out of NaN intermediates
+            # while preserving the target's hard support contract.
+            derived, adapter_logdet = self.orbit_adapter.decode_values(
+                adapter_context, safe=True
+            )
+            values.update(derived)
+            logdet = logdet + adapter_logdet
         return values, logdet
 
     def encode(self, values: Mapping[str, float]):
@@ -592,12 +711,16 @@ class ParameterizationPlan:
         result = {
             "coordinate_names": list(self.coordinate_names),
             "physical_names": list(self.physical_names),
+            "derived_names": list(self.derived_names),
+            "output_names": list(self.output_names),
             "parallax": self.config.parallax,
             "orbit": self.config.orbit,
             "blocks": [block.metadata() for block in self.blocks],
         }
         if self.orbit_chart is not None:
             result["orbit_chart"] = self.orbit_chart.metadata()
+        if self.orbit_adapter is not None:
+            result["orbit_adapter"] = self.orbit_adapter.metadata()
         return result
 
     def compose_orbit_target(self, old_target):
@@ -681,6 +804,7 @@ def build_parameterization(
             "use orbit='auto' or 'linear' for the current HMC core"
         )
     orbit_chart = config.orbit_chart
+    orbit_adapter = config.orbit_adapter
     names = [parameter.name for parameter in parameters]
     initial = {parameter.name: _prior_initial(parameter.prior) for parameter in parameters}
     if initial_values:
@@ -741,9 +865,44 @@ def build_parameterization(
                 + "; use chart.compose_target() for a target whose old orbit "
                 "coordinates are produced by a separate physical adapter"
             )
+    adapter_raw_names = set()
+    adapter_inserted = False
+    if orbit_adapter is not None:
+        adapter_raw_names = set(orbit_adapter.sampler_coordinate_names)
+        missing = sorted(adapter_raw_names - set(names))
+        if missing:
+            raise ValueError(
+                f"{config.orbit} orbit adapter raw coordinates are missing: "
+                + ", ".join(missing)
+            )
+        derived = set(getattr(orbit_adapter, "physical_output_names", ()))
+        duplicate = sorted(derived & set(names))
+        if duplicate:
+            raise ValueError(
+                "orbit adapter outputs must be derived, not independently sampled: "
+                + ", ".join(duplicate)
+            )
+        if config.orbit == "circular" and not hasattr(orbit_adapter, "chart"):
+            raise TypeError("circular orbit adapter must expose its velocity chart")
     chart_inserted = False
     for parameter in parameters:
         if parameter.name in skipped:
+            continue
+        if orbit_adapter is not None and parameter.name in adapter_raw_names:
+            first_raw = orbit_adapter.sampler_coordinate_names[0]
+            if parameter.name != first_raw:
+                continue
+            raw_parameters = [
+                next(item for item in parameters if item.name == raw_name)
+                for raw_name in orbit_adapter.sampler_coordinate_names
+            ]
+            if config.orbit == "circular":
+                raw_block = _VelocityStereographicBlock(orbit_adapter.chart)
+            else:
+                raw_block = _OrbitRawBlock(raw_parameters, initial)
+            blocks.append(_OrbitAdapterBlock(orbit_adapter, raw_block))
+            skipped.update(adapter_raw_names)
+            adapter_inserted = True
             continue
         if (
             config.orbit == VELOCITY_STEREOGRAPHIC
@@ -779,11 +938,14 @@ def build_parameterization(
 
     if config.orbit == VELOCITY_STEREOGRAPHIC and not chart_inserted:
         raise RuntimeError("velocity_stereographic orbit block was not inserted")
+    if orbit_adapter is not None and not adapter_inserted:
+        raise RuntimeError(f"{config.orbit} orbit adapter block was not inserted")
     concrete = ParameterizationConfig(
         parallax=parallax,
         orbit=config.orbit,
         conditional_harmonics=config.conditional_harmonics,
         orbit_chart=orbit_chart,
+        orbit_adapter=orbit_adapter,
     )
     return ParameterizationPlan(
         parameters,
@@ -791,6 +953,7 @@ def build_parameterization(
         initial,
         concrete,
         orbit_chart=orbit_chart,
+        orbit_adapter=orbit_adapter,
     )
 
 

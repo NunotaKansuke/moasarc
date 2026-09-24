@@ -181,9 +181,24 @@ def kepler_orbital_motion(
             arm1 * szs * w12 - arm2 * w1 * w3 - ar * szs * w33,
         )
     )
-    x_norm = _safe_sqrt(jnp.sum(x_axis_unscaled * x_axis_unscaled))
-    x_axis = x_axis_unscaled / x_norm
-    eccentricity = x_norm / (ar * sqsmix * wt2)
+    # At the circular, zero-rate pivot the Laplace--Runge--Lenz direction is
+    # undefined even though the projected circular orbit is perfectly valid.
+    # Choose a deterministic in-plane fallback instead of creating 0/0; the
+    # fallback is selected with a finite denominator so reverse-mode AD also
+    # remains finite at the exact e=0 point.
+    x_norm_squared = jnp.sum(x_axis_unscaled * x_axis_unscaled)
+    x_norm_safe = _safe_sqrt(jnp.where(x_norm_squared > _BRANCH_EPS**2,
+                                       x_norm_squared, 1.0))
+    x_norm = jnp.where(x_norm_squared > _BRANCH_EPS**2,
+                       x_norm_safe, 0.0)
+    x_axis_candidate = x_axis_unscaled / x_norm_safe
+    x_axis_fallback = jnp.asarray((1.0, 0.0, 0.0), dtype=x_axis_unscaled.dtype)
+    x_axis = jnp.where(
+        (x_norm_squared > _BRANCH_EPS**2)[..., None],
+        x_axis_candidate,
+        x_axis_fallback,
+    )
+    eccentricity = x_norm / (ar * sqsmix * jnp.maximum(wt2, _BRANCH_EPS))
     y_axis = jnp.cross(z_axis, x_axis)
 
     conu = (x_axis[0] + x_axis[2] * szs) / sqsmix
@@ -193,8 +208,16 @@ def kepler_orbital_motion(
         1.0,
     )
     sign = jnp.where(y_axis[0] + y_axis[2] * szs > 0.0, 1.0, -1.0)
-    e0 = jnp.arccos(cos_e0) * sign
-    sin_e0 = _safe_sqrt(1.0 - cos_e0 * cos_e0) * sign
+    sin_e0_squared = jnp.maximum(1.0 - cos_e0 * cos_e0, 0.0)
+    sin_e0_safe = _safe_sqrt(jnp.where(
+        sin_e0_squared > _BRANCH_EPS**2, sin_e0_squared, 1.0
+    ))
+    sin_e0 = jnp.where(
+        sin_e0_squared > _BRANCH_EPS**2, sin_e0_safe, 0.0
+    ) * sign
+    # atan2 is regular at (sin_e0, cos_e0)=(0,1), whereas arccos has an
+    # infinite derivative at the circular limit.
+    e0 = jnp.arctan2(sin_e0, cos_e0)
     time_periapsis = reference_time - (
         e0 - eccentricity * sin_e0
     ) / mean_motion
@@ -219,7 +242,7 @@ def kepler_orbital_motion(
         & (mean_motion > 0.0)
         & jnp.all(jnp.isfinite(z_axis))
         & jnp.isfinite(x_norm)
-        & (x_norm > 0.0)
+        & (x_norm >= 0.0)
         & jnp.isfinite(eccentricity)
         & (eccentricity >= 0.0)
         & (eccentricity < 1.0)

@@ -353,7 +353,7 @@ class NUTS:
             medians = {
                 name: float(np.median(values))
                 for name, values in current.samples.items()
-                if np.asarray(values).ndim == 2
+                if name in target.physical_names and np.asarray(values).ndim == 2
             }
             retry_initial = target.encode(medians)
             current = self._run_once(

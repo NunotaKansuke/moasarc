@@ -194,6 +194,24 @@ class CompiledTarget:
             initial_values=effective_initial,
             source_flux_chart=getattr(model, "_source_flux_chart", None),
         )
+        orbit_adapter = self.parameterization.orbit_adapter
+        if orbit_adapter is not None:
+            fixed_derived = sorted(
+                set(self.parameterization.derived_names) & set(model._fixed)
+            )
+            if fixed_derived:
+                raise ValueError(
+                    "orbit adapter outputs cannot also be fixed model values: "
+                    + ", ".join(fixed_derived)
+                )
+            model_epoch = getattr(getattr(model, "microlensing", None), "t_ref", None)
+            adapter_epoch = getattr(orbit_adapter, "lom_reference_epoch", None)
+            if model_epoch is not None and adapter_epoch is not None:
+                if not np.isclose(float(model_epoch), float(adapter_epoch), rtol=0.0, atol=1e-10):
+                    raise ValueError(
+                        "orbit adapter LOM reference epoch does not match "
+                        f"MicrolensModel.t_ref: {adapter_epoch!r} != {model_epoch!r}"
+                    )
         # Materialize once so invalid initial values fail at compile time rather
         # than only when NUTS first asks for its initial position.
         self._initial_position = np.asarray(
@@ -203,7 +221,32 @@ class CompiledTarget:
         self._fixed = dict(model._fixed)
         self._has_galactic_prior = model._galactic_prior_term is not None
         self._guards = tuple(model._guards)
-        available = {parameter.name for parameter in parameters} | set(self._fixed)
+        available = (
+            {parameter.name for parameter in parameters}
+            | set(self._fixed)
+            | set(self.parameterization.derived_names)
+        )
+        if orbit_adapter is not None:
+            adapter_config = getattr(orbit_adapter, "config", None)
+            theta_order = tuple(getattr(adapter_config, "theta_coordinate_order", ()))
+            theta_physical = {"t0", "tE", "u0", "rho", "q", "s", "alpha"}
+            has_theta = (
+                set(theta_order).issubset(available)
+                or theta_physical.issubset(available)
+            )
+            context_names = {
+                getattr(adapter_config, "theta_star_name", "theta_star"),
+                getattr(adapter_config, "pi_en_name", "piEN"),
+                getattr(adapter_config, "pi_ee_name", "piEE"),
+            }
+            missing_context = sorted(name for name in context_names if name not in available)
+            if not has_theta:
+                missing_context.extend(sorted(theta_physical - available))
+            if missing_context:
+                raise ValueError(
+                    "orbit adapter context is missing model values: "
+                    + ", ".join(dict.fromkeys(missing_context))
+                )
         for term in model._terms:
             required = getattr(
                 getattr(term, "component", None), "required_parameters", ()
@@ -247,6 +290,14 @@ class CompiledTarget:
         return self.parameterization.physical_names
 
     @property
+    def derived_names(self):
+        return self.parameterization.derived_names
+
+    @property
+    def output_names(self):
+        return self.parameterization.output_names
+
+    @property
     def initial_position(self):
         return self._initial_position.copy()
 
@@ -255,7 +306,7 @@ class CompiledTarget:
         parameterization = self.parameterization
 
         def decode(position):
-            sampled, _logdet = parameterization.decode(position)
+            sampled, _logdet = parameterization.decode(position, context=fixed)
             return {**fixed, **sampled}
 
         return decode
@@ -277,7 +328,7 @@ class CompiledTarget:
             return total
 
         def log_density(position):
-            sampled, logdet = parameterization.decode(position)
+            sampled, logdet = parameterization.decode(position, context=fixed)
             values = {**fixed, **sampled}
             total = logdet
             for parameter in parameters:
@@ -312,7 +363,7 @@ class CompiledTarget:
         return {
             name: np.asarray(value).reshape(leading + np.asarray(value).shape[1:])
             for name, value in decoded.items()
-            if name in self.physical_names
+            if name in self.output_names
         }
 
     def check_gradients(self, position=None):

@@ -1,5 +1,29 @@
 # Ecosystem execution status
 
+## Current: unified circular/Kepler orbit-adapter target route — 2026-09-25
+
+`CircularOrbitPhysicalAdapter` and the new independent
+`KeplerOrbitPhysicalAdapter` now implement a common raw-context decode
+contract. `ParameterizationConfig(orbit="circular"/"kepler",
+orbit_adapter=...)` routes raw priors, adapter-derived physical orbit values,
+and the adapter-owned orbit Jacobian through `CompiledTarget`; `model.nuts()`
+uses that same route without a caller-written target closure. Circular output
+is `(g1,g2,g3)`. Kepler uses `(DS_raw,q1,q2,a1,a2)` and outputs
+`(g1,g2,g3,lom_szs,lom_ar)`.
+
+The Kepler chart supports explicit thermal, uniform-e (`sqrt(e)` natural
+coordinates), and bounded rayleigh/direct eccentricity modes. The e=0 map is
+continuous with the q circular algebra and `lom_ar=1`; MOASARC's existing
+Kepler geometry now has a deterministic circular-pivot basis and finite
+reverse gradients. Epoch mismatch with `MicrolensModel.t_ref` is rejected.
+
+Focused gate: **37 passed** (`test_kepler_orbit_adapter.py`, circular adapter,
+velocity chart, and HMC core). The broader API/geometry run is **66 passed, 2
+failed** on the pre-existing roundoff-level VBM exact-array assertions; no new
+orbit failure was observed. Full-suite acceptance and real-data HMC remain
+out of scope for this slice. See
+[the unified pipeline contract](orbit-adapter-pipeline.md).
+
 ## Current: MB21333 velocity-stereographic orbit chart — 2026-09-25
 
 The reusable `velocity_stereographic` chart is now present in MOASARC. It
