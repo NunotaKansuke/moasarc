@@ -548,6 +548,18 @@ class Engine:
                 preparation_policy=numerics.execution,
                 preparation_options=numerics,
             )
+        if _requires_geometry_batch(microlensing):
+            # The legacy single-curve adapters only know the seven static M1
+            # coordinates.  Higher-order effects must cross the prepared
+            # geometry boundary so parallax/orbital parameters are included
+            # in the same JAX target and native geometry ABI.  Do not silently
+            # discard legacy/adaptive controls: ask the caller to select the
+            # explicit finite/point batch route instead.
+            raise ValueError(
+                "parallax, orbital motion, and xallarap require "
+                "Numerics(execution='batch' or 'prepared') with "
+                "finite_source='finite' or 'point'"
+            )
         _require_static_binary_single(microlensing, selected)
         if selected == "vbm" and (set(numerics._engine_options()) - {"tol", "reltol"}):
             raise ValueError("lcbinint-only controls cannot configure vbm; use dataset-specific numerics")
@@ -1000,6 +1012,16 @@ def _require_static_binary_single(microlensing, engine):
             f"the {engine} adapter currently supports static binary-lens, "
             "single-source curves; unsupported: " + ", ".join(unsupported)
         )
+
+
+def _requires_geometry_batch(microlensing):
+    """Whether the model has parameters owned by :class:`PreparedGeometry`."""
+
+    return bool(
+        microlensing.parallax
+        or microlensing.orbital_motion != "static"
+        or microlensing.xallarap != "none"
+    )
 
 
 class _VbmCurve:
