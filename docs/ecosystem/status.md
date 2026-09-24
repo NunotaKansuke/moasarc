@@ -1,5 +1,17 @@
 # Ecosystem execution status
 
+## Current: MB21333 velocity-stereographic orbit chart — 2026-09-25
+
+The reusable `velocity_stereographic` chart is now present in MOASARC. It
+samples `(DS_raw, z_v1, z_v2)`, maps to the old manual ratio block, and adds
+the JAX autodiff `log|det d(old)/d(new)|` term exactly once. DS configuration,
+velocity scales, gamma3 branch, coordinate order, LOM reference epoch and
+runtime provenance are explicit metadata. The chart is an independent family:
+`linear` remains available, `q` remains reserved, and Kepler/eccentricity
+vectors are not included. Physical `g1,g2,g3`/GAPMOE adaptation remains a
+caller-owned boundary rather than a latent-coordinate alias. Focused chart
+coverage is in `tests/test_velocity_stereographic.py`.
+
 ## Current: API and branch organization — 2026-09-09
 
 The higher-order geometry and engine connection is now at a deliberate

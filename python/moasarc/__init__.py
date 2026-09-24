@@ -16,6 +16,14 @@ from .parameterization import (
     ConditionalParallaxModel,
     ParameterizationConfig,
     ParameterizationPlan,
+    VELOCITY_STEREOGRAPHIC,
+)
+from .orbit import (
+    DSRawConfig,
+    VelocityStereographicOrbitChart,
+    inverse_stereographic_velocity,
+    velocity_stereographic_log_abs_det_jacobian,
+    velocity_to_stereographic,
 )
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from ._preparation import PreparationReport
@@ -27,6 +35,7 @@ __all__ = [
     "CompiledTarget",
     "CmdFluxSupport",
     "ConditionalParallaxModel",
+    "DSRawConfig",
     "EvaluationContext",
     "Event",
     "Engine",
@@ -50,6 +59,7 @@ __all__ = [
     "PreparationReport",
     "ParameterizationConfig",
     "ParameterizationPlan",
+    "VELOCITY_STEREOGRAPHIC",
     "Prior",
     "Site",
     "SkyCoord",
@@ -57,8 +67,12 @@ __all__ = [
     "dist",
     "hmc",
     "Uniform",
+    "VelocityStereographicOrbitChart",
+    "inverse_stereographic_velocity",
     "obs",
     "stellar",
+    "velocity_stereographic_log_abs_det_jacobian",
+    "velocity_to_stereographic",
     "magnification",
     "compile_m1_curve",
 ]

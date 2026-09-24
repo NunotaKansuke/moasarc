@@ -4,6 +4,9 @@ Users describe physical parameters and priors.  moasarc owns the sampler
 coordinates: scalar support transforms are selected from the prior and
 coupled microlensing charts are selected by :class:`ParameterizationConfig`.
 There is intentionally no public arbitrary-reparameterization callback.
+The MB21333-compatible ``velocity_stereographic`` block is the one explicit
+three-coordinate orbit hook; its physical speed/geometry adapter remains
+outside this module.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from .priors import Flat, LogFlat, LogNormal, LogUniform, Normal, Uniform
+from .orbit import VELOCITY_STEREOGRAPHIC, VelocityStereographicOrbitChart
 
 
 _PARALLAX_NAMES = ("piEN", "piEE")
@@ -26,13 +30,15 @@ class ParameterizationConfig:
 
     ``parallax='auto'`` starts from a direct pilot and permits the NUTS runner
     to fit and select an ``lb_conditional`` chart when the pilot has a
-    ring-like parallax posterior.  ``orbit`` is reserved for the built-in
-    circular-LOM chart family; scalar parameters remain automatic.
+    ring-like parallax posterior.  ``orbit`` selects an orbit-coordinate
+    family; ``velocity_stereographic`` is a reusable coordinate hook for the
+    MB21333 chart and does not replace the existing ``q`` reservation.
     """
 
     parallax: str = "auto"
     orbit: str = "auto"
     conditional_harmonics: int = 5
+    orbit_chart: VelocityStereographicOrbitChart | None = None
 
     def __post_init__(self):
         if self.parallax not in {"auto", "direct", "lb_logpolar", "lb_conditional"}:
@@ -40,8 +46,25 @@ class ParameterizationConfig:
                 "parallax must be 'auto', 'direct', 'lb_logpolar', or "
                 "'lb_conditional'"
             )
-        if self.orbit not in {"auto", "linear", "q"}:
-            raise ValueError("orbit must be 'auto', 'linear', or 'q'")
+        if self.orbit not in {"auto", "linear", "q", VELOCITY_STEREOGRAPHIC}:
+            raise ValueError(
+                "orbit must be 'auto', 'linear', 'q', or "
+                "'velocity_stereographic'"
+            )
+        if self.orbit_chart is not None and not isinstance(
+            self.orbit_chart, VelocityStereographicOrbitChart
+        ):
+            raise TypeError("orbit_chart must be a VelocityStereographicOrbitChart")
+        if self.orbit == VELOCITY_STEREOGRAPHIC and self.orbit_chart is None:
+            object.__setattr__(
+                self,
+                "orbit_chart",
+                VelocityStereographicOrbitChart(),
+            )
+        if self.orbit != VELOCITY_STEREOGRAPHIC and self.orbit_chart is not None:
+            raise ValueError(
+                "orbit_chart is only valid with orbit='velocity_stereographic'"
+            )
         if (
             isinstance(self.conditional_harmonics, bool)
             or int(self.conditional_harmonics) != self.conditional_harmonics
@@ -491,13 +514,37 @@ class _LBConditionalBlock(_Block):
         return self.model.metadata()
 
 
+class _VelocityStereographicBlock(_Block):
+    """Coupled block for a target written in old manual orbit coordinates."""
+
+    def __init__(self, chart: VelocityStereographicOrbitChart):
+        self.chart = chart
+        self.names = tuple(chart.old_coordinate_order)
+        self.coordinate_names = tuple(chart.coordinate_order)
+
+    def decode(self, coordinates):
+        old = self.chart.decode(coordinates)
+        return dict(zip(self.names, old)), self.chart.log_abs_det_jacobian(coordinates)
+
+    def encode(self, values):
+        old = np.asarray([values[name] for name in self.names], dtype=float)
+        return np.asarray(self.chart.encode(old), dtype=float)
+
+    def metadata(self):
+        result = self.chart.metadata()
+        result["kind"] = "velocity_stereographic_orbit"
+        result["physical_names"] = list(self.names)
+        return result
+
+
 class ParameterizationPlan:
     """Concrete built-in mapping from sampler coordinates to physical values."""
 
-    def __init__(self, parameters, blocks, initial_values, config):
+    def __init__(self, parameters, blocks, initial_values, config, *, orbit_chart=None):
         self.parameters = tuple(parameters)
         self.blocks = tuple(blocks)
         self.config = config
+        self.orbit_chart = orbit_chart
         self._initial_values = dict(initial_values)
         self.coordinate_names = tuple(
             name for block in self.blocks for name in block.coordinate_names
@@ -541,13 +588,23 @@ class ParameterizationPlan:
         return self.encode({})
 
     def metadata(self):
-        return {
+        result = {
             "coordinate_names": list(self.coordinate_names),
             "physical_names": list(self.physical_names),
             "parallax": self.config.parallax,
             "orbit": self.config.orbit,
             "blocks": [block.metadata() for block in self.blocks],
         }
+        if self.orbit_chart is not None:
+            result["orbit_chart"] = self.orbit_chart.metadata()
+        return result
+
+    def compose_orbit_target(self, old_target):
+        """Compose an old-coordinate target when a velocity chart is selected."""
+
+        if self.orbit_chart is None:
+            return old_target
+        return self.orbit_chart.compose_target(old_target)
 
 
 def _prior_initial(prior):
@@ -622,6 +679,7 @@ def build_parameterization(
             "the built-in circular-LOM q chart is the next migration slice; "
             "use orbit='auto' or 'linear' for the current HMC core"
         )
+    orbit_chart = config.orbit_chart
     names = [parameter.name for parameter in parameters]
     initial = {parameter.name: _prior_initial(parameter.prior) for parameter in parameters}
     if initial_values:
@@ -669,8 +727,30 @@ def build_parameterization(
                 raise ValueError(
                     f"source flux {name!r} must use a log-domain prior"
                 )
+    velocity_chart_names = set()
+    if config.orbit == VELOCITY_STEREOGRAPHIC:
+        if orbit_chart is None:
+            raise RuntimeError("velocity_stereographic requires an orbit chart")
+        velocity_chart_names = set(orbit_chart.old_coordinate_order)
+        missing = sorted(velocity_chart_names - set(names))
+        if missing:
+            raise ValueError(
+                "velocity_stereographic target coordinates are missing: "
+                + ", ".join(missing)
+                + "; use chart.compose_target() for a target whose old orbit "
+                "coordinates are produced by a separate physical adapter"
+            )
+    chart_inserted = False
     for parameter in parameters:
         if parameter.name in skipped:
+            continue
+        if (
+            config.orbit == VELOCITY_STEREOGRAPHIC
+            and parameter.name == orbit_chart.old_coordinate_order[0]
+        ):
+            blocks.append(_VelocityStereographicBlock(orbit_chart))
+            skipped.update(velocity_chart_names)
+            chart_inserted = True
             continue
         if parameter.name in source_flux_names:
             blocks.append(
@@ -696,12 +776,21 @@ def build_parameterization(
             continue
         blocks.append(_scalar_block(parameter))
 
+    if config.orbit == VELOCITY_STEREOGRAPHIC and not chart_inserted:
+        raise RuntimeError("velocity_stereographic orbit block was not inserted")
     concrete = ParameterizationConfig(
         parallax=parallax,
         orbit=config.orbit,
         conditional_harmonics=config.conditional_harmonics,
+        orbit_chart=orbit_chart,
     )
-    return ParameterizationPlan(parameters, blocks, initial, concrete)
+    return ParameterizationPlan(
+        parameters,
+        blocks,
+        initial,
+        concrete,
+        orbit_chart=orbit_chart,
+    )
 
 
 def _fourier_design(phi, harmonics):
@@ -821,6 +910,7 @@ def galactic_tangent_basis(ra_deg, dec_deg):
 
 
 __all__ = [
+    "VELOCITY_STEREOGRAPHIC",
     "ConditionalParallaxModel",
     "ParameterizationConfig",
     "ParameterizationPlan",

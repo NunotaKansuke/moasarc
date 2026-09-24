@@ -328,6 +328,12 @@ config = moasarc.hmc.NUTSConfig(
 result = model.nuts(config=config)
 ```
 
+The independent MB21333 velocity-direction orbit chart is available as
+`orbit="velocity_stereographic"`; see the
+[chart contract](docs/ecosystem/velocity-stereographic-chart.md) for its
+`(DS_raw, z_v1, z_v2)` order, old-ratio boundary, and Jacobian convention.
+The existing `q` chart remains reserved and is not replaced.
+
 With `parallax="auto"`, moasarc can run a direct pilot, detect a ring-like
 posterior, fit the event-local periodic `m(phi)` / `s(phi)` model, and rerun
 production NUTS in the `lb_conditional` chart.  The ICRS north/east to Galactic

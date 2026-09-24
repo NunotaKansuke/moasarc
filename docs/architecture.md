@@ -102,6 +102,13 @@ Implemented coupled parallax blocks:
 `lb_conditional` coefficients are fitted from pilot samples and are never
 silently reused across events.
 
+The independent `velocity_stereographic` orbit chart is documented in
+[the ecosystem chart contract](ecosystem/velocity-stereographic-chart.md).
+It samples `(DS_raw, z_v1, z_v2)`, maps to the old manual ratio block, and
+adds only the old-wrt-new chart Jacobian. It does not replace `linear` or the
+reserved `q` chart, and it does not reinterpret GAPMOE's physical `g1,g2,g3`
+as latent coordinates.
+
 ## NUTS orchestration
 
 `model.nuts()` delegates to the internal NUTS runner, which performs these
