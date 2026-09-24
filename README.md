@@ -334,6 +334,13 @@ The independent MB21333 velocity-direction orbit chart is available as
 `(DS_raw, z_v1, z_v2)` order, old-ratio boundary, and Jacobian convention.
 The existing `q` chart remains reserved and is not replaced.
 
+For circular-orbit integrations, `moasarc.CircularOrbitPhysicalAdapter` maps
+the old chart block plus the seven-coordinate lens `theta`, a realized
+`theta_star`, and parallax to physical
+`(g1,g2,g3)` and GAPMOE's ordered light-curve interface. It records the
+event-side DS raw calibration and adds only the chart/gamma coordinate terms;
+GAPMOE remains responsible for its LC-to-physical Jacobian.
+
 With `parallax="auto"`, moasarc can run a direct pilot, detect a ring-like
 posterior, fit the event-local periodic `m(phi)` / `s(phi)` model, and rerun
 production NUTS in the `lb_conditional` chart.  The ICRS north/east to Galactic

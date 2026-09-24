@@ -25,6 +25,18 @@ from .orbit import (
     velocity_stereographic_log_abs_det_jacobian,
     velocity_to_stereographic,
 )
+from .orbit_physics import (
+    CircularOrbitAdapterConfig,
+    CircularOrbitPhysicalAdapter,
+    CircularOrbitState,
+    MB21333_DAYS_PER_YEAR,
+    MB21333_GRAVITATIONAL_CONSTANT,
+    MB21333_KAPPA,
+    MB21333_RHO_MAX,
+    circular_gamma_from_ratios,
+    circular_orbit_scale_squared,
+    hmc_to_circular_log_abs_det_jacobian,
+)
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from ._preparation import PreparationReport
 from .stellar import StellarModel
@@ -36,6 +48,9 @@ __all__ = [
     "CmdFluxSupport",
     "ConditionalParallaxModel",
     "DSRawConfig",
+    "CircularOrbitAdapterConfig",
+    "CircularOrbitPhysicalAdapter",
+    "CircularOrbitState",
     "EvaluationContext",
     "Event",
     "Engine",
@@ -73,6 +88,13 @@ __all__ = [
     "stellar",
     "velocity_stereographic_log_abs_det_jacobian",
     "velocity_to_stereographic",
+    "MB21333_DAYS_PER_YEAR",
+    "MB21333_GRAVITATIONAL_CONSTANT",
+    "MB21333_KAPPA",
+    "MB21333_RHO_MAX",
+    "circular_gamma_from_ratios",
+    "circular_orbit_scale_squared",
+    "hmc_to_circular_log_abs_det_jacobian",
     "magnification",
     "compile_m1_curve",
 ]

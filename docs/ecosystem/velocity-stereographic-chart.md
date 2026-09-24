@@ -37,23 +37,25 @@ coordinates are `n1/n3,n2/n3`, followed by the optional historical affine
 centre and scale. `gamma` is a derived direction; a physical speed can be
 applied explicitly with `chart.gamma_from_direction(...)`.
 
-The chart deliberately stops at this coordinate boundary. MOASARC's physical
-geometry bridge and GAPMOE may use physical `g1,g2,g3` (and, for a Kepler
-orbit, `lom_szs,lom_ar`), but those values are not the latent `z_v1,z_v2`. An
-event-specific speed/DS relation and the physical HMC-to-geometry Jacobian
-remain caller-owned. This avoids importing the MB21333 likelihood or
-duplicating a GAPMOE Jacobian.
+The chart owns only this coordinate boundary. The reusable
+`CircularOrbitPhysicalAdapter` in `moasarc.orbit_physics` is the explicit next
+boundary for a circular orbit: it accepts a realized `theta_star`, parallax,
+and event-side raw-DS calibration, then returns physical `(g1,g2,g3)` and the
+ordered GAPMOE circular interface vector. It does not derive `theta_star`
+from fluxes, import a likelihood, or duplicate GAPMOE's LC-to-physical
+Jacobian. A Kepler orbit still has its own separate `lom_szs,lom_ar` path.
 
 ## API
 
 ```python
+import math
 import moasarc
 
 chart = moasarc.VelocityStereographicOrbitChart(
-    ds_bounds=(1.0, 10.0),
+    ds_bounds=(0.1, 15.9),
     velocity_scales=(0.27700382, 0.50379525),
-    old_ratio_center=(0.0, 0.0),
-    old_ratio_scales=(1.0, 1.0),
+    old_ratio_center=(0.2, 1.0),
+    old_ratio_scales=(0.3, 0.3),
     gamma3_branch="positive",
     lom_reference_epoch=9488.0,
 )
@@ -62,14 +64,48 @@ old = chart.forward(new)          # old <- new
 new = chart.inverse(old)          # new <- old
 log_j = chart.log_abs_det_jacobian(new)
 new_target = chart.compose_target(old_target)
+
+adapter = moasarc.CircularOrbitPhysicalAdapter(
+    chart,
+    config=moasarc.CircularOrbitAdapterConfig(
+        ds_config=moasarc.DSRawConfig("logit", 0.1, 15.9),
+        # MB21333's old context used DS_raw = centre + 0.3*z.
+        ds_raw_center=math.log((9.8 - 0.1) / (15.9 - 9.8)),
+        ds_raw_scale=0.3,
+    ),
+)
+state = adapter.decode_new(new, theta, theta_star, piEN, piEE)
+gamma = state.gamma
+gapmoe_lc = state.gapmoe_coordinates
+# GAPMOE remains the owner of its physical map and its Jacobian:
+physical = adapter.map_to_physical(state, param_type, {"thS": theta_star, "vEarth": vEarth})
+# Optional old-HMC complement (lens/parallax scales are event context):
+log_hmc_j = adapter.hmc_to_circular_log_abs_det_jacobian(
+    chart.forward(new), theta, theta_star, piEN, piEE,
+    lens_coordinate_scales, pi_scales,
+)
 ```
+
+The adapter's default `theta` order is
+`(t0, log_tE, u0, log_q, log_s, rho_raw, alpha)`; `theta_star` is the realized
+source radius in mas, and `(piEN, piEE)` are the physical parallax components.
+The default GAPMOE interface order is
+`(t0,tE,u0,rho,q,s,alpha,piEN,piEE,g1,g2,g3)`.
 
 `ParameterizationConfig(orbit="velocity_stereographic", orbit_chart=chart)`
 exposes the same block through `build_parameterization` when the model's
 declared orbit names are the old manual names. For a target whose physical
 adapter produces those names separately, use `chart.compose_target` at the
-target boundary instead of pretending that GAPMOE's physical names are HMC
-latent names.
+old-coordinate boundary or `adapter.compose_new_target` when the physical
+target consumes the complete decoded state. The latter adds the gamma-wrt-old
+and chart old-wrt-new terms once; GAPMOE still owns its own physical Jacobian.
+
+The explicit values above reproduce the historical MB21333 ratio convention
+and DS interval. A generic chart may retain the constructor defaults, but a
+reproduction analysis must record all of these values in metadata. The
+adapter's `ds_raw_center`/`ds_raw_scale` are optional event-context values;
+the identity defaults are appropriate when `DS_raw` itself is the sampler
+coordinate.
 
 `coordinate_order` and `old_coordinate_order` may be explicit permutations of
 the canonical orders. `DSRawConfig` supports `identity`, `log`, and bounded
@@ -100,6 +136,13 @@ explicitly records:
 - gamma3 branch and `n3` convention;
 - package/version/commit provenance.
 
+The physical adapter metadata additionally records the DS raw affine
+calibration, theta coordinate order, GAPMOE interface order, and the fact that
+theta-star scatter is caller/model-owned rather than deterministic.
+`hmc_to_circular_log_abs_det_jacobian` is the complementary old-HMC lens,
+parallax, and gamma term; it deliberately does not include theta-star scatter
+or GAPMOE's physical Jacobian.
+
 ## Reference correspondence
 
 The implementation follows
@@ -110,7 +153,11 @@ The implementation follows
 2. `velocity_to_stereographic` is the positive/negative branch inverse.
 3. The old block keeps `DS_raw`, converts the direction to `n1/n3,n2/n3`,
    and applies the historical centre/scale.
-4. The target adds the JAX autodiff old-wrt-new `slogdet` once.
+4. `CircularOrbitPhysicalAdapter` reverses that affine ratio convention,
+   applies the MB21333 circular rate algebra, and packs
+   `(t0,tE,u0,rho,q,s,alpha,piEN,piEE,g1,g2,g3)`.
+5. The chart and gamma-map targets add their respective JAX autodiff
+   `slogdet` terms once; the GAPMOE physical Jacobian remains external.
 
 The MOASARC implementation additionally makes the radial origin differentiable
 and exposes configuration/metadata instead of hard-coding MB21333 values.
@@ -121,6 +168,10 @@ and exposes configuration/metadata instead of hard-coding MB21333 values.
 branch invariants, finite origin gradients, finite-difference/JAX Jacobian
 agreement, scale dependence, target equivalence, DS-Jacobian separation,
 coordinate permutations, the parameterization hook, and metadata provenance.
+`tests/test_circular_orbit_adapter.py` compares the physical adapter against an
+independent transcription of the old MB21333 algebra, including DS and
+theta-star handling, gamma Jacobians, GAPMOE interface packing, target
+composition, and (when GAPMOE is installed) physical outputs.
 Existing `linear`, `q` reservation, physical geometry, and engine tests remain
 separate regression gates. A future Kepler/eccentricity-vector chart should
 reuse this boundary and add its own constrained element map and physical

@@ -1,7 +1,7 @@
 """Reusable circular-orbit sampler charts.
 
 This module contains the first orbit-chart migration from the MB21333 HMC
-work.  It deliberately stops at the coordinate boundary: the chart maps
+work. It owns the sampler-coordinate boundary: the chart maps
 
 ``(DS_raw, z_v1, z_v2)``
 
@@ -9,11 +9,11 @@ to the old linear/manual coordinates
 
 ``(DS_raw, gamma1/gamma3, gamma2/gamma3)``.
 
-The caller remains responsible for turning the old ratio coordinates into the
-physical ``(g1, g2, g3)`` interface used by a geometry bridge or a GAPMOE
-parameter type.  Keeping that conversion outside this module prevents an
-event-specific likelihood, source-radius model, or GAPMOE Jacobian from being
-silently duplicated here.
+The event-side conversion from this old sampler block to physical
+``(g1, g2, g3)`` and a GAPMOE interface is provided separately by
+``moasarc.orbit_physics.CircularOrbitPhysicalAdapter``. Keeping that conversion
+outside this chart module prevents an event-specific likelihood, source-radius
+model, or GAPMOE Jacobian from being silently duplicated here.
 
 The velocity coordinates use the same radial construction as the reference
 implementation: ``v = scales * z_v``, ``disk = tanh(|v|) v / |v|``, followed
@@ -432,6 +432,39 @@ class VelocityStereographicOrbitChart:
         )
         return direction[..., :2] / safe_n3[..., None]
 
+    def ratios_from_old(self, coordinates):
+        """Return physical ``(gamma1/gamma3, gamma2/gamma3)`` ratios.
+
+        ``forward`` returns the old *sampler* coordinates.  When a historical
+        manual chart used a nonzero centre or non-unit scales, those values
+        are affine-standardized in the old block.  Physical adapters should
+        call this method before applying an event-specific gamma scale rather
+        than treating the standardized coordinates as ratios directly.
+        """
+
+        canonical = self._canonical(coordinates, self._old_permutation)
+        centre = jnp.asarray(self.old_ratio_center, dtype=canonical.dtype)
+        scales = jnp.asarray(self.old_ratio_scales, dtype=canonical.dtype)
+        return canonical[..., 1:] * scales + centre
+
+    def direction_from_old(self, coordinates):
+        """Return the unit direction represented by old sampler coordinates."""
+
+        ratios = self.ratios_from_old(coordinates)
+        raw_direction = jnp.concatenate(
+            (
+                ratios,
+                jnp.ones((*ratios.shape[:-1], 1), dtype=ratios.dtype),
+            ),
+            axis=-1,
+        )
+        norm = _smooth_norm(raw_direction)
+        return (
+            jnp.asarray(self.gamma3_branch, dtype=raw_direction.dtype)
+            * raw_direction
+            / norm[..., None]
+        )
+
     def forward(self, coordinates):
         """Map new coordinates to old manual-chart coordinates."""
 
@@ -454,20 +487,7 @@ class VelocityStereographicOrbitChart:
         centre = jnp.asarray(self.old_ratio_center, dtype=old_canonical.dtype)
         scales = jnp.asarray(self.old_ratio_scales, dtype=old_canonical.dtype)
         ratios = old_canonical[..., 1:] * scales + centre
-        raw_direction = jnp.concatenate(
-            (
-                ratios,
-                jnp.ones((*ratios.shape[:-1], 1), dtype=ratios.dtype),
-            ),
-            axis=-1,
-        )
-        norm = jnp.linalg.norm(raw_direction, axis=-1)
-        safe_norm = jnp.where(norm > 0.0, norm, jnp.ones_like(norm))
-        direction = (
-            jnp.asarray(self.gamma3_branch, dtype=raw_direction.dtype)
-            * raw_direction
-            / safe_norm[..., None]
-        )
+        direction = self.direction_from_old(old_coordinates)
         velocity = velocity_to_stereographic(
             direction,
             gamma3_branch=self.gamma3_branch,

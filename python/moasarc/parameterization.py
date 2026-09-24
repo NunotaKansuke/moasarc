@@ -5,8 +5,9 @@ coordinates: scalar support transforms are selected from the prior and
 coupled microlensing charts are selected by :class:`ParameterizationConfig`.
 There is intentionally no public arbitrary-reparameterization callback.
 The MB21333-compatible ``velocity_stereographic`` block is the one explicit
-three-coordinate orbit hook; its physical speed/geometry adapter remains
-outside this module.
+three-coordinate orbit hook. Its event-side circular physical adapter lives in
+``moasarc.orbit_physics`` so this sampler layer does not own a likelihood or a
+GAPMOE physical Jacobian.
 """
 
 from __future__ import annotations

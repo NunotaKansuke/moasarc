@@ -4,13 +4,21 @@
 
 The reusable `velocity_stereographic` chart is now present in MOASARC. It
 samples `(DS_raw, z_v1, z_v2)`, maps to the old manual ratio block, and adds
-the JAX autodiff `log|det d(old)/d(new)|` term exactly once. DS configuration,
-velocity scales, gamma3 branch, coordinate order, LOM reference epoch and
-runtime provenance are explicit metadata. The chart is an independent family:
+the JAX autodiff `log|det d(old)/d(new)|` term exactly once. The new
+`CircularOrbitPhysicalAdapter` now connects that block to physical
+`(g1,g2,g3)` and the ordered GAPMOE circular interface without importing a
+likelihood or duplicating GAPMOE's physical Jacobian. DS raw affine context,
+MB21333 constants, theta-star scatter ownership, coordinate orders and runtime
+provenance are explicit metadata. The chart is an independent family:
 `linear` remains available, `q` remains reserved, and Kepler/eccentricity
-vectors are not included. Physical `g1,g2,g3`/GAPMOE adaptation remains a
-caller-owned boundary rather than a latent-coordinate alias. Focused chart
-coverage is in `tests/test_velocity_stereographic.py`.
+vectors are not included. Focused coverage is in
+`tests/test_velocity_stereographic.py` and
+`tests/test_circular_orbit_adapter.py`; the latter includes an independent
+old-algebra golden comparison and optional GAPMOE physical-output check.
+The focused chart/adapter gate is **17 passed**. The full canonical MOASARC
+suite is **169 passed, 7 failed**; all seven failures remain the pre-existing
+autodiff-vbm native exactness/provenance checks (roundoff-level equality and a
+native hash), not orbit/adapter regressions.
 
 ## Current: API and branch organization — 2026-09-09
 
