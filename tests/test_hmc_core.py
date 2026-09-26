@@ -223,3 +223,46 @@ def test_numpyro_nuts_smoke():
     )["x"] == pytest.approx(1.0)
     assert abs(float(np.mean(result.samples["x"])) - 1.5) < 0.25
     assert result.divergences == 0
+
+
+def test_callback_potential_reuses_compiled_value_and_gradient():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 1.5) / 0.3) ** 2
+
+    target = model.compile()
+    position = jnp.asarray([0.25], dtype=jnp.float64)
+    value, gradient = jax.value_and_grad(target.callback_potential_fn)(position)
+    expected_value, expected_gradient = target.value_and_grad(position)
+    assert float(value) == pytest.approx(float(-expected_value), rel=0.0, abs=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(gradient),
+        np.asarray(-expected_gradient),
+        rtol=0.0,
+        atol=1e-12,
+    )
+
+
+def test_numpyro_nuts_can_use_the_inline_potential_explicitly():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 1.5) / 0.3) ** 2
+
+    result = model.nuts(
+        init_param={"x": 1.0},
+        num_warmup=4,
+        num_samples=4,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        potential_evaluation="inline",
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    assert result.samples["x"].shape == (1, 4)
+    assert result.divergences == 0

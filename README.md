@@ -328,6 +328,15 @@ config = moasarc.hmc.NUTSConfig(
 result = model.nuts(config=config)
 ```
 
+For high-dimensional photometric targets, `NUTSConfig.potential_evaluation`
+defaults to `"callback"`. This evaluates NumPyro's potential through the
+already compiled `CompiledTarget.value_and_grad` and keeps the large likelihood
+outside the dynamic NUTS compilation graph. The callback returns the exact
+target value and gradient; it is not a finite-difference approximation. The
+previous inlined path remains available as `potential_evaluation="inline"` for
+compatibility benchmarks. The callback path uses reverse-mode gradients and is
+best paired with the default sequential chain method.
+
 The independent MB21333 velocity-direction orbit chart is available as
 `orbit="velocity_stereographic"`; see the
 [chart contract](docs/ecosystem/velocity-stereographic-chart.md) for its

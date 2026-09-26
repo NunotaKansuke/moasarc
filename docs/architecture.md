@@ -86,6 +86,14 @@ For a joint photometric likelihood, source and blend fluxes are initialized by
 a weighted two-coefficient linear fit at this physical model. The initial
 snapshot is frozen when the target is compiled.
 
+`NUTSConfig.potential_evaluation="callback"` (the default) keeps the compiled
+target's value-and-gradient executable behind a `jax.pure_callback` boundary
+when NumPyro builds the NUTS kernel. A custom VJP forwards the exact compiled
+gradient, so this is an execution/memory optimization rather than a numerical
+approximation. `"inline"` preserves the older inlined potential path for
+controlled comparisons. The callback path is reverse-mode only and uses
+sequential callback evaluation for batched chains.
+
 ## Parameterization layer
 
 `ParameterizationPlan` is composed of internal blocks.  Scalar blocks derive

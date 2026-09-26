@@ -29,6 +29,7 @@ class NUTSConfig:
     dense_mass: bool = True
     x64: bool = True
     chain_method: str = "sequential"
+    potential_evaluation: str = "callback"
     progress_bar: bool = True
     parameterization: ParameterizationConfig = field(
         default_factory=ParameterizationConfig
@@ -59,6 +60,10 @@ class NUTSConfig:
             raise ValueError("max_tree_depth must be between 1 and 15")
         if self.chain_method not in {"sequential", "parallel", "vectorized"}:
             raise ValueError("invalid NumPyro chain_method")
+        if self.potential_evaluation not in {"callback", "inline"}:
+            raise ValueError(
+                "potential_evaluation must be 'callback' or 'inline'"
+            )
         if not 0.0 <= self.divergence_threshold < 1.0:
             raise ValueError("divergence_threshold must be in [0, 1)")
         if not 0.0 < self.retry_target_accept_step < 0.5:
@@ -192,7 +197,11 @@ class NUTS:
                 f"log_density={check.log_density}, gradient={check.gradient}"
             )
         kernel = NumPyroNUTS(
-            potential_fn=target.potential_fn,
+            potential_fn=(
+                target.callback_potential_fn
+                if self.config.potential_evaluation == "callback"
+                else target.potential_fn
+            ),
             target_accept_prob=float(target_accept),
             max_tree_depth=self.config.max_tree_depth,
             dense_mass=self.config.dense_mass,
@@ -218,6 +227,7 @@ class NUTS:
             for name, value in mcmc.get_extra_fields(group_by_chain=True).items()
         }
         diagnostics = _diagnostics(physical, extra)
+        diagnostics["potential_evaluation"] = self.config.potential_evaluation
         return HMCAttempt(
             role=role,
             target=target,

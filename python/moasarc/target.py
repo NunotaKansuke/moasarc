@@ -276,6 +276,12 @@ class CompiledTarget:
         self.decode = jax.jit(raw_decode) if jit else raw_decode
         self.value_and_grad = jax.jit(jax.value_and_grad(raw_log_density)) if jit else jax.value_and_grad(raw_log_density)
         self.potential_fn = lambda position: -self.log_density(position)
+        # NumPyro differentiates ``potential_fn`` while compiling its HMC
+        # kernel. For large photometric targets that can inline the complete
+        # likelihood into the dynamic NUTS tree and create a very large CPU
+        # executable. Keep a second, explicitly host-boundary path that
+        # reuses the already compiled value-and-gradient executable below.
+        self.callback_potential_fn = self._build_callback_potential()
 
     @property
     def dimension(self):
@@ -348,6 +354,65 @@ class CompiledTarget:
             return jnp.where(jnp.isfinite(total), total, -jnp.inf)
 
         return log_density
+
+    def _build_callback_potential(self):
+        """Build a reverse-mode potential with a fixed JAX callback boundary.
+
+        ``self.value_and_grad`` is already a compiled target. Calling it
+        through :func:`jax.pure_callback` prevents NumPyro's NUTS compilation
+        from re-expanding the full photometric graph. The custom VJP supplies
+        the exact gradient returned by that target; this is not a finite
+        difference or an approximate-gradient path.
+
+        The callback path intentionally supports reverse-mode differentiation,
+        which is the mode used by NumPyro's default NUTS kernel. Forward-mode
+        differentiation is not defined for this host-boundary function.
+        """
+
+        import jax
+        import jax.numpy as jnp
+
+        target = self
+        dtype = np.asarray(self.initial_position).dtype
+        result_shape_dtypes = (
+            jax.ShapeDtypeStruct((), dtype),
+            jax.ShapeDtypeStruct((self.dimension,), dtype),
+        )
+
+        def evaluate(position):
+            value, gradient = target.value_and_grad(
+                np.asarray(position, dtype=dtype)
+            )
+            return (
+                np.asarray(-value, dtype=dtype),
+                np.asarray(-gradient, dtype=dtype),
+            )
+
+        def value_and_grad_callback(position):
+            # Keep the memory contract explicit when vectorized or parallel
+            # chains are requested. The default MOASARC chain method is
+            # sequential, so this is normally one callback per evaluation.
+            return jax.pure_callback(
+                evaluate,
+                result_shape_dtypes,
+                jnp.asarray(position, dtype=dtype),
+                vmap_method="sequential",
+            )
+
+        @jax.custom_vjp
+        def potential(position):
+            value, _gradient = value_and_grad_callback(position)
+            return value
+
+        def potential_fwd(position):
+            value, gradient = value_and_grad_callback(position)
+            return value, gradient
+
+        def potential_bwd(gradient, cotangent):
+            return (cotangent * gradient,)
+
+        potential.defvjp(potential_fwd, potential_bwd)
+        return potential
 
     def encode(self, values):
         return self.parameterization.encode(values)
