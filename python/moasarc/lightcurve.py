@@ -38,10 +38,6 @@ class LightCurveLikelihood:
             else self.microlensing.curves(data, engine=engine, numerics=numerics)
         )
         self.data = tuple(term.data for term in self._terms)
-        if any(getattr(term.curve, "_finite_source", None) == "adaptive"
-               or getattr(getattr(term.curve, "_numerics", None), "finite_source", None) == "adaptive"
-               for term in self._terms):
-            raise ValueError("adaptive source selection is prediction-only; use finite_source='finite' or a fixed evaluation_plan for likelihoods")
         names = tuple(dataset.name for dataset in self.data)
         if likelihood == "profile":
             if reference is not None:
@@ -65,7 +61,7 @@ class LightCurveLikelihood:
         # Joint model construction supplies the internal residual-scale
         # component; a standalone/profile likelihood keeps data errors fixed.
         self.noise = (
-            _PhotometricNoise(scale_prior=None) if _noise is None else _noise
+            _PhotometricNoise(explicit=False) if _noise is None else _noise
         )
 
     @property
@@ -101,6 +97,22 @@ class LightCurveLikelihood:
             "reference": self.reference,
             "flux": "profile" if self.likelihood == "profile" else "joint",
             "noise": self.noise.metadata(),
+        }
+
+    def noise_parameters(self, values):
+        """Decode sampled photometric-noise values for each dataset.
+
+        For the ``absolute_ratio`` route the returned mapping contains
+        ``k = error_scale / sigma_star`` and the final-unit additive floor
+        ``S = error_scale * error_floor_ratio``.  The conversion is
+        diagnostic/post-processing only; it does not add another target term.
+        """
+
+        if self.likelihood != "gaussian":
+            return {}
+        return {
+            data.name: self.noise.physical_parameters(data, values)
+            for data in self.data
         }
 
     def suggest_initial_values(self, values):

@@ -14,6 +14,12 @@ _PI = np.pi
 _DEGREE_TO_RADIAN = _PI / 180.0
 _RJD_ORIGIN = 2450000.0
 _BRANCH_EPS = 1.0e-8
+# ``x_axis_unscaled`` has units of angular-rate squared.  An absolute
+# threshold in those units incorrectly turns slow but genuinely eccentric
+# Kepler states into the circular pivot (OB171630 has e~8e-5 while
+# |x_axis_unscaled|~4e-9).  The circular fallback is only for the numerical
+# e=0 singularity, so its threshold must scale with the rate norm.
+_KEPLER_ECCENTRICITY_REL_EPS = 1.0e-12
 
 
 class OrbitalState(NamedTuple):
@@ -23,6 +29,18 @@ class OrbitalState(NamedTuple):
     angle: jax.Array
     line_of_sight_separation: jax.Array
     valid: jax.Array
+
+
+class KeplerReferenceState(NamedTuple):
+    """Natural Kepler coordinates expressed at one reference epoch."""
+
+    separation: jax.Array
+    angle: jax.Array
+    w1: jax.Array
+    w2: jax.Array
+    w3: jax.Array
+    line_of_sight_ratio: jax.Array
+    semimajor_axis_ratio: jax.Array
 
 
 def _safe_sqrt(value):
@@ -187,14 +205,19 @@ def kepler_orbital_motion(
     # fallback is selected with a finite denominator so reverse-mode AD also
     # remains finite at the exact e=0 point.
     x_norm_squared = jnp.sum(x_axis_unscaled * x_axis_unscaled)
-    x_norm_safe = _safe_sqrt(jnp.where(x_norm_squared > _BRANCH_EPS**2,
+    rate_scale = jnp.maximum(wt2, jnp.finfo(wt2.dtype).tiny)
+    circular_threshold = (
+        _KEPLER_ECCENTRICITY_REL_EPS * rate_scale
+    ) ** 2
+    has_eccentricity = x_norm_squared > circular_threshold
+    x_norm_safe = _safe_sqrt(jnp.where(has_eccentricity,
                                        x_norm_squared, 1.0))
-    x_norm = jnp.where(x_norm_squared > _BRANCH_EPS**2,
+    x_norm = jnp.where(has_eccentricity,
                        x_norm_safe, 0.0)
     x_axis_candidate = x_axis_unscaled / x_norm_safe
     x_axis_fallback = jnp.asarray((1.0, 0.0, 0.0), dtype=x_axis_unscaled.dtype)
     x_axis = jnp.where(
-        (x_norm_squared > _BRANCH_EPS**2)[..., None],
+        has_eccentricity[..., None],
         x_axis_candidate,
         x_axis_fallback,
     )
@@ -259,6 +282,98 @@ def kepler_orbital_motion(
         jnp.where(valid, projected_angle, jnp.nan),
         jnp.where(valid, position[..., 2], jnp.nan),
         valid,
+    )
+
+
+@jax.jit
+def rebase_kepler_reference(
+    separation,
+    angle,
+    w1,
+    w2,
+    w3,
+    line_of_sight_ratio,
+    semimajor_axis_ratio,
+    from_epoch,
+    to_epoch,
+):
+    """Express a natural Kepler state at a different reference epoch.
+
+    The natural block is defined in the instantaneous projected-separation
+    frame: ``r = separation * (1, 0, line_of_sight_ratio)`` and
+    ``v = separation * (w1, w2, w3)``.  The returned ``angle`` is the sky
+    binary-axis angle at ``to_epoch``; consequently this converts both the
+    light-curve ``(s, alpha)`` block and ``(g1,g2,g3,r_s,a_s)`` together.
+
+    This is intentionally a coordinate conversion, not a new dynamical
+    model.  It is used at integration boundaries such as legacy chains whose
+    LOM state was stored at ``t0`` while a current target uses a fixed
+    ``MicrolensModel.t_ref``.  The returned values are JAX arrays and the
+    derivative of the propagated position is obtained from the same Kepler
+    kernel used by :func:`kepler_orbital_motion`.
+    """
+
+    import jax
+
+    separation = jnp.asarray(separation)
+    angle = jnp.asarray(angle)
+    w1 = jnp.asarray(w1)
+    w2 = jnp.asarray(w2)
+    w3 = jnp.asarray(w3)
+    line_of_sight_ratio = jnp.asarray(line_of_sight_ratio)
+    semimajor_axis_ratio = jnp.asarray(semimajor_axis_ratio)
+    from_epoch = jnp.asarray(from_epoch)
+    to_epoch = jnp.asarray(to_epoch)
+
+    def position_at(time):
+        state = kepler_orbital_motion(
+            time,
+            separation,
+            angle,
+            w1,
+            w2,
+            w3,
+            line_of_sight_ratio,
+            semimajor_axis_ratio,
+            from_epoch,
+        )
+        phase = state.angle - angle
+        return jnp.stack(
+            (
+                state.separation * jnp.cos(phase),
+                state.separation * jnp.sin(phase),
+                state.line_of_sight_separation,
+            )
+        )
+
+    position = position_at(to_epoch)
+    velocity = jax.jacfwd(position_at)(to_epoch)
+    projected = _safe_sqrt(position[0] ** 2 + position[1] ** 2)
+    projected_squared = jnp.maximum(projected ** 2, jnp.finfo(projected.dtype).tiny)
+    new_angle = angle + jnp.arctan2(position[1], position[0])
+    new_w1 = (position[0] * velocity[0] + position[1] * velocity[1]) / projected_squared
+    new_w2 = (position[0] * velocity[1] - position[1] * velocity[0]) / projected_squared
+    new_w3 = velocity[2] / projected
+    new_line_of_sight_ratio = position[2] / projected
+    # The orbit kernel uses ar_eff = lom_ar + _BRANCH_EPS internally.  Carry
+    # that convention through the conversion so a round trip is exact at the
+    # numerical level of the native/reference implementation.
+    semimajor_axis = (
+        (semimajor_axis_ratio + _BRANCH_EPS)
+        * separation
+        * _safe_sqrt(1.0 + line_of_sight_ratio ** 2)
+    )
+    new_semimajor_axis_ratio = semimajor_axis / _safe_sqrt(
+        jnp.sum(position * position)
+    ) - _BRANCH_EPS
+    return KeplerReferenceState(
+        projected,
+        new_angle,
+        new_w1,
+        new_w2,
+        new_w3,
+        new_line_of_sight_ratio,
+        new_semimajor_axis_ratio,
     )
 
 

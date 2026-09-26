@@ -24,7 +24,7 @@ class _GalacticPriorTerm:
 
     hmc_compatible = True
 
-    def __init__(self, provider, *, priority=200):
+    def __init__(self, provider, *, physical_adapter=None, priority=200):
         if provider is None:
             raise TypeError("model.galactic_prior() requires a provider")
         raw_names = getattr(provider, "names", None)
@@ -45,6 +45,41 @@ class _GalacticPriorTerm:
             )
         if len(set(names)) != len(names):
             raise ValueError("Galactic prior provider names must be unique")
+        if physical_adapter is not None:
+            decode_values = getattr(physical_adapter, "decode_values", None)
+            if not callable(decode_values):
+                raise TypeError(
+                    "Galactic physical adapter must expose decode_values(values, safe=...)"
+                )
+            output_names = tuple(
+                getattr(
+                    physical_adapter,
+                    "physical_output_names",
+                    getattr(physical_adapter, "output_names", ()),
+                )
+            )
+            required_model_names = tuple(
+                getattr(physical_adapter, "required_model_names", ())
+            )
+            if not output_names:
+                raise TypeError(
+                    "Galactic physical adapter must declare physical_output_names"
+                )
+            if not required_model_names:
+                raise TypeError(
+                    "Galactic physical adapter must declare required_model_names"
+                )
+            if any(not isinstance(name, str) or not name for name in output_names):
+                raise TypeError(
+                    "Galactic physical adapter output names must be non-empty strings"
+                )
+            if any(not isinstance(name, str) or not name for name in required_model_names):
+                raise TypeError(
+                    "Galactic physical adapter required names must be non-empty strings"
+                )
+        else:
+            output_names = ()
+            required_model_names = ()
         log_density = getattr(provider, "log_density", None)
         if not callable(log_density):
             raise TypeError(
@@ -92,14 +127,32 @@ class _GalacticPriorTerm:
         self.provider_metadata = normalized_metadata
         self.mode = mode
         self.provider = provider
+        self.physical_adapter = physical_adapter
+        self.physical_output_names = output_names
         self.names = names
         self.calibration_flux_names = calibration_flux_names
-        self.required_parameters = names
+        if physical_adapter is None:
+            self.required_parameters = names
+        else:
+            self.required_parameters = tuple(dict.fromkeys(
+                required_model_names
+                + tuple(name for name in names if name not in output_names)
+            ))
         self.priority = int(priority)
         self.label = "galactic_prior"
 
     def log_density(self, values):
-        return self.provider.log_density(values)
+        if self.physical_adapter is None:
+            return self.provider.log_density(values)
+        physical, logdet = self.physical_adapter.decode_values(values, safe=True)
+        merged = dict(values)
+        merged.update(physical)
+        return self.provider.log_density(merged) + logdet
+
+    def jax_log_density(self, values):
+        """JAX target hook with one, explicit adapter Jacobian."""
+
+        return self.log_density(values)
 
     def suggest_initial_values(self, values):
         suggest = getattr(self.provider, "suggest_initial_values", None)
@@ -124,6 +177,10 @@ class _GalacticPriorTerm:
             "provider": type(self.provider).__name__,
             "parameters": list(self.names),
             "provider_metadata": provider_metadata,
+            "physical_adapter": (
+                self.physical_adapter.metadata()
+                if self.physical_adapter is not None else None
+            ),
         }
 
 

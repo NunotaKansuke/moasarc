@@ -119,7 +119,6 @@ def test_identical_dataset_configuration_shares_prepared_batch_adapter():
 
 @pytest.mark.parametrize("settings,match", [
     (dict(execution="batch", source_bins=32), "legacy-only"),
-    (dict(execution="batch", finite_source="adaptive"), "fixed"),
     (dict(execution="legacy", warn_on_uncertified=True), "require"),
     (dict(evaluation_plan=moasarc.EvaluationPlan(), tol=.1), "conflicts"),
     (dict(evaluation_plan=moasarc.EvaluationPlan(), execution="legacy"), "cannot"),
@@ -197,13 +196,14 @@ def test_public_example_keeps_higher_order_configuration_explicit():
     assert model.engine_diagnostics()['datasets']['I']['geometry']['owner'] == 'moasarc'
 
 
-def test_adaptive_prediction_route_is_not_a_fixed_likelihood():
+def test_adaptive_route_is_available_to_the_likelihood_target():
     model = moasarc.BayesModel(
         data=data(), numerics=moasarc.Numerics(finite_source="adaptive"),
         microlensing=moasarc.MicrolensModel(),
     )
-    with pytest.raises(ValueError, match="prediction-only"):
-        model.likelihood("profile")
+    likelihood = model.likelihood("profile")
+    value = likelihood.log_density(P)
+    assert np.isfinite(float(value))
 
 
 def test_point_mask_is_preserved_when_traced():

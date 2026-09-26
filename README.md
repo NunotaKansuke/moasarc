@@ -75,8 +75,8 @@ The public model always uses physical VBM coordinates
 
 | selection | behavior |
 | --- | --- |
-| `engine="auto"` | uniform source uses `vbm`; limb-darkened source uses `lcbinint` |
-| `engine="vbm"` | force autodiff-vbm; rejects non-zero limb darkening |
+| `engine="auto"` | uniform or unspecified source uses `vbm`; limb-darkened source uses `lcbinint` |
+| `engine="vbm"` | force autodiff-vbm; supports fixed linear limb darkening when the LD-capable build is installed |
 | `engine="lcbinint"` | force lcbinint for uniform or limb-darkened sources |
 
 For an `Event`, automatic selection is made independently for each dataset and
@@ -86,6 +86,22 @@ explicit whole-curve batch route for both engines, including through
 `BayesModel.predict`, likelihoods and HMC. This changes the default numerical
 target from the historical wrappers; use `Numerics(execution="legacy")` for
 explicit compatibility. It does not change physical coordinates or priors.
+
+The VBM adapter accepts both the ecosystem M1 native ABI and newer
+`autodiff_vbm.binary_mag_from_trajectory` builds. For fixed linear limb
+darkening it additionally requires the matching
+`binary_mag_limb_darkening_from_trajectory` API; two-coefficient profiles
+remain on LCBININT.
+
+For the normal `engine="auto"`/LCBININT limb-darkened route, the native
+trajectory dispatcher chooses `point_source`, `hexadecapole`, or an
+inverse-ray finite-source method independently at each epoch. The ordinary
+batch path therefore does not force the complete light curve through finite
+source integration. Explicit `engine="vbm"` linear-LD freezes VBM's own
+point/finite criterion once at preparation and reuses that mask throughout
+the HMC target. VBM's LD ABI has no hexadecapole branch, so its finite rows
+use the finite-contour LD integrator; use `auto`/LCBININT when hexadecapole or
+inverse-ray routes are desired.
 
 Configure the normal route without importing either native library:
 
@@ -135,11 +151,12 @@ an alias). `BayesModel.compile(initial_values=...)` or `model.prepare(values)`
 calibrates one LCBININT route plan and shares it between prediction and
 likelihood. The plan is accepted only after value and geometry-Jacobian checks;
 otherwise the report says why it was rejected and the ordinary algebraic route
-continues. VBM reports `jit_only` because its current ABI has no separate route
-calibration. Dynamic lens separation (`s(t)`) is not forced through a static
-plan: finite-source orbital batches use LCBININT's native trajectory
-dispatcher, while point-only batches keep the point plan. This route remains
-opt-in and must pass the same value and geometry-Jacobian gate.
+continues. VBM uniform-source preparation remains `jit_only`; its linear-LD
+adapter now reports a frozen point/finite route plan. Dynamic lens separation
+(`s(t)`) is not forced through a static plan: finite-source orbital batches use
+LCBININT's native trajectory dispatcher, while point-only batches keep the
+point plan. This route remains opt-in and must pass the same value and
+geometry-Jacobian gate.
 
 When the optional LCBININT JAX extension is built, point-source groups use a
 batched native FFI with the engine's existing warm-start root cache; developer
@@ -205,6 +222,33 @@ Repeat these declarations for every dataset. Fixed `k`/`emin` error
 renormalization belongs to `LightCurveData`. The joint residual multiplier is
 represented by `log_k_<dataset>`; declare its prior explicitly or fix it to zero
 to retain the quoted errors. No implicit improper flux/noise prior is inserted.
+
+For raw quoted errors, the joint likelihood also supports the explicit
+absolute-scale/ratio chart:
+
+```python
+model.photometry(reference="MOA_Red", noise="absolute_ratio")
+model.prior("error_scale_MOA_Red", moasarc.LogFlat())
+model.prior("error_floor_ratio_MOA_Red", moasarc.HalfCauchy(1.0))
+model.likelihood("gaussian")
+```
+
+For each dataset `d`, MOASARC defines
+
+```text
+sigma_star = geometric_mean(quoted_flux_err)
+A_d = error_scale_d = K_d * sigma_star
+r_d = error_floor_ratio_d = S_d / A_d
+sigma_eff_i = A_d * sqrt((sigma_i/sigma_star)^2 + r_d^2)
+```
+
+Thus the physical values recovered by
+`LightCurveLikelihood.noise_parameters(values)` are
+`k = error_scale / sigma_star` and `S = error_scale * error_floor_ratio`.
+The `emin` stored on `LightCurveData` remains the legacy fixed-data
+quadrature floor and is not the sampled `S` in this route. The raw quoted
+error array must therefore be passed without reapplying a historical
+`.norm` correction.
 
 The physical samples contain every `Fs_<dataset>`. Internally, HMC uses
 `log(Fs_reference)` and `log(Fs_i/Fs_reference)` with the exact Jacobian. Blend fluxes are
@@ -327,6 +371,13 @@ config = moasarc.hmc.NUTSConfig(
 )
 result = model.nuts(config=config)
 ```
+
+An optional `NUTSConfig.inverse_mass_matrix` supplies an initial NumPyro
+inverse mass matrix in the compiled sampler-coordinate order. A one-dimensional
+array is diagonal; a dense array requires `dense_mass=True`. MOASARC validates
+the dimension and positive definiteness at the NUTS boundary. Set
+`adapt_mass_matrix=False` only when the supplied metric is deliberately fixed;
+otherwise it is used as the warmup initial metric and can be adapted.
 
 For high-dimensional photometric targets, `NUTSConfig.potential_evaluation`
 defaults to `"callback"`. This evaluates NumPyro's potential through the

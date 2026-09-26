@@ -5,12 +5,34 @@ Observation-dependent parallax coefficients are prepared once in float64.
 Repeated evaluation contains only JAX array arithmetic and orbital solves.
 """
 from functools import lru_cache
+from typing import NamedTuple
 import numpy as np
 import jax
 import jax.numpy as jnp
 from . import _orbits
 
 BASE = ('t0', 'tE', 'u0', 'alpha', 's', 'q', 'rho')
+_AU_LIGHT_TRAVEL_DAYS = 0.005775518331436995
+
+
+class ParallaxReferenceState(NamedTuple):
+    """Point-lens coordinates expressed at a new parallax reference epoch.
+
+    ``frame_rotation`` is the rotation applied to the ``(tau, beta)`` plane
+    while changing reference epochs.  It is normally invisible: ``alpha``
+    already includes the corresponding rotation.  A caller that also carries
+    a Kepler orbit must apply the same rotation to the orbit-frame angle after
+    rebasing the orbital state, so the two reference changes remain composed
+    rather than silently mixing coordinate frames.
+    """
+
+    t0: float
+    tE: float
+    u0: float
+    alpha: float
+    piEN: float
+    piEE: float
+    frame_rotation: float
 
 
 @jax.custom_jvp
@@ -84,6 +106,173 @@ def _annual_basis(times, ra, dec, reference):
         return (pos[:-1]-pos[-1]-(observation[:-1]-observation[-1])[:,None]*vel[-1]) @ basis
     result = np.asarray(jax.jit(project)(jnp.asarray(observation), selected))
     result.setflags(write=False)
+    return result
+
+
+def _annual_reference_displacement(time, ra_deg, dec_deg, reference):
+    """Evaluate one prepared-table displacement without starting a JAX trace."""
+
+    table = _earth_table()
+    origin = 2450000.0 if reference < 2450000.0 else 0.0
+    observation = float(time) + origin
+    reference_observation = float(reference) + origin
+    if (
+        observation < table[0, 0]
+        or observation > table[-1, 0]
+        or reference_observation < table[0, 0]
+        or reference_observation > table[-1, 0]
+    ):
+        raise ValueError("observation/reference times outside bundled Earth ephemeris")
+
+    def interpolate(query):
+        upper = int(np.searchsorted(table[:, 0], query, side="right"))
+        upper = min(max(upper, 1), len(table) - 1)
+        lower = upper - 1
+        width = table[upper, 0] - table[lower, 0]
+        weight = (query - table[lower, 0]) / width
+        return table[lower, 1:] + weight * (table[upper, 1:] - table[lower, 1:])
+
+    ra, dec = np.deg2rad((float(ra_deg), float(dec_deg)))
+    direction = np.asarray(
+        (np.cos(ra) * np.cos(dec), np.sin(ra) * np.cos(dec), np.sin(dec)),
+        dtype=float,
+    )
+    north = np.asarray(
+        (-np.cos(ra) * np.sin(dec), -np.sin(ra) * np.sin(dec), np.cos(dec)),
+        dtype=float,
+    )
+    east = np.asarray((-np.sin(ra), np.cos(ra), 0.0), dtype=float)
+    basis = np.stack((-north, -east), axis=1)
+
+    def emission_time(query):
+        emit = float(query)
+        for _ in range(5):
+            position = interpolate(emit)[:3]
+            emit = query - float(position @ direction) * _AU_LIGHT_TRAVEL_DAYS
+        return emit
+
+    position = interpolate(emission_time(observation))
+    reference_state = interpolate(emission_time(reference_observation))
+    projected = position[:3] @ basis
+    projected_reference = reference_state[:3] @ basis
+    projected_velocity = reference_state[3:] @ basis
+    return projected - projected_reference - (
+        observation - reference_observation
+    ) * projected_velocity
+
+
+def rebase_parallax_reference(
+    t0,
+    tE,
+    u0,
+    alpha,
+    piEN,
+    piEE,
+    from_epoch,
+    to_epoch,
+    ra_deg,
+    dec_deg,
+):
+    """Convert a parallax trajectory between fixed reference epochs.
+
+    The legacy VBMicrolensing convention used by the old Kepler chains takes
+    the parallax linearization point to be the sampled ``t0``.  MOASARC's
+    prepared geometry uses one fixed ``MicrolensModel.t_ref`` so that
+    ephemeris coefficients are immutable inside HMC.  The two conventions are
+    related by an exact affine change of the rectilinear trajectory:
+
+    ``E(t; from) - E(t; to)`` is affine in time because each reference removes
+    the position and velocity at its own epoch.  The affine residual is rotated
+    back into the canonical ``(tau, beta)`` form, which transforms all six
+    physical values ``(t0,tE,u0,alpha,piEN,piEE)`` together.
+
+    This is an integration-boundary conversion and therefore uses the same
+    bundled ephemeris and ICRS sky basis as :class:`PreparedGeometry`.  It is
+    deliberately host-side; the returned values are constants used to seed or
+    import a target, not a posterior operation.
+    """
+
+    values = np.asarray(
+        (t0, tE, u0, alpha, piEN, piEE, from_epoch, to_epoch, ra_deg, dec_deg),
+        dtype=float,
+    )
+    if not np.all(np.isfinite(values)):
+        raise ValueError("parallax reference conversion requires finite values")
+    t0, tE, u0, alpha, piEN, piEE, from_epoch, to_epoch, ra_deg, dec_deg = values
+    if tE <= 0.0:
+        raise ValueError("tE must be positive")
+    if not (-90.0 <= dec_deg <= 90.0):
+        raise ValueError("dec_deg must be in [-90, 90]")
+    if abs(to_epoch - from_epoch) <= 1.0e-14:
+        return ParallaxReferenceState(
+            float(t0), float(tE), float(u0), float(alpha),
+            float(piEN), float(piEE), 0.0,
+        )
+
+    # E(time; reference) is the two-column projected displacement used by the
+    # prepared model.  At ``from`` the old displacement is zero, so the
+    # difference old-minus-new is -E(from; to).  At ``to`` it is E(to; from).
+    old_at_new = _annual_reference_displacement(
+        from_epoch, ra_deg, dec_deg, to_epoch
+    )
+    new_at_old = _annual_reference_displacement(
+        to_epoch, ra_deg, dec_deg, from_epoch
+    )
+    difference_at_from = -old_at_new
+    difference_slope = (new_at_old - difference_at_from) / (to_epoch - from_epoch)
+
+    parallax_matrix = np.asarray(
+        ((piEN, piEE), (-piEE, piEN)), dtype=float
+    )
+    old_base_velocity = np.asarray((1.0 / tE, 0.0), dtype=float)
+    residual_velocity = old_base_velocity + parallax_matrix @ difference_slope
+    speed = float(np.linalg.norm(residual_velocity))
+    if not np.isfinite(speed) or speed <= 0.0:
+        raise ValueError("parallax reference conversion produced zero trajectory speed")
+
+    # Rotate the affine residual so its velocity is +tau.  With this choice,
+    # R(q) v = (|v|, 0), and the new alpha is alpha-q.
+    frame_rotation = float(-np.arctan2(residual_velocity[1], residual_velocity[0]))
+    cosine = np.cos(frame_rotation)
+    sine = np.sin(frame_rotation)
+    rotation = np.asarray(((cosine, -sine), (sine, cosine)))
+    rotated_velocity = rotation @ residual_velocity
+    new_tE = 1.0 / speed
+
+    difference_at_to = difference_at_from + difference_slope * (to_epoch - from_epoch)
+    old_base_at_to = np.asarray(((to_epoch - t0) / tE, u0), dtype=float)
+    rotated_base_at_to = rotation @ (
+        old_base_at_to + parallax_matrix @ difference_at_to
+    )
+    new_t0 = to_epoch - rotated_base_at_to[0] * new_tE
+    new_u0 = rotated_base_at_to[1]
+
+    new_parallax_matrix = rotation @ parallax_matrix
+    # The product must remain in the (piEN, piEE) complex-multiplication
+    # family.  Taking these entries rather than re-deriving signs makes the
+    # convention explicit and gives a direct numerical invariant to test.
+    new_piEN = float(new_parallax_matrix[0, 0])
+    new_piEE = float(new_parallax_matrix[0, 1])
+    if not np.allclose(
+        new_parallax_matrix,
+        np.asarray(((new_piEN, new_piEE), (-new_piEE, new_piEN))),
+        rtol=0.0,
+        atol=2.0e-14,
+    ):
+        raise RuntimeError("parallax reference rotation left its coordinate family")
+    new_alpha = float(alpha - frame_rotation)
+    new_alpha = float((new_alpha + np.pi) % (2.0 * np.pi) - np.pi)
+    result = ParallaxReferenceState(
+        float(new_t0),
+        float(new_tE),
+        float(new_u0),
+        new_alpha,
+        new_piEN,
+        new_piEE,
+        frame_rotation,
+    )
+    if not np.all(np.isfinite(result)):
+        raise ValueError("parallax reference conversion produced non-finite values")
     return result
 
 

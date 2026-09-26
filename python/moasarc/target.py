@@ -152,11 +152,33 @@ class CompiledTarget:
                     "initial values must be finite: " + ", ".join(nonfinite)
                 )
             effective_initial.update(requested_initial)
+        # Orbit adapters produce the physical LOM values needed by the engine
+        # from raw sampler coordinates.  Materialize a provisional plan before
+        # asking initialization-aware components for source/blend fluxes so
+        # their magnification calls see the same decoded geometry that the
+        # eventual target will use.  This also lets the compile-boundary
+        # preparation receive derived ``g1/g2/g3/lom_*`` values rather than a
+        # stale or caller-duplicated copy.
+        provisional_parameterization = None
+        initialization_values = {**model._fixed, **effective_initial}
+        if parameterization.orbit_adapter is not None:
+            provisional_parameterization = build_parameterization(
+                parameters,
+                config=parameterization,
+                sky=sky,
+                conditional_model=conditional_parallax,
+                initial_values=effective_initial,
+                source_flux_chart=getattr(model, "_source_flux_chart", None),
+            )
+            provisional_decoded, _provisional_logdet = provisional_parameterization.decode(
+                provisional_parameterization.initial_position,
+                context=model._fixed,
+            )
+            initialization_values = {**model._fixed, **provisional_decoded}
         # Give initialization-aware components (notably the joint photometric
-        # likelihood) the requested physical initial values before they suggest
+        # likelihood) the decoded physical initial values before they suggest
         # dependent values such as source/blend fluxes. Explicit values for a
         # dependent parameter still win over the suggestion below.
-        initialization_values = {**model._fixed, **effective_initial}
         for term in sorted(model._terms, key=lambda item: item.priority):
             method = getattr(
                 getattr(term, "component", None), "suggest_initial_values", None
@@ -178,6 +200,24 @@ class CompiledTarget:
                         )
                     effective_initial[name] = numeric
                     initialization_values[name] = numeric
+        if provisional_parameterization is not None:
+            # Source-flux and theta-star suggestions can themselves change the
+            # context of an orbit adapter.  Decode once more after all such
+            # suggestions so engine preparation and the final chart share the
+            # same theta-star-dependent LOM values.
+            provisional_parameterization = build_parameterization(
+                parameters,
+                config=parameterization,
+                sky=sky,
+                conditional_model=conditional_parallax,
+                initial_values=effective_initial,
+                source_flux_chart=getattr(model, "_source_flux_chart", None),
+            )
+            provisional_decoded, _provisional_logdet = provisional_parameterization.decode(
+                provisional_parameterization.initial_position,
+                context=model._fixed,
+            )
+            initialization_values = {**model._fixed, **provisional_decoded}
         # Engine preparation is a compile-boundary operation.  It sees the
         # same concrete physical initial values that initialize the chart and
         # therefore cannot be repeated independently by prediction and

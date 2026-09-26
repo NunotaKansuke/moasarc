@@ -174,6 +174,35 @@ class LogNormal(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
+class HalfCauchy(Prior):
+    """Half-Cauchy density on a positive physical parameter."""
+
+    optimizer_transform = "log"
+
+    def __init__(self, scale=1.0):
+        self.scale = float(scale)
+        if not math.isfinite(self.scale) or self.scale <= 0.0:
+            raise ValueError("HalfCauchy scale must be finite and positive")
+        self._log_norm = math.log(2.0 / math.pi / self.scale)
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value) or value <= 0.0:
+            return float("-inf")
+        return self._log_norm - math.log1p((value / self.scale) ** 2)
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        safe = jnp.where(value > 0.0, value, 1.0)
+        density = self._log_norm - jnp.log1p((safe / self.scale) ** 2)
+        valid = jnp.isfinite(value) & (value > 0.0)
+        return jnp.where(valid, density, -jnp.inf)
+
+
 class CmdFluxSupport(Prior):
     """Positive log-coordinate support for a jointly modelled CMD flux.
 
@@ -241,4 +270,7 @@ class LogUniform(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
-__all__ = ["Prior", "Flat", "LogFlat", "LogNormal", "CmdFluxSupport", "Uniform", "Normal", "LogUniform"]
+__all__ = [
+    "Prior", "Flat", "LogFlat", "LogNormal", "HalfCauchy", "CmdFluxSupport",
+    "Uniform", "Normal", "LogUniform",
+]

@@ -17,6 +17,7 @@ from .campaign import (
 )
 from .model import BayesModel, EvaluationContext, LightCurvePrediction
 from .lightcurve import LightCurveLikelihood
+from .photometry import PhotometricNoiseConfig
 from .obs import Event, LightCurveData, Site, SkyCoord
 from .parameterization import (
     ConditionalParallaxModel,
@@ -38,7 +39,10 @@ from .orbit_physics import (
     KeplerOrbitAdapterConfig,
     KeplerOrbitPhysicalAdapter,
     KeplerOrbitState,
+    KeplerGalacticPhysicalAdapter,
     OrbitPhysicalAdapterProtocol,
+    rebase_kepler_reference,
+    rebase_parallax_reference,
     MB21333_DAYS_PER_YEAR,
     MB21333_GRAVITATIONAL_CONSTANT,
     MB21333_KAPPA,
@@ -52,7 +56,7 @@ from .orbit_physics import (
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from ._preparation import PreparationReport
 from .stellar import StellarModel
-from .dist import CmdFluxSupport, Flat, LogFlat, LogNormal, LogUniform, Normal, Prior, Uniform
+from .dist import CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, Uniform
 from .target import CompiledTarget, GradientCheck
 
 __all__ = [
@@ -66,12 +70,16 @@ __all__ = [
     "KeplerOrbitAdapterConfig",
     "KeplerOrbitPhysicalAdapter",
     "KeplerOrbitState",
+    "KeplerGalacticPhysicalAdapter",
     "OrbitPhysicalAdapterProtocol",
+    "rebase_kepler_reference",
+    "rebase_parallax_reference",
     "EvaluationContext",
     "Event",
     "Engine",
     "EvaluationPlan",
     "Flat",
+    "HalfCauchy",
     "GradientCheck",
     "HMCAttempt",
     "HMCResult",
@@ -82,6 +90,7 @@ __all__ = [
     "LightCurveData",
     "LightCurveLikelihood",
     "LightCurvePrediction",
+    "PhotometricNoiseConfig",
     "LimbDarkening",
     "LogFlat",
     "LogNormal",

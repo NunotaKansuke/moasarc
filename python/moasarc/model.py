@@ -162,12 +162,12 @@ class BayesModel:
     def prepare(self, values):
         """Prepare engine-owned curve plans for concrete physical values.
 
-        The operation is explicit for ordinary uniform-source curves.  A
-        limb-darkened LCBININT curve is prepared here even under the public
-        ``batch``/``auto`` policy, because its whole-curve finite-source
-        dispatcher must be frozen before a prediction or HMC trace can run.
-        Curves configured with ``execution='prepared'`` retain the resulting
-        plan for both prediction and likelihood calls.
+        The operation is explicit for ordinary uniform-source curves and for
+        curves configured with ``execution='prepared'``.  The normal
+        limb-darkened ``batch``/``auto`` route uses the backend's native
+        per-epoch dispatcher directly; it does not need a separate calibration
+        pass.  VBM adaptive curves retain per-primal route selection, while
+        the corresponding JVP holds that route fixed locally.
         """
 
         if not isinstance(values, Mapping):
@@ -191,17 +191,24 @@ class BayesModel:
         self,
         *,
         reference,
+        noise=None,
     ):
         """Attach joint photometry using one reference dataset.
 
         The observed arrays remain owned by :class:`Event`.  This method only
         declares which dataset anchors the internal source-flux ratios.  The
         Joint Gaussian photometry has no implicit source-flux, blend-flux, or
-        noise-scale priors. Each named variable must be explicitly declared or
-        fixed before ``likelihood('gaussian')``.
+        noise priors. Each named variable must be explicitly declared or fixed
+        before ``likelihood('gaussian')``.  ``noise='absolute_ratio'`` enables
+        the dataset-local absolute-error-scale/floor-ratio parameterization;
+        the default retains the legacy ``log_k_<dataset>`` route.
         """
 
-        from .photometry import _PhotometricNoise, _SourcePhotometry
+        from .photometry import (
+            PhotometricNoiseConfig,
+            _PhotometricNoise,
+            _SourcePhotometry,
+        )
 
         if self.data is None:
             raise RuntimeError("model.photometry() requires configured Event data")
@@ -214,11 +221,21 @@ class BayesModel:
         names = tuple(self.dataset_names)
         source = _SourcePhotometry(reference)
         source.validate(names)
+        if noise is None:
+            noise_config = PhotometricNoiseConfig()
+        elif isinstance(noise, PhotometricNoiseConfig):
+            noise_config = noise
+        elif isinstance(noise, str):
+            noise_config = PhotometricNoiseConfig(noise)
+        else:
+            raise TypeError(
+                "noise must be None, a string, or PhotometricNoiseConfig"
+            )
         self._photometry_spec = {
             "source": source,
-            # Marker: Gaussian assembly consumes explicit log_k parameters;
+            # Marker: Gaussian assembly consumes explicit noise parameters;
             # unlike the profile route it must not silently create a prior.
-            "noise": _PhotometricNoise(scale_prior="explicit"),
+            "noise": _PhotometricNoise(noise_config, explicit=True),
         }
         return self
 
@@ -392,15 +409,18 @@ class BayesModel:
         self._terms.append(_CallableTerm(fn, priority=priority, label="factor"))
         return fn
 
-    def galactic_prior(self, provider, *, priority=200):
+    def galactic_prior(self, provider, *, physical_adapter=None, priority=200):
         """Activate the physical/Galactic model route.
 
         ``provider`` must expose ``names`` and a pure ``log_density(values)``
-        method.  The provider is evaluated as part of the HMC target after
-        all physical model values have been decoded.  Calling this method is
-        intentionally an early declaration: the complete GAPMOE-style route
-        is checked at compilation, once photometry, the conditional
-        ``theta_star`` relation, and the likelihood have been assembled.
+        method.  If ``physical_adapter`` is supplied, it owns the named
+        sampler/light-curve-to-physical map and its Jacobian; the provider is
+        evaluated only on the resulting final physical values.  This keeps a
+        GAPMOE-backed provider as a density service rather than a second
+        parameterization layer.  Calling this method is intentionally an
+        early declaration: the complete route is checked at compilation, once
+        photometry, the conditional ``theta_star`` relation, and the
+        likelihood have been assembled.
         """
 
         from .galactic import _GalacticPriorTerm
@@ -413,7 +433,11 @@ class BayesModel:
                 "galactic_prior requires likelihood('gaussian'); profile "
                 "likelihoods cannot carry the physical Galactic route"
             )
-        term = _GalacticPriorTerm(provider, priority=priority)
+        term = _GalacticPriorTerm(
+            provider,
+            physical_adapter=physical_adapter,
+            priority=priority,
+        )
         self._galactic_prior_term = term
         self._terms.append(
             _ObjectTerm(term, priority=priority, label="galactic_prior")
@@ -561,10 +585,13 @@ class BayesModel:
                             "model.photometry(reference='<dataset>')"
                         )
                     source = photometry["source"]
-                    required = tuple(
+                    flux_required = tuple(
                         f"{prefix}_{dataset}"
                         for dataset in self.dataset_names
-                        for prefix in ("Fs", "Fb", "log_k")
+                        for prefix in ("Fs", "Fb")
+                    )
+                    required = flux_required + photometry["noise"].required_parameters(
+                        self.dataset_names
                     )
                     declared = set(self.param_names) | set(self._fixed)
                     missing = [item for item in required if item not in declared]

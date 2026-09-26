@@ -28,6 +28,7 @@ class NUTSConfig:
     num_chains: int = 4
     seed: int = 0
     target_accept: float = 0.9
+    step_size: float | None = None
     max_tree_depth: int = 10
     dense_mass: bool = True
     x64: bool = True
@@ -44,6 +45,8 @@ class NUTSConfig:
     divergence_threshold: float = 0.01
     retry_target_accept_step: float = 0.05
     init_param: Mapping[str, float] | None = None
+    inverse_mass_matrix: np.ndarray | None = None
+    adapt_mass_matrix: bool = True
 
     def __post_init__(self):
         for name in ("num_warmup", "num_samples", "num_chains"):
@@ -60,6 +63,9 @@ class NUTSConfig:
                 raise ValueError(f"{name} must be an integer")
         if not 0.5 < self.target_accept < 1.0:
             raise ValueError("target_accept must be between 0.5 and 1")
+        if self.step_size is not None:
+            if not np.isfinite(self.step_size) or self.step_size <= 0.0:
+                raise ValueError("step_size must be positive and finite when provided")
         if not 1 <= self.max_tree_depth <= 15:
             raise ValueError("max_tree_depth must be between 1 and 15")
         if self.chain_method not in {"sequential", "parallel", "vectorized"}:
@@ -78,6 +84,33 @@ class NUTSConfig:
             raise ValueError("divergence_threshold must be in [0, 1)")
         if not 0.0 < self.retry_target_accept_step < 0.5:
             raise ValueError("retry_target_accept_step must be in (0, 0.5)")
+        if not isinstance(self.adapt_mass_matrix, (bool, np.bool_)):
+            raise TypeError("adapt_mass_matrix must be boolean")
+        if self.inverse_mass_matrix is not None:
+            matrix = np.asarray(self.inverse_mass_matrix, dtype=float)
+            if matrix.ndim not in (1, 2):
+                raise ValueError("inverse_mass_matrix must be a vector or square matrix")
+            if matrix.ndim == 2 and matrix.shape[0] != matrix.shape[1]:
+                raise ValueError("inverse_mass_matrix must be square")
+            if not np.all(np.isfinite(matrix)):
+                raise ValueError("inverse_mass_matrix must contain only finite values")
+            if matrix.ndim == 1:
+                if np.any(matrix <= 0.0):
+                    raise ValueError("diagonal inverse_mass_matrix entries must be positive")
+            else:
+                if not np.allclose(matrix, matrix.T, rtol=0.0, atol=1e-12):
+                    raise ValueError("dense inverse_mass_matrix must be symmetric")
+                try:
+                    np.linalg.cholesky(matrix)
+                except np.linalg.LinAlgError as error:
+                    raise ValueError("dense inverse_mass_matrix must be positive definite") from error
+                if not self.dense_mass:
+                    raise ValueError(
+                        "a dense inverse_mass_matrix requires dense_mass=True"
+                    )
+            matrix = np.array(matrix, dtype=float, copy=True)
+            matrix.setflags(write=False)
+            object.__setattr__(self, "inverse_mass_matrix", matrix)
         if not isinstance(self.parameterization, ParameterizationConfig):
             raise TypeError("parameterization must be ParameterizationConfig")
         if self.init_param is None:
@@ -114,6 +147,7 @@ class HMCAttempt:
     target_accept: float
     diagnostics: dict[str, Any]
     mcmc: Any = field(repr=False)
+    adaptation: dict[str, Any] = field(default_factory=dict)
 
     @property
     def divergences(self):
@@ -135,6 +169,10 @@ class HMCResult:
     parameterization: dict[str, Any]
     attempts: list[HMCAttempt]
     mcmc: Any = field(repr=False)
+    # NumPyro freezes these adaptation values after warmup.  Keep them on the
+    # result so callers can persist/reuse the exact production metric without
+    # reaching into NumPyro's private state object.
+    adaptation: dict[str, Any] = field(default_factory=dict)
 
     @property
     def divergences(self):
@@ -187,6 +225,56 @@ def _progress_log(path):
         stderr = _TeeStream(sys.stderr, log)
         with redirect_stdout(stdout), redirect_stderr(stderr):
             yield
+
+
+def _numpy_tree(value):
+    """Copy a NumPyro pytree into ordinary NumPy-backed containers."""
+
+    if isinstance(value, Mapping):
+        return {str(key): _numpy_tree(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_numpy_tree(item) for item in value)
+    if isinstance(value, list):
+        return [_numpy_tree(item) for item in value]
+    return np.array(np.asarray(value), copy=True)
+
+
+def _adaptation_snapshot(mcmc):
+    """Return the metric/step size frozen at the end of warmup.
+
+    NumPyro exposes the final HMC state after sampling through ``last_state``;
+    its ``adapt_state`` is no longer updated after warmup.  The fallback keeps
+    this API usable with older NumPyro releases that do not expose that state.
+    """
+
+    state = getattr(mcmc, "last_state", None)
+    adapt_state = getattr(state, "adapt_state", None)
+    if adapt_state is None:
+        return {
+            "available": False,
+            "source": "numpyro.last_state.adapt_state",
+            "reason": "NumPyro did not expose the post-warmup adaptation state",
+        }
+    snapshot = {
+        "available": True,
+        "source": "numpyro.last_state.adapt_state",
+        "step_size": float(np.asarray(adapt_state.step_size)),
+    }
+    for name in (
+        "inverse_mass_matrix",
+        "mass_matrix_sqrt",
+        "mass_matrix_sqrt_inv",
+    ):
+        value = getattr(adapt_state, name, None)
+        if value is not None:
+            snapshot[name] = _numpy_tree(value)
+    inverse = snapshot.get("inverse_mass_matrix")
+    if isinstance(inverse, np.ndarray):
+        if inverse.ndim == 1:
+            snapshot["mass_matrix"] = np.reciprocal(inverse)
+        elif inverse.ndim == 2:
+            snapshot["mass_matrix"] = np.linalg.inv(inverse)
+    return snapshot
 
 
 class NUTS:
@@ -245,6 +333,20 @@ class NUTS:
                 "initial HMC target or gradient is non-finite; "
                 f"log_density={check.log_density}, gradient={check.gradient}"
             )
+        inverse_mass_matrix = self.config.inverse_mass_matrix
+        if inverse_mass_matrix is not None:
+            if inverse_mass_matrix.ndim == 1:
+                if inverse_mass_matrix.shape != (target.dimension,):
+                    raise ValueError(
+                        "inverse_mass_matrix dimension does not match the compiled "
+                        f"target: {inverse_mass_matrix.shape} != ({target.dimension},)"
+                    )
+            elif inverse_mass_matrix.shape != (target.dimension, target.dimension):
+                raise ValueError(
+                    "inverse_mass_matrix shape does not match the compiled target: "
+                    f"{inverse_mass_matrix.shape} != "
+                    f"({target.dimension}, {target.dimension})"
+                )
         kernel = NumPyroNUTS(
             potential_fn=(
                 target.callback_potential_fn
@@ -254,6 +356,9 @@ class NUTS:
             target_accept_prob=float(target_accept),
             max_tree_depth=self.config.max_tree_depth,
             dense_mass=self.config.dense_mass,
+            inverse_mass_matrix=inverse_mass_matrix,
+            adapt_mass_matrix=self.config.adapt_mass_matrix,
+            **({} if self.config.step_size is None else {"step_size": self.config.step_size}),
         )
         mcmc = MCMC(
             kernel,
@@ -282,6 +387,7 @@ class NUTS:
             name: np.asarray(value)
             for name, value in mcmc.get_extra_fields(group_by_chain=True).items()
         }
+        adaptation = _adaptation_snapshot(mcmc)
         diagnostics = _diagnostics(physical, extra)
         diagnostics["potential_evaluation"] = self.config.potential_evaluation
         return HMCAttempt(
@@ -293,6 +399,7 @@ class NUTS:
             target_accept=float(target_accept),
             diagnostics=diagnostics,
             mcmc=mcmc,
+            adaptation=adaptation,
         )
 
     def run(self):
@@ -446,6 +553,7 @@ class NUTS:
             parameterization=selected.target.parameterization.metadata(),
             attempts=attempts,
             mcmc=selected.mcmc,
+            adaptation=selected.adaptation,
         )
 
 

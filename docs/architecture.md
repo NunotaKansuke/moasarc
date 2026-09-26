@@ -86,6 +86,13 @@ For a joint photometric likelihood, source and blend fluxes are initialized by
 a weighted two-coefficient linear fit at this physical model. The initial
 snapshot is frozen when the target is compiled.
 
+`NUTSConfig.inverse_mass_matrix` is an optional metric in the compiled sampler
+coordinate order. MOASARC accepts either a positive diagonal vector or, with
+`dense_mass=True`, a positive-definite dense matrix, and rejects dimension or
+chart mismatches before NumPyro starts. It is an initial warmup metric unless
+`adapt_mass_matrix=False` is explicitly requested; a metric from another chart
+must not be reused without an explicit coordinate transformation.
+
 `NUTSConfig.potential_evaluation="callback"` (the default) keeps the compiled
 target's value-and-gradient executable behind a `jax.pure_callback` boundary
 when NumPyro builds the NUTS kernel. A custom VJP forwards the exact compiled
@@ -141,13 +148,21 @@ diagnostics, and parameterization metadata.
 ## Magnification and photometry
 
 `Engine` freezes backend selection before the target is traced. Automatic
-selection is dataset-local: uniform sources use autodiff-vbm and non-zero limb
-darkening uses lcbinint. Both adapters consume the same physical VBM coordinate
-convention, and backend-specific option objects never enter the public model.
+selection remains dataset-local: uniform sources use autodiff-vbm and
+limb-darkened sources use lcbinint. An explicit `engine="vbm"` may use the
+LD-capable autodiff-vbm build for fixed linear limb darkening (`d=0`); the
+two-coefficient square-root profile remains an LCBININT route. Both adapters
+consume the same physical VBM coordinate convention, and backend-specific
+option objects never enter the public model.
 
 `model.likelihood("profile")` defines the lightweight Gaussian profile target:
 source and blend fluxes are solved together by weighted linear least squares at
 each evaluation and are not posterior dimensions.
+
+For limb-darkened `auto`/LCBININT batch curves, the native trajectory dispatcher
+selects point-source, hexadecapole, or inverse-ray finite-source evaluation per
+epoch. The explicit autodiff-vbm linear-LD adapter remains an all-contour route
+until its backend exposes an epoch-level point/hexadecapole mask.
 
 `model.photometry(reference=...)` configures the source-flux reference and
 `model.likelihood("gaussian")` defines the physical joint target. It samples
@@ -158,15 +173,33 @@ while retaining individual physical `Fs` priors and adding the exact Jacobian.
 The distinction is part of the likelihood family; there is no independent
 flux-mode switch or analytic-marginalization public path.
 
-Joint Gaussian models also sample an unbounded residual scale by default. Its
-physical quantity is `k`, represented internally by `log_k_<dataset>` with a
-flat prior; this is flat-in-log `k`. The residual-noise configuration is not a
-public API yet.
+Joint Gaussian models retain the legacy `log_k_<dataset>` route by default.
+For raw quoted errors, callers can select
+`model.photometry(reference=..., noise="absolute_ratio")` and declare one
+positive `error_scale_<dataset>` and one positive
+`error_floor_ratio_<dataset>` prior per dataset. If
 
-The default vbm route forces a fixed finite-source mask so a
-parameter-dependent point/finite branch cannot introduce a discontinuity into
-an HMC trajectory. `student_t` and `gp` are reserved joint families; GP kernel
-selection is an option of the GP likelihood rather than an engine concern.
+```text
+sigma_star = geometric_mean(quoted sigma_i)
+A = error_scale = K sigma_star
+r = error_floor_ratio = S / A
+```
+
+then the likelihood uses
+`sigma_eff_i = A * sqrt((sigma_i/sigma_star)^2 + r^2)`. The chart is owned by
+MOASARC, while priors remain caller-owned; `LogFlat` for `A` gives the
+scale-invariant `p(A) proportional to 1/A` choice. The decoded physical
+values are available through `LightCurveLikelihood.noise_parameters(values)`.
+The `emin` field on `LightCurveData` is only the legacy fixed-data floor and
+must not be interpreted as the sampled final-unit `S` in this route.
+
+The default vbm route calibrates and freezes a fixed point/finite-source mask
+at the compile boundary so a parameter-dependent branch cannot introduce a
+discontinuity into an HMC trajectory. Explicit masks remain caller-owned.
+The VBM linear-LD ABI has point-source and finite-contour branches; it does
+not provide LCBININT's hexadecapole/inverse-ray ladder. `student_t` and `gp`
+are reserved joint families; GP kernel selection is an option of the GP
+likelihood rather than an engine concern.
 
 ## Galactic physical route
 

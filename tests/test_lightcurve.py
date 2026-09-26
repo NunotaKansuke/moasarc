@@ -26,8 +26,9 @@ def test_engine_selection_is_simple_and_frozen_by_source_profile():
     assert moasarc.Engine().resolve(moasarc.LimbDarkening.linear(0.4)) == "lcbinint"
     assert moasarc.Engine("lcbinint").resolve() == "lcbinint"
     assert moasarc.Engine("autodiff-vbm").name == "vbm"
-    with pytest.raises(ValueError, match="uniform source"):
-        moasarc.Engine("vbm").resolve(moasarc.LimbDarkening.linear(0.4))
+    assert moasarc.Engine("vbm").resolve(moasarc.LimbDarkening.linear(0.4)) == "vbm"
+    with pytest.raises(ValueError, match="only linear limb darkening"):
+        moasarc.Engine("vbm").resolve(moasarc.LimbDarkening.square_root(0.2, 0.1))
 
 
 def test_microlensing_model_collects_all_effect_configuration():
@@ -129,6 +130,146 @@ def test_joint_gaussian_refuses_implicit_flux_and_error_priors():
 
     assert not hasattr(moasarc, "PhotometricNoise")
     assert not hasattr(moasarc, "SourcePhotometry")
+
+
+def test_absolute_ratio_noise_uses_dataset_scale_and_floor_ratio():
+    errors = np.asarray([0.5, 1.0, 2.0, 4.0])
+    data = moasarc.LightCurveData(
+        np.linspace(-0.1, 0.1, errors.size),
+        np.ones(errors.size),
+        errors,
+        name="I",
+    )
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
+    model.photometry(reference="I", noise="absolute_ratio")
+    model.fixed("Fs_I", 1.0)
+    model.fixed("Fb_I", 0.0)
+    model.fixed("error_scale_I", 3.0)
+    model.fixed("error_floor_ratio_I", 0.25)
+    component = model.likelihood("gaussian")
+
+    absolute_scale = 3.0
+    floor_ratio = 0.25
+    values = {
+        "error_scale_I": absolute_scale,
+        "error_floor_ratio_I": floor_ratio,
+    }
+    expected = absolute_scale * np.sqrt(
+        (errors / data.error_reference) ** 2 + floor_ratio**2
+    )
+    np.testing.assert_allclose(component.noise.error(data, values), expected)
+    physical = component.noise.physical_parameters(data, values)
+    assert float(physical["k"]) == pytest.approx(
+        absolute_scale / data.error_reference
+    )
+    assert float(physical["floor"]) == pytest.approx(absolute_scale * floor_ratio)
+    decoded = component.noise_parameters(values)
+    assert float(decoded["I"]["k"]) == pytest.approx(
+        absolute_scale / data.error_reference
+    )
+    assert float(decoded["I"]["floor"]) == pytest.approx(
+        absolute_scale * floor_ratio
+    )
+    assert component.required_parameters[-2:] == (
+        "error_scale_I",
+        "error_floor_ratio_I",
+    )
+    assert component.diagnostics()["noise"]["parameterization"] == "absolute_ratio"
+
+
+def test_absolute_ratio_matches_direct_quadrature_over_random_inputs():
+    """The normalized ratio chart is algebraically identical to K/sigma/S."""
+
+    rng = np.random.default_rng(230598)
+    for _ in range(32):
+        sigma_star = np.exp(rng.uniform(-8.0, 8.0))
+        quoted_sigma = np.exp(rng.uniform(-8.0, 8.0, size=17))
+        absolute_scale = np.exp(rng.uniform(-8.0, 8.0))
+        floor_ratio = np.exp(rng.uniform(-12.0, 4.0))
+
+        chart_error = absolute_scale * np.sqrt(
+            (quoted_sigma / sigma_star) ** 2 + floor_ratio**2
+        )
+        K = absolute_scale / sigma_star
+        S = absolute_scale * floor_ratio
+        direct_error = np.sqrt((K * quoted_sigma) ** 2 + S**2)
+        np.testing.assert_allclose(chart_error, direct_error, rtol=5.0e-15, atol=1.0e-12)
+
+
+def test_absolute_ratio_limit_at_zero_floor_ratio_is_multiplicative_scale():
+    quoted_sigma = np.asarray([1.0e-8, 0.2, 1.0, 7.0, 1.0e8])
+    sigma_star = 2.5
+    absolute_scale = 3.75
+    floor_ratio = 0.0
+    expected = (absolute_scale / sigma_star) * quoted_sigma
+    actual = absolute_scale * np.sqrt(
+        (quoted_sigma / sigma_star) ** 2 + floor_ratio**2
+    )
+    np.testing.assert_allclose(actual, expected, rtol=5.0e-15, atol=5.0e-15)
+
+
+def test_absolute_ratio_uses_raw_reference_and_ignores_legacy_emin():
+    errors = np.asarray([0.4, 0.9, 2.0, 5.0])
+    clean = moasarc.LightCurveData(
+        np.arange(errors.size), np.ones(errors.size), errors, name="I"
+    )
+    legacy_metadata = moasarc.LightCurveData(
+        np.arange(errors.size), np.ones(errors.size), errors,
+        name="I_legacy", k=3.2, emin=17.0,
+    )
+    assert legacy_metadata.error_reference == pytest.approx(clean.error_reference)
+    np.testing.assert_array_equal(
+        legacy_metadata.normalized_flux_err, clean.normalized_flux_err
+    )
+
+    model = moasarc.BayesModel(
+        data=legacy_metadata, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
+    model.photometry(reference="I_legacy", noise="absolute_ratio")
+    model.fixed("Fs_I_legacy", 1.0)
+    model.fixed("Fb_I_legacy", 0.0)
+    model.fixed("error_scale_I_legacy", 2.3)
+    model.fixed("error_floor_ratio_I_legacy", 0.4)
+    component = model.likelihood("gaussian")
+    values = {"error_scale_I_legacy": 2.3, "error_floor_ratio_I_legacy": 0.4}
+    expected = 2.3 * np.sqrt(
+        (errors / clean.error_reference) ** 2 + 0.4**2
+    )
+    np.testing.assert_allclose(component.noise.error(legacy_metadata, values), expected)
+
+
+def test_absolute_ratio_noise_parameters_use_moasarc_positive_charts():
+    times = np.linspace(-0.12, 0.12, 5)
+    data = moasarc.LightCurveData(
+        times,
+        np.full(times.size, 1.2),
+        np.linspace(0.02, 0.05, times.size),
+        name="I",
+    )
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
+    for name, value in PARAMETERS.items():
+        model.fixed(name, value)
+    model.photometry(reference="I", noise="absolute_ratio")
+    model.prior("Fs_I", moasarc.LogNormal(1.0, 0.5))
+    model.prior("Fb_I", moasarc.Normal(0.0, 1.0))
+    model.prior("error_scale_I", moasarc.LogFlat())
+    model.prior("error_floor_ratio_I", moasarc.HalfCauchy(0.3))
+    target = model.compile(
+        initial_values={
+            "Fs_I": 1.2,
+            "Fb_I": 0.0,
+            "error_scale_I": data.error_reference,
+            "error_floor_ratio_I": 0.05,
+        },
+        jit=False,
+    )
+    assert "z_log_error_scale_I" in target.coordinate_names
+    assert "z_log_error_floor_ratio_I" in target.coordinate_names
+    assert target.check_gradients().finite
 
 
 def test_profile_likelihood_is_differentiable_without_flux_parameters():
