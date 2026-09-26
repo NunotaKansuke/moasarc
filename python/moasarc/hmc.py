@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
 from collections.abc import Mapping
 import math
+from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
@@ -30,6 +33,7 @@ class NUTSConfig:
     x64: bool = True
     chain_method: str = "sequential"
     potential_evaluation: str = "callback"
+    progress_log_path: str | Path | None = None
     progress_bar: bool = True
     parameterization: ParameterizationConfig = field(
         default_factory=ParameterizationConfig
@@ -64,6 +68,12 @@ class NUTSConfig:
             raise ValueError(
                 "potential_evaluation must be 'callback' or 'inline'"
             )
+        if self.progress_log_path is not None:
+            try:
+                progress_log_path = Path(self.progress_log_path).expanduser()
+            except TypeError as error:
+                raise TypeError("progress_log_path must be path-like") from error
+            object.__setattr__(self, "progress_log_path", progress_log_path)
         if not 0.0 <= self.divergence_threshold < 1.0:
             raise ValueError("divergence_threshold must be in [0, 1)")
         if not 0.0 < self.retry_target_accept_step < 0.5:
@@ -138,6 +148,45 @@ class HMCResult:
             name: values.reshape((-1,) + values.shape[2:])
             for name, values in self.samples.items()
         }
+
+
+class _TeeStream:
+    """Write a progress stream to the terminal and a line-flushed log."""
+
+    def __init__(self, stream, log):
+        self._stream = stream
+        self._log = log
+
+    def write(self, value):
+        result = self._stream.write(value)
+        self._stream.flush()
+        self._log.write(value)
+        self._log.flush()
+        return len(value) if result is None else result
+
+    def flush(self):
+        self._stream.flush()
+        self._log.flush()
+
+    def isatty(self):
+        return self._stream.isatty()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+@contextmanager
+def _progress_log(path):
+    if path is None:
+        yield
+        return
+    path = Path(path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", buffering=1) as log:
+        stdout = _TeeStream(sys.stdout, log)
+        stderr = _TeeStream(sys.stderr, log)
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            yield
 
 
 class NUTS:
@@ -215,11 +264,18 @@ class NUTS:
             progress_bar=self.config.progress_bar if progress_bar is None else progress_bar,
         )
         initial = self._chain_initial_positions(check_position, chains)
-        mcmc.run(
-            jax.random.PRNGKey(int(seed)),
-            init_params=initial,
-            extra_fields=("diverging", "num_steps", "accept_prob"),
-        )
+        with _progress_log(self.config.progress_log_path):
+            print(
+                f"[moasarc] role={role} chains={chains} warmup={warmup} "
+                f"samples={samples} seed={seed}",
+                file=sys.stderr,
+                flush=True,
+            )
+            mcmc.run(
+                jax.random.PRNGKey(int(seed)),
+                init_params=initial,
+                extra_fields=("diverging", "num_steps", "accept_prob"),
+            )
         positions = np.asarray(mcmc.get_samples(group_by_chain=True))
         physical = target.decode_samples(positions)
         extra = {

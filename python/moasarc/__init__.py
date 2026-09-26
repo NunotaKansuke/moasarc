@@ -9,6 +9,12 @@ from .engines import (
 )
 from . import hmc
 from .hmc import HMCAttempt, HMCResult
+from .campaign import (
+    ChainWorker,
+    IndependentChainConfig,
+    IndependentChainResult,
+    IndependentChainRunner,
+)
 from .model import BayesModel, EvaluationContext, LightCurvePrediction
 from .lightcurve import LightCurveLikelihood
 from .obs import Event, LightCurveData, Site, SkyCoord
@@ -69,6 +75,10 @@ __all__ = [
     "GradientCheck",
     "HMCAttempt",
     "HMCResult",
+    "ChainWorker",
+    "IndependentChainConfig",
+    "IndependentChainResult",
+    "IndependentChainRunner",
     "LightCurveData",
     "LightCurveLikelihood",
     "LightCurvePrediction",
