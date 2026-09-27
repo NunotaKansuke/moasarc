@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 import math
 from typing import Any
@@ -25,6 +26,98 @@ def _numpy_values(values):
         array = np.asarray(value)
         result[name] = float(array) if array.ndim == 0 else np.array(array, copy=True)
     return result
+
+
+def _covariance_payload(value):
+    """Return an explicit covariance from an array-like metric container.
+
+    The inference layer deliberately does not import the Fisher-metric
+    implementation.  This keeps the public Pathfinder API usable across the
+    integration worktrees while allowing objects such as ``FisherCovariance``
+    and transported legacy-chain records to participate through a small,
+    stable duck-typed contract.
+    """
+
+    if isinstance(value, Mapping):
+        for key in ("covariance", "initial_covariance"):
+            if key in value:
+                return value[key]
+        raise ValueError(
+            "initial_covariance mappings must contain 'covariance' or "
+            "'initial_covariance'"
+        )
+    covariance = getattr(value, "covariance", None)
+    return covariance if covariance is not None else value
+
+
+def _covariance_array(value):
+    """Normalize a covariance input without assuming its target dimension."""
+
+    try:
+        array = np.asarray(_covariance_payload(value), dtype=float)
+    except (TypeError, ValueError) as error:
+        raise TypeError(
+            "initial_covariance must be a finite vector/matrix or expose "
+            "a covariance attribute"
+        ) from error
+    if array.ndim not in (1, 2):
+        raise ValueError("initial_covariance must be a vector or square matrix")
+    if not np.all(np.isfinite(array)):
+        raise ValueError("initial_covariance must contain only finite values")
+    if array.ndim == 2 and array.shape[0] != array.shape[1]:
+        raise ValueError("initial_covariance must be square")
+    return np.array(array, copy=True)
+
+
+def _coerce_initial_covariance(value, dimension, config, coordinate_names=None):
+    """Validate and regularize an initial inverse-Hessian approximation.
+
+    Pathfinder works in the compiled target's sampler coordinates.  A vector
+    is interpreted as a diagonal covariance; a matrix must be symmetric.  A
+    semidefinite Fisher estimate is accepted and lifted to the configured
+    eigenvalue floor, while a genuinely indefinite matrix is rejected.
+    """
+
+    source_names = (
+        value.get("coordinate_names")
+        if isinstance(value, Mapping) and "coordinate_names" in value
+        else getattr(value, "coordinate_names", None)
+    )
+    if source_names is not None and coordinate_names is not None:
+        source_names = tuple(str(name) for name in source_names)
+        target_names = tuple(str(name) for name in coordinate_names)
+        if source_names != target_names:
+            raise ValueError(
+                "initial_covariance coordinate_names do not match the "
+                "compiled target"
+            )
+    array = _covariance_array(value)
+    if array.ndim == 1:
+        if array.shape != (dimension,):
+            raise ValueError(
+                "initial_covariance diagonal has dimension "
+                f"{array.size}, expected {dimension}"
+            )
+        array = np.diag(array)
+    elif array.shape != (dimension, dimension):
+        raise ValueError(
+            "initial_covariance has shape "
+            f"{array.shape}, expected {(dimension, dimension)}"
+        )
+    if not np.allclose(array, array.T, rtol=0.0, atol=1e-12):
+        raise ValueError("dense initial_covariance must be symmetric")
+    array = 0.5 * (array + array.T)
+    eigenvalues, eigenvectors = np.linalg.eigh(array)
+    scale = max(1.0, float(np.max(np.abs(eigenvalues))))
+    if np.min(eigenvalues) < -1e-12 * scale:
+        raise ValueError("dense initial_covariance must be positive semidefinite")
+    eigenvalues = np.clip(
+        eigenvalues,
+        config.eigenvalue_floor,
+        config.eigenvalue_ceiling,
+    )
+    result = (eigenvectors * eigenvalues) @ eigenvectors.T
+    return 0.5 * (result + result.T)
 
 
 def _sampled_values(target, values):
@@ -188,6 +281,7 @@ class PathfinderConfig:
     eigenvalue_floor: float = 1e-8
     eigenvalue_ceiling: float = 1e8
     x64: bool = True
+    initial_covariance: Any = None
 
     def __post_init__(self):
         for name in (
@@ -220,6 +314,15 @@ class PathfinderConfig:
             object.__setattr__(self, name, value)
         if self.eigenvalue_ceiling < self.eigenvalue_floor:
             raise ValueError("eigenvalue_ceiling must be at least eigenvalue_floor")
+        if self.initial_covariance is not None:
+            # Dimension and positive-definiteness are checked once the
+            # compiled target is available.  Normalizing here makes a config
+            # immutable and prevents callers from mutating its seed matrix.
+            object.__setattr__(
+                self,
+                "initial_covariance",
+                _covariance_array(self.initial_covariance),
+            )
         if not isinstance(self.x64, (bool, np.bool_)):
             raise TypeError("x64 must be boolean")
 
@@ -310,9 +413,18 @@ class _Objective:
         position = np.asarray(position, dtype=float)
         if self.cache_x is not None and np.array_equal(position, self.cache_x):
             return self.cache_value, self.cache_gradient
-        value, gradient = self.target.value_and_grad(position)
-        value = float(np.asarray(value))
-        gradient = np.asarray(gradient, dtype=float)
+        try:
+            value, gradient = self.target.value_and_grad(position)
+            value = float(np.asarray(value))
+            gradient = np.asarray(gradient, dtype=float)
+        except (FloatingPointError, OverflowError, ValueError):
+            # Support transforms and eager engines are allowed to reject a
+            # trial point (for example, exp(z_log_tE) underflowing to zero).
+            # L-BFGS needs that point to be represented as an invalid trial,
+            # not as an exception that aborts the whole Pathfinder run.
+            self.nonfinite_evaluations += 1
+            value = math.nan
+            gradient = np.full(position.shape, np.nan, dtype=float)
         if not math.isfinite(value) or not np.all(np.isfinite(gradient)):
             self.nonfinite_evaluations += 1
             objective = 1e100
@@ -326,19 +438,58 @@ class _Objective:
         return self.cache_value, self.cache_gradient
 
 
-def _run_optimizer(target, start, config):
+def _run_optimizer(
+    target,
+    start,
+    config,
+    *,
+    initial_covariance=None,
+    reference_position=None,
+):
     from scipy.optimize import minimize
+    from copy import copy as shallow_copy
 
     objective = _Objective(target)
     start = np.asarray(start, dtype=float)
     trajectory = [np.array(start, copy=True)]
 
+    if initial_covariance is None:
+        optimizer_start = start
+
+        def to_target(position):
+            return np.asarray(position, dtype=float)
+
+        def optimizer_objective(position):
+            return objective.evaluate(to_target(position))
+
+    else:
+        # SciPy's L-BFGS-B interface does not expose a dense initial inverse
+        # Hessian.  Optimize in coordinates whitened by the supplied
+        # covariance instead: if C ~= H^-1 and C = L L^T, x = x_ref + L z
+        # makes the local Hessian in z approximately the identity.  The
+        # trajectory is always recorded back in the target coordinates.
+        covariance = np.asarray(initial_covariance, dtype=float)
+        reference = (
+            np.asarray(target.initial_position, dtype=float)
+            if reference_position is None
+            else np.asarray(reference_position, dtype=float)
+        )
+        chol = np.linalg.cholesky(covariance)
+        optimizer_start = np.linalg.solve(chol, start - reference)
+
+        def to_target(position):
+            return reference + chol @ np.asarray(position, dtype=float)
+
+        def optimizer_objective(position):
+            value, gradient = objective.evaluate(to_target(position))
+            return value, chol.T @ gradient
+
     def callback(position):
-        trajectory.append(np.array(position, dtype=float, copy=True))
+        trajectory.append(np.array(to_target(position), dtype=float, copy=True))
 
     result = minimize(
-        objective.evaluate,
-        start,
+        optimizer_objective,
+        optimizer_start,
         method=config.method,
         jac=True,
         callback=callback,
@@ -350,12 +501,16 @@ def _run_optimizer(target, start, config):
             "maxls": config.maxls,
         },
     )
-    final = np.asarray(result.x, dtype=float)
+    final = np.asarray(to_target(result.x), dtype=float)
     if not np.array_equal(trajectory[-1], final):
         trajectory.append(np.array(final, copy=True))
-    log_density, gradient = target.value_and_grad(final)
-    log_density = float(np.asarray(log_density))
-    gradient = np.asarray(gradient, dtype=float)
+    try:
+        log_density, gradient = target.value_and_grad(final)
+        log_density = float(np.asarray(log_density))
+        gradient = np.asarray(gradient, dtype=float)
+    except (FloatingPointError, OverflowError, ValueError):
+        log_density = -math.inf
+        gradient = np.full(final.shape, np.nan, dtype=float)
     decoded = _numpy_values(target.decode(final))
     success = bool(
         result.success
@@ -365,6 +520,14 @@ def _run_optimizer(target, start, config):
     message = str(result.message)
     if objective.nonfinite_evaluations:
         message += f"; non-finite trial evaluations={objective.nonfinite_evaluations}"
+    scipy_result = result
+    if initial_covariance is not None:
+        # Keep the public diagnostic result in sampler coordinates rather than
+        # leaking the private whitened optimization coordinates.
+        scipy_result = shallow_copy(result)
+        scipy_result.x = np.array(final, copy=True)
+        scipy_result.fun = float(-log_density)
+        scipy_result.jac = np.array(-gradient, copy=True)
     return OptimizationResult(
         target=target,
         sampler_position=final,
@@ -379,7 +542,7 @@ def _run_optimizer(target, start, config):
         function_evaluations=int(getattr(result, "nfev", 0)),
         gradient_evaluations=int(getattr(result, "njev", 0)),
         trajectory=np.stack(trajectory),
-        scipy_result=result,
+        scipy_result=scipy_result,
     )
 
 
@@ -461,7 +624,14 @@ def _residual_functions(target):
     )
 
 
-def _lbfgs_covariance(points, objective, iteration, config):
+def _lbfgs_covariance(
+    points,
+    objective,
+    iteration,
+    config,
+    *,
+    initial_covariance=None,
+):
     start = max(0, iteration - config.history_size)
     pairs = []
     for index in range(start, iteration):
@@ -485,7 +655,11 @@ def _lbfgs_covariance(points, objective, iteration, config):
         gamma = float(np.clip(gamma, config.eigenvalue_floor, config.eigenvalue_ceiling))
     else:
         gamma = 1.0
-    covariance = gamma * np.eye(dimension)
+    covariance = (
+        gamma * np.eye(dimension)
+        if initial_covariance is None
+        else np.array(initial_covariance, dtype=float, copy=True)
+    )
     identity = np.eye(dimension)
     for step, gradient_step in pairs:
         rho = 1.0 / float(np.dot(step, gradient_step))
@@ -517,7 +691,14 @@ def _draw_normal(rng, mean, covariance, count):
 def _target_log_density(target, draws):
     values = np.empty(len(draws), dtype=float)
     for index, draw in enumerate(draws):
-        values[index] = float(np.asarray(target.log_density(draw)))
+        try:
+            values[index] = float(np.asarray(target.log_density(draw)))
+        except (FloatingPointError, OverflowError, ValueError):
+            # A Gaussian Pathfinder proposal can cross a hard support
+            # boundary.  Such a draw has zero target density; it must be
+            # retained as -inf for diagnostics/importance weighting rather
+            # than aborting a real-data initialization.
+            values[index] = -math.inf
     return values
 
 
@@ -670,13 +851,24 @@ class Inference:
         self,
         config: PathfinderConfig | None = None,
         *,
+        target: CompiledTarget | None = None,
+        initial_covariance=None,
         initial_values=None,
         parameterization="auto",
         conditional_parallax=None,
         jit=True,
         **options,
     ):
-        """Approximate the posterior along one or more L-BFGS paths."""
+        """Approximate the posterior along one or more L-BFGS paths.
+
+        ``target`` may be an already compiled :class:`CompiledTarget`.  In
+        that case Pathfinder reuses its value/gradient executable and does
+        not call ``model.compile()`` again.  ``initial_covariance`` is in the
+        target's sampler-coordinate order; it may be a diagonal vector, a
+        dense matrix, or an object exposing ``.covariance`` (for example a
+        Fisher estimate).  It is used as the base inverse-Hessian estimate
+        before valid L-BFGS history pairs are applied.
+        """
 
         if config is not None and options:
             raise TypeError("provide PathfinderConfig or keyword options, not both")
@@ -684,11 +876,54 @@ class Inference:
         if not isinstance(config, PathfinderConfig):
             raise TypeError("config must be PathfinderConfig")
         self._enable_x64(config.x64)
-        target = self._compile(
-            initial_values=initial_values,
-            parameterization=parameterization,
-            conditional_parallax=conditional_parallax,
-            jit=jit,
+        target_reused = target is not None
+        if target is not None:
+            if not isinstance(target, CompiledTarget):
+                raise TypeError("target must be a compiled CompiledTarget")
+            if target.model is not self.model:
+                raise ValueError("target belongs to a different BayesModel")
+            if initial_values is not None or conditional_parallax is not None:
+                raise TypeError(
+                    "initial_values and conditional_parallax are fixed by a "
+                    "precompiled target"
+                )
+            if parameterization != "auto" and parameterization != target.parameterization:
+                raise TypeError(
+                    "parameterization is fixed by a precompiled target; omit it"
+                )
+        else:
+            target = self._compile(
+                initial_values=initial_values,
+                parameterization=parameterization,
+                conditional_parallax=conditional_parallax,
+                jit=jit,
+            )
+        if initial_covariance is not None and config.initial_covariance is not None:
+            raise TypeError(
+                "provide initial_covariance either to PathfinderConfig or to "
+                "pathfinder(), not both"
+            )
+        covariance_input = (
+            initial_covariance
+            if initial_covariance is not None
+            else config.initial_covariance
+        )
+        covariance_source = (
+            "argument"
+            if initial_covariance is not None
+            else "config"
+            if config.initial_covariance is not None
+            else "identity"
+        )
+        covariance_seed = (
+            None
+            if covariance_input is None
+            else _coerce_initial_covariance(
+                covariance_input,
+                target.dimension,
+                config,
+                target.coordinate_names,
+            )
         )
         center = np.asarray(target.initial_position, dtype=float)
         center_check = target.check_gradients(center)
@@ -714,20 +949,41 @@ class Inference:
                     break
             if start is None:
                 start = np.array(center, copy=True)
-            optimization = _run_optimizer(target, start, optimize_config)
+            optimization = _run_optimizer(
+                target,
+                start,
+                optimize_config,
+                initial_covariance=covariance_seed,
+                reference_position=center,
+            )
             points = optimization.trajectory
             objective = _Objective(target)
             candidate_elbos = np.full(points.shape[0], -np.inf, dtype=float)
             candidates = []
             for iteration, point in enumerate(points):
                 _value, gradient = objective.evaluate(point)
-                covariance = _lbfgs_covariance(points, objective, iteration, config)
-                mean = point - covariance @ gradient
+                covariance = _lbfgs_covariance(
+                    points,
+                    objective,
+                    iteration,
+                    config,
+                    initial_covariance=covariance_seed,
+                )
+                # The L-BFGS path point is the location of the local Gaussian.
+                # The inverse-Hessian approximation supplies its covariance;
+                # applying a second Newton step here double-counts the
+                # optimizer update and can throw constrained coordinates far
+                # outside their finite-support region.
+                mean = np.array(point, copy=True)
                 draws = _draw_normal(rng, mean, covariance, config.num_elbo_draws)
                 log_p = _target_log_density(target, draws)
                 log_q = _normal_logpdf(draws, mean, covariance)
                 finite = np.isfinite(log_p) & np.isfinite(log_q)
-                if np.all(finite):
+                if np.any(finite):
+                    # Hard-support draws have zero target mass.  Estimate the
+                    # candidate ELBO from the finite proposal draws rather
+                    # than letting one underflowed support trial abort the
+                    # entire path.
                     candidate_elbos[iteration] = float(
                         np.mean(log_p[finite] - log_q[finite])
                     )
@@ -766,8 +1022,11 @@ class Inference:
         )
         log_mixture = _logsumexp(mixture_terms, axis=0) - np.log(len(paths))
         pool_log_weights = log_p_pool - log_mixture
-        if config.num_paths == 1:
-            selected = np.arange(config.num_draws)
+        finite_pool = np.flatnonzero(np.isfinite(pool_log_weights))
+        if finite_pool.size == 0:
+            raise RuntimeError("Pathfinder produced no finite target draws")
+        if config.num_paths == 1 and finite_pool.size >= config.num_draws:
+            selected = finite_pool[: config.num_draws]
         else:
             selected = _weighted_indices(rng, pool_log_weights, config.num_draws)
         positions = pool[selected]
@@ -797,13 +1056,23 @@ class Inference:
             "pool_size": int(pool.shape[0]),
             "importance_resampling": (
                 "none_single_path"
-                if config.num_paths == 1
+                if config.num_paths == 1 and finite_pool.size >= config.num_draws
                 else (
                     "raw_mixture_without_replacement"
                     if config.num_draws
-                    <= np.count_nonzero(np.isfinite(pool_log_weights))
+                    <= finite_pool.size
                     else "raw_mixture_with_replacement"
                 )
+            ),
+            "finite_pool_fraction": float(finite_pool.size / pool.shape[0]),
+            "finite_pool_count": int(finite_pool.size),
+            "target_reused": target_reused,
+            "optimizer_preconditioned": covariance_seed is not None,
+            "initial_covariance_source": covariance_source,
+            "initial_covariance_eigenvalues": (
+                None
+                if covariance_seed is None
+                else np.linalg.eigvalsh(covariance_seed).tolist()
             ),
             "importance_effective_sample_size": effective_sample_size,
             "path_elbos": [float(path.elbo) for path in paths],
@@ -860,10 +1129,23 @@ class Inference:
                 initializer_options.setdefault(
                     "draws_per_path", max(nuts_config.num_chains, 32)
                 )
+                pathfinder_options = {
+                    "initial_values": nuts_config.init_param or None,
+                    "parameterization": nuts_config.parameterization,
+                }
+                if initializer_options.get("target") is not None:
+                    if nuts_config.init_param:
+                        raise TypeError(
+                            "a precompiled Pathfinder target cannot be combined "
+                            "with NUTS init_param"
+                        )
+                    # The target already fixes its chart and initial values.
+                    # Do not pass the NUTS config's chart through and make the
+                    # target-reuse path look like a reparameterization request.
+                    pathfinder_options = {}
+                pathfinder_options.update(initializer_options)
                 initialized = self.pathfinder(
-                    initial_values=nuts_config.init_param or None,
-                    parameterization=nuts_config.parameterization,
-                    **initializer_options,
+                    **pathfinder_options,
                 )
             else:
                 raise ValueError("init must be 'optimize', 'pathfinder', or a result")

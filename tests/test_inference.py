@@ -112,6 +112,71 @@ def test_single_pathfinder_returns_direct_gaussian_draws():
     assert result.diagnostics["importance_resampling"] == "none_single_path"
 
 
+def test_pathfinder_reuses_target_and_accepts_fisher_covariance(monkeypatch):
+    model = _gaussian_model()
+    target = model.compile()
+
+    class FisherLike:
+        covariance = np.asarray([4.0])
+
+    def compile_must_not_be_called(*args, **kwargs):
+        raise AssertionError("Pathfinder recompiled an explicitly supplied target")
+
+    monkeypatch.setattr(model, "compile", compile_must_not_be_called)
+    result = model.inference.pathfinder(
+        target=target,
+        initial_covariance=FisherLike(),
+        num_paths=1,
+        num_draws=32,
+        draws_per_path=32,
+        num_elbo_draws=4,
+        maxiter=20,
+        init_scale=0.5,
+        seed=17,
+    )
+
+    assert result.target is target
+    assert result.diagnostics["target_reused"] is True
+    assert result.diagnostics["initial_covariance_source"] == "argument"
+    assert result.diagnostics["initial_covariance_eigenvalues"] == pytest.approx([4.0])
+    assert result.diagnostics["finite_pool_count"] == 32
+    assert np.all(np.isfinite(result.sampler_positions))
+
+
+def test_pathfinder_config_accepts_covariance_mapping():
+    config = moasarc.PathfinderConfig(initial_covariance={"covariance": [2.0]})
+    assert config.initial_covariance.shape == (1,)
+    assert config.initial_covariance[0] == pytest.approx(2.0)
+
+
+def test_nuts_pathfinder_initializer_can_reuse_explicit_target(monkeypatch):
+    model = _gaussian_model()
+    target = model.compile()
+
+    def compile_must_not_be_called(*args, **kwargs):
+        raise AssertionError("NUTS Pathfinder initializer recompiled the target")
+
+    monkeypatch.setattr(model, "compile", compile_must_not_be_called)
+    result = model.inference.nuts(
+        init="pathfinder",
+        initializer_options={
+            "target": target,
+            "num_paths": 1,
+            "num_draws": 8,
+            "draws_per_path": 8,
+            "num_elbo_draws": 3,
+            "maxiter": 20,
+            "seed": 8,
+        },
+        num_warmup=2,
+        num_samples=2,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+    )
+    assert result.initializer.target is target
+
+
 def test_nuts_accepts_optimizer_result_as_initializer():
     model = _gaussian_model()
     optimized = model.inference.optimize()

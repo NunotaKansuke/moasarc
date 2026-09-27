@@ -145,6 +145,13 @@ Gaussian approximations with Monte Carlo ELBO estimates, and uses mixture
 importance resampling across paths. It does not require second derivatives.
 When Pathfinder initializes NUTS, its sampler-coordinate covariance is also
 used as the initial warmup metric unless an explicit metric is configured.
+An already compiled target can be supplied as
+`model.inference.pathfinder(target=target)`, which reuses its value/gradient
+executable instead of compiling the model a second time.  An
+`initial_covariance` in the target's sampler-coordinate order can seed the
+first inverse-Hessian approximation; diagonal vectors, dense matrices, and
+objects exposing `.covariance` are accepted.  This is the handoff point for a
+Fisher estimate or a covariance transported from a legacy chain.
 
 Residual least squares has a separate numerical contract within the same
 namespace. A likelihood must expose `jax_residuals(values)`; built-in Gaussian

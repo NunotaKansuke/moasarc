@@ -52,6 +52,27 @@ approx = model.inference.pathfinder()      # L-BFGS path Gaussian approximation
 result = model.inference.nuts(init="pathfinder")
 ```
 
+For a target that has already been compiled (for example after a Fisher
+metric or legacy-chain transport step), pass it back to Pathfinder together
+with a covariance in that target's sampler-coordinate order.  This avoids a
+second `model.compile()` and carries the metric into the L-BFGS Gaussian:
+
+```python
+target = model.compile()
+approx = model.inference.pathfinder(
+    target=target,
+    initial_covariance=transported_covariance,
+    num_paths=1,
+    num_draws=64,
+)
+result = model.inference.nuts(init=approx)
+```
+
+`initial_covariance` accepts a diagonal vector, a dense positive-semidefinite
+matrix, or an object exposing `.covariance`.  It must use the same sampler
+coordinate order as `target`; Pathfinder regularizes its eigenvalues to the
+configured bounds before applying L-BFGS history updates.
+
 `optimize()` and `pathfinder()` operate on the same sampler-coordinate
 `CompiledTarget` used by NUTS, including physical priors and exact chart
 Jacobians. `least_squares()` is deliberately different: it minimizes only the
