@@ -34,7 +34,7 @@ model.prior("Fb_KMTA", moasarc.Normal(0.0, 5.0))
 model.fixed("log_k_KMTA", 0.0)
 model.likelihood("gaussian")
 
-result = model.nuts(
+result = model.inference.nuts(
     num_warmup=1000,
     num_samples=1000,
     num_chains=4,
@@ -42,6 +42,31 @@ result = model.nuts(
 
 physical_samples = result.samples
 ```
+
+Inference procedures live under one model-bound namespace:
+
+```python
+mode = model.inference.optimize()          # full posterior, L-BFGS-B
+fit = model.inference.least_squares()      # residual chi-square, TRF by default
+approx = model.inference.pathfinder()      # L-BFGS path Gaussian approximation
+result = model.inference.nuts(init="pathfinder")
+```
+
+`optimize()` and `pathfinder()` operate on the same sampler-coordinate
+`CompiledTarget` used by NUTS, including physical priors and exact chart
+Jacobians. `least_squares()` is deliberately different: it minimizes only the
+standardized residual vector exposed by the likelihood and therefore excludes
+priors, chart Jacobians, and Gaussian normalization terms. Its supported
+backends are SciPy `trf` and `lm`.
+
+Multi-path Pathfinder runs independent L-BFGS trajectories, selects a local
+Gaussian on each path by a Monte Carlo ELBO estimate, and importance-resamples
+from their mixture. The returned sampler-coordinate draws can initialize
+separate NUTS chains without collapsing them to one mode, and the approximate
+covariance seeds the NUTS warmup metric unless the caller supplies one.
+Single-path
+Pathfinder returns direct draws from its selected Gaussian. `model.nuts()` and
+`model.sample()` remain compatibility shortcuts for `model.inference.nuts()`.
 
 `model.prior(name, distribution)` declares a sampled physical quantity and
 its prior.  The HMC support transform and any coupled parameterization are
@@ -54,7 +79,7 @@ those parameters or change their priors. A mapping is useful for a locally
 optimized non-linear reference model:
 
 ```python
-result = model.nuts(
+result = model.inference.nuts(
     init_param={
         "t0": 9481.6,
         "tE": 17.8,

@@ -209,6 +209,22 @@ class LightCurveLikelihood:
             )
         return total
 
+    def jax_residuals(self, values):
+        """Return standardized photometric residuals for chi-square fitting.
+
+        This intentionally omits prior, Jacobian, and Gaussian normalization
+        terms.  It is the residual-vector contract consumed by
+        ``model.inference.least_squares()``.
+        """
+
+        import jax.numpy as jnp
+
+        residuals = []
+        for term in self._terms:
+            prediction, observed, error = self._prediction(term, values)
+            residuals.append(jnp.ravel((observed - prediction.flux) / error))
+        return jnp.concatenate(residuals)
+
     def predictions(self, values):
         return {
             term.data.name: self._prediction(term, values)[0]

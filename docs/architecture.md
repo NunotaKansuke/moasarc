@@ -17,7 +17,8 @@ Event + MicrolensModel + physical parameters + priors + differentiable terms
                   log_density / value_and_grad
                               |
                               v
-                        NumPyro NUTS
+                     model.inference
+              optimize / pathfinder / NUTS
 ```
 
 The user does not provide arbitrary reparameterization functions.  moasarc
@@ -79,7 +80,15 @@ Jacobian exactly once.
 sampled physical quantity and its prior.  It does not select an HMC
 parameterization.  Additional joint density terms use `model.factor(...)`.
 
-`model.nuts(init_param={...})` accepts optional user-supplied physical starting
+`model.inference` is the single public namespace for procedures that estimate
+parameters or approximate/sample the posterior. `optimize()` maximizes the
+complete sampler-coordinate density, `least_squares()` minimizes only declared
+standardized residuals, `pathfinder()` builds Gaussian approximations from
+L-BFGS history, and `nuts()` samples the compiled target. The result types stay
+method-specific because a point estimate, residual fit, approximate draw set,
+and Markov chains have different diagnostics.
+
+`model.inference.nuts(init_param={...})` accepts optional user-supplied physical starting
 values for one NUTS run. These values apply to sampled parameters, do not fix
 parameters or alter their priors, and are support-validated before sampling.
 For a joint photometric likelihood, source and blend fluxes are initialized by
@@ -126,9 +135,24 @@ GAPMOE's `(g1,g2,g3)` interface; it does not reinterpret those physical
 values as latent coordinates and leaves GAPMOE's LC-to-physical Jacobian with
 GAPMOE. It does not replace `linear` or the reserved `q` chart.
 
-## NUTS orchestration
+## Inference orchestration
 
-`model.nuts()` delegates to the internal NUTS runner, which performs these
+Posterior optimization and Pathfinder run in the exact unconstrained chart
+owned by `CompiledTarget`. This is the relevant density for HMC initialization:
+it includes physical priors and the sampler-to-physical Jacobian. Pathfinder
+reconstructs a bounded L-BFGS inverse-Hessian history, evaluates candidate
+Gaussian approximations with Monte Carlo ELBO estimates, and uses mixture
+importance resampling across paths. It does not require second derivatives.
+When Pathfinder initializes NUTS, its sampler-coordinate covariance is also
+used as the initial warmup metric unless an explicit metric is configured.
+
+Residual least squares has a separate numerical contract within the same
+namespace. A likelihood must expose `jax_residuals(values)`; built-in Gaussian
+light-curve likelihoods return standardized photometric residuals. Other
+log-density factors are reported as ignored rather than silently folded into
+chi-square.
+
+`model.inference.nuts()` delegates to the internal NUTS runner, which performs these
 stages when parallax is automatic:
 
 1. Compile and gradient-check a direct target.

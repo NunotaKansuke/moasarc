@@ -9,6 +9,16 @@ from .engines import (
 )
 from . import hmc
 from .hmc import HMCAttempt, HMCResult
+from .inference import (
+    Inference,
+    LeastSquaresConfig,
+    LeastSquaresResult,
+    OptimizationResult,
+    OptimizeConfig,
+    PathfinderConfig,
+    PathfinderPath,
+    PathfinderResult,
+)
 from .campaign import (
     ChainWorker,
     IndependentChainConfig,
@@ -83,6 +93,7 @@ __all__ = [
     "GradientCheck",
     "HMCAttempt",
     "HMCResult",
+    "Inference",
     "ChainWorker",
     "IndependentChainConfig",
     "IndependentChainResult",
@@ -90,6 +101,8 @@ __all__ = [
     "LightCurveData",
     "LightCurveLikelihood",
     "LightCurvePrediction",
+    "LeastSquaresConfig",
+    "LeastSquaresResult",
     "PhotometricNoiseConfig",
     "LimbDarkening",
     "LogFlat",
@@ -100,9 +113,14 @@ __all__ = [
     "BayesModel",
     "Normal",
     "Numerics",
+    "OptimizationResult",
+    "OptimizeConfig",
     "PreparationReport",
     "ParameterizationConfig",
     "ParameterizationPlan",
+    "PathfinderConfig",
+    "PathfinderPath",
+    "PathfinderResult",
     "VELOCITY_STEREOGRAPHIC",
     "Prior",
     "Site",
