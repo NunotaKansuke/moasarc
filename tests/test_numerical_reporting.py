@@ -54,8 +54,16 @@ def test_vbm_value_budget_exceedance_preserves_estimate_and_diagnostics():
     assert int(approximate.status[0]) == int(strict.status[0]) == 2
     assert np.isfinite(approximate.A).all() and np.isfinite(approximate.J_geom).all()
     assert np.isnan(strict.A).all() and np.isnan(strict.J_geom).all()
-    np.testing.assert_array_equal(approximate.value_error,strict.value_error)
-    np.testing.assert_array_equal(approximate.gradient_error,strict.gradient_error)
+    # VBM's first process-local root solve can perturb its sub-picounit error
+    # estimate while warming internal polynomial state.  Strictness must
+    # preserve the diagnostic numerically; bit identity is not meaningful at
+    # this scale.
+    np.testing.assert_allclose(
+        approximate.value_error, strict.value_error, rtol=0.0, atol=2.0e-13
+    )
+    np.testing.assert_allclose(
+        approximate.gradient_error, strict.gradient_error, rtol=0.0, atol=2.0e-13
+    )
 
 @pytest.mark.parametrize('engine',['vbm','lcbinint'])
 def test_explicit_time_jvp_matches_negative_t0_shift(engine):
