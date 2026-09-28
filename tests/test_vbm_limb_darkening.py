@@ -192,10 +192,11 @@ def test_vbm_linear_ld_reselects_route_per_primal_and_keeps_jvp_local():
     prediction, diagnostics = curve.evaluate_with_diagnostics(times, PARAMETERS)
     assert np.isfinite(np.asarray(prediction)).all()
     method = np.asarray(diagnostics["method"])
-    assert set(method.tolist()) == {0, 1}
+    assert set(method.tolist()) == {0, 1, 2}
     assert diagnostics["route_method_codes"] == {
         "point_source": 0,
-        "finite_contour": 1,
+        "hexadecapole": 1,
+        "finite_contour": 2,
     }
     # Preparation must not freeze this map for the whole chain.  Moving the
     # primal state changes the VBM BinaryMag2 decisions.
@@ -204,6 +205,48 @@ def test_vbm_linear_ld_reselects_route_per_primal_and_keeps_jvp_local():
     )
     shifted_method = np.asarray(shifted_diagnostics["method"])
     assert not np.array_equal(method, shifted_method)
+
+    # The common fast paths must stay within the requested value budget of a
+    # forced VBM contour calculation.  This independently checks both point
+    # and LD-aware hexadecapole rows instead of only asserting route labels.
+    finite_curve = moasarc.Engine("vbm").curve(
+        limb_darkening=moasarc.LimbDarkening.linear(COEFFICIENT),
+        numerics=moasarc.Numerics(
+            execution="batch",
+            finite_source="finite",
+            tol=1.0e-3,
+            reltol=1.0e-3,
+        ),
+    )
+    finite_prediction = np.asarray(
+        finite_curve.magnification(times, PARAMETERS)
+    )
+    budget = 1.0e-3 + 1.0e-3 * np.maximum(
+        np.abs(finite_prediction), 1.0
+    )
+    np.testing.assert_array_less(
+        np.abs(np.asarray(prediction) - finite_prediction), budget
+    )
+
+    # Check the selected hexadecapole derivative itself against a local
+    # central difference.  The route may change at the next HMC state, but it
+    # is fixed for this primal/JVP pair.
+    hex_index = int(np.flatnonzero(method == 1)[0])
+    hex_time = np.asarray([times[hex_index]])
+
+    def hex_objective(t0):
+        return curve.magnification(
+            hex_time, {**PARAMETERS, "t0": t0}
+        )[0]
+
+    _, hex_gradient = jax.jit(jax.value_and_grad(hex_objective))(0.0)
+    step = 1.0e-5
+    hex_difference = (
+        float(hex_objective(step)) - float(hex_objective(-step))
+    ) / (2.0 * step)
+    np.testing.assert_allclose(
+        float(hex_gradient), hex_difference, rtol=2.0e-6, atol=2.0e-7
+    )
 
     def objective(t0):
         return jnp.sum(curve.magnification(times, {**PARAMETERS, "t0": t0}))
