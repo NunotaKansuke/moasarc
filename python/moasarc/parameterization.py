@@ -304,6 +304,118 @@ class _SourceFluxRatioBlock(_Block):
         }
 
 
+class _SourceBaselineBlock(_Block):
+    """Joint source/baseline chart with physical ``Fb`` outputs.
+
+    The physical light-curve model remains
+
+    ``F = Fs * A + Fb``.
+
+    The sampler instead carries one source-flux ratio chart and one
+    baseline-flux coordinate per dataset.  Decoding applies
+
+    ``Fbase = Fs + Fb`` and returns ``Fb = Fbase - Fs``.
+
+    The transformation has unit determinant from ``(Fs, Fbase)`` to
+    ``(Fs, Fb)``; only the source-ratio Jacobian and the explicit affine
+    baseline scales contribute to the chart log determinant.
+    """
+
+    def __init__(self, source_names, reference_name, blend_names, initial, parameters):
+        self.source_block = _SourceFluxRatioBlock(
+            source_names, reference_name, initial
+        )
+        self.source_names = tuple(source_names)
+        self.blend_names = tuple(blend_names)
+        if len(self.source_names) != len(self.blend_names):
+            raise ValueError(
+                "baseline_source chart requires one blend flux per source flux"
+            )
+        if any(
+            not name.startswith("Fs_") or name[3:] != blend[3:]
+            for name, blend in zip(self.source_names, self.blend_names)
+        ):
+            raise ValueError(
+                "baseline_source chart source/blend names must match by dataset"
+            )
+
+        parameter_by_name = {parameter.name: parameter for parameter in parameters}
+        missing = [name for name in self.blend_names if name not in parameter_by_name]
+        if missing:
+            raise ValueError(
+                "baseline_source chart requires sampled blend parameters: "
+                + ", ".join(missing)
+            )
+
+        self.baseline_centers = {}
+        self.baseline_scales = {}
+        for source_name, blend_name in zip(self.source_names, self.blend_names):
+            source = float(initial[source_name])
+            blend = float(initial[blend_name])
+            center = source + blend
+            if not math.isfinite(center):
+                raise ValueError(
+                    f"initial baseline {blend_name!r} must be finite"
+                )
+            prior = parameter_by_name[blend_name].prior
+            scale = getattr(prior, "sigma", 1.0)
+            scale = float(scale)
+            if not math.isfinite(scale) or scale <= 0.0:
+                scale = 1.0
+            self.baseline_centers[blend_name] = center
+            self.baseline_scales[blend_name] = scale
+
+        self.names = self.source_names + self.blend_names
+        self.baseline_coordinate_names = tuple(
+            f"z_Fbase_{blend_name[3:]}" for blend_name in self.blend_names
+        )
+        self.coordinate_names = (
+            self.source_block.coordinate_names + self.baseline_coordinate_names
+        )
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        source_dimension = self.source_block.dimension
+        source_values, logdet = self.source_block.decode(
+            coordinates[:source_dimension]
+        )
+        values = dict(source_values)
+        for index, (source_name, blend_name) in enumerate(
+            zip(self.source_names, self.blend_names)
+        ):
+            scale = self.baseline_scales[blend_name]
+            baseline = (
+                self.baseline_centers[blend_name]
+                + scale * coordinates[source_dimension + index]
+            )
+            values[blend_name] = baseline - values[source_name]
+            logdet = logdet + jnp.log(jnp.asarray(abs(scale), dtype=coordinates.dtype))
+        return values, logdet
+
+    def encode(self, values):
+        source_coordinates = self.source_block.encode(values)
+        baseline_coordinates = []
+        for source_name, blend_name in zip(self.source_names, self.blend_names):
+            baseline = float(values[source_name]) + float(values[blend_name])
+            center = self.baseline_centers[blend_name]
+            scale = self.baseline_scales[blend_name]
+            if not math.isfinite(baseline):
+                raise ValueError(f"initial baseline {blend_name!r} must be finite")
+            baseline_coordinates.append((baseline - center) / scale)
+        return np.concatenate((source_coordinates, np.asarray(baseline_coordinates)))
+
+    def metadata(self):
+        return {
+            "kind": "source_baseline",
+            "physical": list(self.names),
+            "source": self.source_block.metadata(),
+            "baseline_names": list(self.blend_names),
+            "baseline_centers": dict(self.baseline_centers),
+            "baseline_scales": dict(self.baseline_scales),
+        }
+
+
 class _IntervalBlock(_Block):
     def __init__(self, name, lower, upper):
         self.names = (name,)
@@ -829,9 +941,29 @@ def build_parameterization(
     skipped = set()
     source_flux_names = ()
     source_flux_reference = None
+    source_flux_parameterization = "baseline_source"
+    source_flux_blend_names = ()
     if source_flux_chart is not None:
         source_flux_names = tuple(source_flux_chart["names"])
         source_flux_reference = str(source_flux_chart["reference"])
+        source_flux_parameterization = str(
+            source_flux_chart.get("flux_parameterization", "baseline_source")
+        ).lower()
+        source_flux_blend_names = tuple(
+            source_flux_chart.get(
+                "blend_names",
+                tuple(
+                    f"Fb_{name[3:]}"
+                    for name in source_flux_names
+                    if name.startswith("Fs_")
+                ),
+            )
+        )
+        if source_flux_parameterization not in {"independent", "baseline_source"}:
+            raise ValueError(
+                "source flux parameterization must be 'independent' or "
+                "'baseline_source'"
+            )
         missing = [name for name in source_flux_names if name not in names]
         if missing:
             raise ValueError(
@@ -851,6 +983,20 @@ def build_parameterization(
             ) != "log":
                 raise ValueError(
                     f"source flux {name!r} must use a log-domain prior"
+                )
+        if source_flux_parameterization == "baseline_source":
+            missing_blends = [
+                name for name in source_flux_blend_names if name not in names
+            ]
+            if missing_blends:
+                raise ValueError(
+                    "baseline_source chart requires sampled blend parameters: "
+                    + ", ".join(missing_blends)
+                )
+            if len(source_flux_blend_names) != len(source_flux_names):
+                raise ValueError(
+                    "baseline_source chart requires one blend parameter per "
+                    "source flux"
                 )
     velocity_chart_names = set()
     if config.orbit == VELOCITY_STEREOGRAPHIC:
@@ -913,12 +1059,25 @@ def build_parameterization(
             chart_inserted = True
             continue
         if parameter.name in source_flux_names:
-            blocks.append(
-                _SourceFluxRatioBlock(
-                    source_flux_names, source_flux_reference, initial
+            if source_flux_parameterization == "baseline_source":
+                blocks.append(
+                    _SourceBaselineBlock(
+                        source_flux_names,
+                        source_flux_reference,
+                        source_flux_blend_names,
+                        initial,
+                        parameters,
+                    )
                 )
-            )
-            skipped.update(source_flux_names)
+                skipped.update(source_flux_names)
+                skipped.update(source_flux_blend_names)
+            else:
+                blocks.append(
+                    _SourceFluxRatioBlock(
+                        source_flux_names, source_flux_reference, initial
+                    )
+                )
+                skipped.update(source_flux_names)
             continue
         if parameter.name == "piEN" and parallax != "direct":
             if parallax == "lb_logpolar":

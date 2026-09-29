@@ -192,6 +192,7 @@ class BayesModel:
         *,
         reference,
         noise=None,
+        flux_parameterization="baseline_source",
     ):
         """Attach joint photometry using one reference dataset.
 
@@ -201,7 +202,12 @@ class BayesModel:
         noise priors. Each named variable must be explicitly declared or fixed
         before ``likelihood('gaussian')``.  ``noise='absolute_ratio'`` enables
         the dataset-local absolute-error-scale/floor-ratio parameterization;
-        the default retains the legacy ``log_k_<dataset>`` route.
+        the default retains the legacy ``log_k_<dataset>`` route.  By default,
+        MOASARC samples the HMC flux chart as ``(Fs, Fbase)``
+        while exposing the physical blend flux ``Fb = Fbase - Fs`` to the
+        likelihood and downstream model terms.  The explicit
+        ``flux_parameterization='independent'`` value is retained only as a
+        compatibility escape hatch for old targets.
         """
 
         from .photometry import (
@@ -219,7 +225,10 @@ class BayesModel:
         if self._photometry_spec is not None:
             raise RuntimeError("photometry has already been configured")
         names = tuple(self.dataset_names)
-        source = _SourcePhotometry(reference)
+        source = _SourcePhotometry(
+            reference,
+            flux_parameterization=flux_parameterization,
+        )
         source.validate(names)
         if noise is None:
             noise_config = PhotometricNoiseConfig()
@@ -439,6 +448,12 @@ class BayesModel:
             priority=priority,
         )
         self._galactic_prior_term = term
+        if physical_adapter is not None:
+            # An adapted Galactic state can be outside physical support before
+            # the provider or the photometric likelihood is evaluated.  Register
+            # that cheap support predicate as a target-level guard so invalid
+            # HMC proposals do not run the expensive downstream terms.
+            self.guard(term.support)
         self._terms.append(
             _ObjectTerm(term, priority=priority, label="galactic_prior")
         )
@@ -605,6 +620,10 @@ class BayesModel:
                         "names": tuple(
                             f"Fs_{dataset}" for dataset in self.dataset_names
                         ),
+                        "flux_parameterization": source.flux_parameterization,
+                        "blend_names": tuple(
+                            f"Fb_{dataset}" for dataset in self.dataset_names
+                        ),
                     }
                     built = LightCurveLikelihood(
                         self.data,
@@ -613,6 +632,7 @@ class BayesModel:
                         numerics=self.numerics,
                         likelihood=name,
                         reference=source.reference,
+                        flux_parameterization=source.flux_parameterization,
                         _noise=photometry["noise"],
                         curves=self._microlensing_terms(),
                     )
@@ -635,6 +655,12 @@ class BayesModel:
             self._source_flux_chart = {
                 "reference": f"Fs_{component.reference}",
                 "names": tuple(f"Fs_{dataset.name}" for dataset in component.data),
+                "flux_parameterization": getattr(
+                    component, "flux_parameterization", "baseline_source"
+                ),
+                "blend_names": tuple(
+                    f"Fb_{dataset.name}" for dataset in component.data
+                ),
             }
         self._terms.append(_ObjectTerm(component, priority=priority))
         return component

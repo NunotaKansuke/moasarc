@@ -117,6 +117,64 @@ def test_joint_gaussian_selects_engines_and_uses_reference_flux_ratios():
     assert target.check_gradients().finite
 
 
+def test_baseline_source_flux_chart_samples_fbase_and_returns_physical_fb():
+    times = np.linspace(-0.2, 0.2, 7)
+    data = moasarc.LightCurveData(
+        times,
+        np.full(times.size, 1.0),
+        np.full(times.size, 0.03),
+        name="I",
+    )
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
+    for name, value in PARAMETERS.items():
+        model.fixed(name, value)
+    model.photometry(reference="I")
+    _declare_m1_photometry(model)
+    component = model.likelihood("gaussian")
+    target = model.compile(
+        initial_values={"Fs_I": 2.3, "Fb_I": -0.4},
+        jit=False,
+    )
+
+    assert "z_Fbase_I" in target.coordinate_names
+    assert "z_Fb_I" not in target.coordinate_names
+    assert component.diagnostics()["flux_parameterization"] == "baseline_source"
+    assert target.metadata()["parameterization"]["blocks"][-1]["kind"] == "source_baseline"
+
+    position = target.encode({"Fs_I": 2.3, "Fb_I": -0.4})
+    decoded = target.decode(position)
+    assert decoded["Fs_I"] == pytest.approx(2.3)
+    assert decoded["Fb_I"] == pytest.approx(-0.4)
+
+    prediction = component.predictions(decoded)["I"]
+    np.testing.assert_allclose(
+        prediction.flux,
+        2.3 * np.asarray(prediction.magnification) - 0.4,
+    )
+    assert target.check_gradients(position).finite
+
+    direct_model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
+    for name, value in PARAMETERS.items():
+        direct_model.fixed(name, value)
+    direct_model.photometry(reference="I", flux_parameterization="independent")
+    _declare_m1_photometry(direct_model)
+    direct_model.likelihood("gaussian")
+    direct_target = direct_model.compile(
+        initial_values={"Fs_I": 2.3, "Fb_I": -0.4},
+        jit=False,
+    )
+    direct_position = direct_target.encode({"Fs_I": 2.3, "Fb_I": -0.4})
+    assert float(target.log_density(position)) == pytest.approx(
+        float(direct_target.log_density(direct_position)),
+        rel=1.0e-10,
+        abs=1.0e-10,
+    )
+
+
 def test_joint_gaussian_refuses_implicit_flux_and_error_priors():
     data = moasarc.LightCurveData(
         np.linspace(-0.1, 0.1, 4), np.ones(4), np.full(4, 0.03), name="I"

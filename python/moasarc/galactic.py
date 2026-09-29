@@ -144,15 +144,48 @@ class _GalacticPriorTerm:
     def log_density(self, values):
         if self.physical_adapter is None:
             return self.provider.log_density(values)
+        import jax
+        import jax.numpy as jnp
+
         physical, logdet = self.physical_adapter.decode_values(values, safe=True)
         merged = dict(values)
         merged.update(physical)
-        return self.provider.log_density(merged) + logdet
+        # Do not call an expensive provider (for example GAPMOE) when the
+        # adapter has already rejected the physical state.  The model also
+        # installs ``support`` as an early target guard, but keeping this
+        # conditional here makes the term safe when used directly.
+        return jax.lax.cond(
+            jnp.isfinite(logdet),
+            lambda _: self.provider.log_density(merged) + logdet,
+            lambda _: jnp.asarray(-jnp.inf, dtype=logdet.dtype),
+            operand=None,
+        )
 
     def jax_log_density(self, values):
         """JAX target hook with one, explicit adapter Jacobian."""
 
         return self.log_density(values)
+
+    def support(self, values):
+        """Return a cheap pre-likelihood support check for an adapted prior.
+
+        Physical adapters may expose ``support_values`` to reject an invalid
+        state without constructing their full Jacobian.  The target uses this
+        hook as a short-circuit before any expensive likelihood term.  Older
+        adapters without the optional hook remain valid and simply return
+        ``True`` here.
+        """
+
+        if self.physical_adapter is None:
+            import jax.numpy as jnp
+
+            return jnp.asarray(True)
+        check = getattr(self.physical_adapter, "support_values", None)
+        if not callable(check):
+            import jax.numpy as jnp
+
+            return jnp.asarray(True)
+        return check(values)
 
     def suggest_initial_values(self, values):
         suggest = getattr(self.provider, "suggest_initial_values", None)

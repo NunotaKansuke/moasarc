@@ -182,6 +182,7 @@ def _warn_numerical_status(engine, status):
 
 
 def _physical_array(values):
+    import jax
     import jax.numpy as jnp
     try:
         return tuple(jnp.asarray(values[name], dtype=jnp.float64) for name in _PHYSICAL_ORDER)
@@ -265,11 +266,10 @@ def _resolve_plan(engine, prototype):
             )
         if c != 0.0:
             _vbm_limb_darkening_api()
-                # MOASARC owns the point/hexadecapole/finite route.  The LD ABI
-                # receives only the finite subset; an explicit EvaluationPlan
-                # mask remains caller-owned and is passed through unchanged.
-            integrator = "autodiff-vbm-linear-limb-darkening-v2"
-            native_policy = "vbm-linear-limb-darkening-v2"
+                # The VBM LD ABI owns the complete point/hexadecapole/finite
+                # route.  MOASARC passes geometry and tolerances only.
+            integrator = "autodiff-vbm-linear-limb-darkening-v3"
+            native_policy = "vbm-linear-limb-darkening-v3"
         else:
             if _vbm_native_contract_available():
                 integrator = "autodiff-vbm-contract-v1"
@@ -378,7 +378,6 @@ def _vbm_public_trajectory_api():
 def _vbm_public_trajectory_result(geometry, mask, plan, *, jacobian):
     """Adapt the new public autodiff-vbm trajectory API to M1 diagnostics."""
 
-    import jax
     import jax.numpy as jnp
 
     x, y, rho, q, separation = geometry
@@ -387,22 +386,21 @@ def _vbm_public_trajectory_result(geometry, mask, plan, *, jacobian):
         tol=plan.value_atol,
         retol=plan.value_rtol,
         finite_mask=mask,
-        grad_tol=plan.gradient_atol,
-        strict_grad_gate=plan.strict,
+        strict=plan.strict,
     )
     if jacobian:
-        A, J, gradient_error = report(x, y, rho, q, separation, **common)
+        A, J = report(x, y, rho, q, separation, **common)
         J = jnp.asarray(J, dtype=jnp.float64)
         value_error = jnp.full_like(A, jnp.nan)
-        gradient_error = jnp.asarray(gradient_error, dtype=jnp.float64)
-        finite = jnp.isfinite(A)
-        certified = finite & jnp.isfinite(gradient_error) & (
-            gradient_error <= plan.gradient_atol
-        )
+        gradient_error = jnp.full_like(A, jnp.nan)
         status = jnp.where(
-            finite,
-            jnp.where(certified, _STATUS_CODES["OK"], _STATUS_CODES["GRAD_UNCERTIFIED"]),
-            _STATUS_CODES["VALUE_UNCERTIFIED"],
+            jnp.isfinite(A) & jnp.all(jnp.isfinite(J), axis=-1),
+            _STATUS_CODES["OK"],
+            jnp.where(
+                jnp.isfinite(A),
+                _STATUS_CODES["GRAD_UNCERTIFIED"],
+                _STATUS_CODES["VALUE_UNCERTIFIED"],
+            ),
         ).astype(jnp.int32)
     else:
         A = forward(x, y, rho, q, separation, **common)
@@ -510,13 +508,10 @@ def _trajectory(values, times):
 
 
 def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
-    """Evaluate fixed linear LD through autodiff-vbm's six-lane ABI.
+    """Evaluate linear LD through VBM's one-call route dispatcher.
 
-    autodiff-vbm carries ``(source_x, source_y, rho, q, separation, a1)``
-    derivatives.  MOASARC treats the source-profile coefficient as a fixed
-    dataset field, so only the first five lanes cross the public geometry
-    boundary.  This keeps the existing M1/JVP contract unchanged while still
-    using the native LD value and derivative implementation.
+    The native handler owns point -> hexadecapole -> finite selection.  MOASARC
+    only removes the fixed limb-profile lane from the public geometry Jacobian.
     """
 
     import jax
@@ -530,164 +525,47 @@ def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
         )
     _, forward, _report, report_with_route, route_probe = _vbm_limb_darkening_api()
     mask = plan.finite_mask
-    fast_value = fast_jacobian = fast_error = fast_gradient_error = fast_method = None
-    if isinstance(mask, str) and mask == "adaptive":
-        # First use VBM's cheap, exact point-route criterion.  Only the
-        # non-point candidates enter the common hexadecapole classifier; this
-        # is essential because the classifier itself is a finite-source
-        # kernel and must not be launched for every obvious point epoch.
-        probe_branch = jnp.full(x.shape, 3, dtype=jnp.int32)
-        if jacobian:
-            (
-                probe_value,
-                probe_jacobian,
-                _probe_gradient_error,
-                probe_method,
-            ) = report_with_route(
-                x,
-                y,
-                rho,
-                q,
-                separation,
-                jnp.asarray(c, dtype=jnp.float64),
-                tol=plan.value_atol,
-                retol=plan.value_rtol,
-                branch_mode=probe_branch,
-                grad_tol=plan.gradient_atol,
-                strict_grad_gate=plan.strict,
-            )
-        else:
-            probe_value, probe_method = route_probe(
-                x,
-                y,
-                rho,
-                q,
-                separation,
-                jnp.asarray(c, dtype=jnp.float64),
-                tol=plan.value_atol,
-                retol=plan.value_rtol,
-                branch_mode=probe_branch,
-                grad_tol=plan.gradient_atol,
-                strict_grad_gate=plan.strict,
-            )
-            probe_jacobian = None
-        point_mask = probe_method == 0
-        candidate_mask = probe_method == 3
-        (
-            common_value,
-            common_jacobian,
-            common_error,
-            common_gradient_error,
-            common_method,
-        ) = (
-            _common_point_hexadecapole_route(
-                geometry,
-                plan,
-                jacobian=jacobian,
-                active_mask=candidate_mask,
-            )
-        )
-        fast_method = jnp.where(
-            point_mask,
-            jnp.asarray(0, dtype=jnp.int32),
-            common_method,
-        )
-        fast_value = jnp.where(point_mask, probe_value, common_value)
-        fast_error = jnp.where(
-            point_mask,
-            jnp.zeros_like(common_error),
-            common_error,
-        )
-        fast_gradient_error = jnp.where(
-            point_mask,
-            jnp.zeros_like(common_gradient_error),
-            common_gradient_error,
-        )
-        if jacobian:
-            fast_jacobian = jnp.where(
-                point_mask[:, None],
-                probe_jacobian[:, :5],
-                common_jacobian,
-            )
-        mask = fast_method == 2
-    elif isinstance(mask, str):
-        mask = jnp.full(
+    if isinstance(mask, str):
+        branch_mode = None if mask == "adaptive" else jnp.full(
             x.shape,
-            mask == "all_true",
-            dtype=bool,
+            1 if mask == "all_true" else 0,
+            dtype=jnp.int32,
         )
     else:
-        mask = jnp.asarray(mask, dtype=bool)
-        if mask.shape != x.shape:
+        mask_array = jnp.asarray(mask, dtype=bool)
+        if mask_array.shape != x.shape:
             raise ValueError("finite_mask must have the same shape as the trajectory")
-
-    # The common point/hexadecapole route already produced the value and JVP
-    # for every non-finite epoch.  The VBM LD ABI must therefore skip those
-    # rows instead of recomputing BinaryMag0 for point/hex rows and discarding
-    # it below.  Route code 1 is the only row that still needs VBM's contour
-    # integration; route code 2 is the neutral native skip branch.
-    branch_mode = None
-    if fast_method is not None:
         branch_mode = jnp.where(
-            fast_method == 2,
+            mask_array,
             jnp.asarray(1, dtype=jnp.int32),
-            jnp.asarray(2, dtype=jnp.int32),
+            jnp.asarray(0, dtype=jnp.int32),
         )
     coefficient = jnp.asarray(c, dtype=jnp.float64)
-    route = None
+    native_kwargs = dict(
+        tol=plan.value_atol,
+        retol=plan.value_rtol,
+        branch_mode=branch_mode,
+    )
     if jacobian:
-        A, J6, gradient_error, route = report_with_route(
-            x,
-            y,
-            rho,
-            q,
-            separation,
-            coefficient,
-            tol=plan.value_atol,
-            retol=plan.value_rtol,
-            finite_mask=None if branch_mode is not None else mask,
-            branch_mode=branch_mode,
-            grad_tol=plan.gradient_atol,
-            strict_grad_gate=plan.strict,
+        A, J6, method = report_with_route(
+            x, y, rho, q, separation, coefficient, **native_kwargs
         )
         J = J6[:, :5]
-        if fast_value is not None:
-            A = jnp.where(mask, A, fast_value)
-            J = jnp.where(mask[:, None], J, fast_jacobian)
         value_error = jnp.full_like(A, jnp.nan)
-        gradient_error = jnp.asarray(gradient_error, dtype=jnp.float64)
-        if fast_method is not None:
-            value_error = jnp.where(mask, value_error, fast_error)
-            gradient_error = jnp.where(
-                mask,
-                gradient_error,
-                fast_gradient_error,
-            )
-        finite = jnp.isfinite(A)
-        certified = finite & jnp.isfinite(gradient_error) & (
-            gradient_error <= plan.gradient_atol
-        )
+        gradient_error = jnp.full_like(A, jnp.nan)
         status = jnp.where(
-            finite,
-            jnp.where(certified, _STATUS_CODES["OK"], _STATUS_CODES["GRAD_UNCERTIFIED"]),
-            _STATUS_CODES["VALUE_UNCERTIFIED"],
+            jnp.isfinite(A) & jnp.all(jnp.isfinite(J), axis=-1),
+            _STATUS_CODES["OK"],
+            jnp.where(
+                jnp.isfinite(A),
+                _STATUS_CODES["GRAD_UNCERTIFIED"],
+                _STATUS_CODES["VALUE_UNCERTIFIED"],
+            ),
         ).astype(jnp.int32)
     else:
-        A = forward(
-            x,
-            y,
-            rho,
-            q,
-            separation,
-            coefficient,
-            tol=plan.value_atol,
-            retol=plan.value_rtol,
-            finite_mask=None if branch_mode is not None else mask,
-            branch_mode=branch_mode,
-            grad_tol=plan.gradient_atol,
-            strict_grad_gate=plan.strict,
+        A, method = route_probe(
+            x, y, rho, q, separation, coefficient, **native_kwargs
         )
-        A = jnp.where(mask, A, fast_value) if fast_value is not None else A
         J = jnp.full((x.shape[0], 5), jnp.nan, dtype=jnp.float64)
         value_error = jnp.full_like(A, jnp.nan)
         gradient_error = jnp.full_like(A, jnp.nan)
@@ -695,16 +573,7 @@ def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
             jnp.isfinite(A), _STATUS_CODES["OK"], _STATUS_CODES["VALUE_UNCERTIFIED"]
         ).astype(jnp.int32)
 
-    # For an adaptive request, preserve the common route selected at this
-    # primal/JVP call.  For an explicit mask, preserve the caller-owned route.
-    if fast_method is not None:
-        method = fast_method
-    else:
-        method = jnp.where(
-            mask,
-            jnp.asarray(2, dtype=jnp.int32),
-            jnp.asarray(0, dtype=jnp.int32),
-        )
+    method = jnp.asarray(method, dtype=jnp.int32)
     fallback = jnp.zeros(x.shape, dtype=jnp.bool_)
     refinement = jnp.full(x.shape, _UNAVAILABLE, dtype=jnp.int64)
     roots = jnp.full(x.shape, _UNAVAILABLE, dtype=jnp.int64)
@@ -718,7 +587,7 @@ def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
         "source_commit": plan.engine_commit,
         "native_build_id": plan.native_build_id,
         "native_sha256": plan.native_sha256,
-        "abi_version": "m1-linear-limb-f64-v2",
+        "abi_version": "m1-linear-limb-f64-v3",
         "plan_hash": plan.plan_hash(),
         "dtype": "float64",
         "refinement_policy_id": plan.refinement_policy_id,
@@ -728,8 +597,8 @@ def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
         "physical_order": list(_PHYSICAL_ORDER),
         "fixed_limb_darkening": list(plan.fixed_limb_darkening),
         "route_selection": (
-            "vbm-point-probe-common-hexadecapole-per-primal-vbm-contour"
-            if fast_method is not None
+            "vbm-native-point-hexadecapole-finite-per-primal"
+            if isinstance(mask, str) and mask == "adaptive"
             else "explicit-mask"
         ),
         "status_codes": _STATUS_CODES,
@@ -768,126 +637,6 @@ def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
         refinement,
         metadata,
     )
-
-
-def _common_point_hexadecapole_route(
-    geometry, plan, *, jacobian, active_mask=None
-):
-    """Select backend-neutral point/hex fast paths for linear LD.
-
-    The route uses LCBININT's differentiable 13-point expansion as the common
-    approximation layer.  Method codes are 0=point, 1=hexadecapole and
-    2=finite integration.  Only the final method is backend-specific.
-    """
-
-    import jax
-    import jax.numpy as jnp
-    from lcbinint_jax import (
-        binary_hexadecapole_batch_value_jacobian_ffi,
-    )
-
-    x, y, rho, q, separation = geometry
-    c, d = plan.fixed_limb_darkening
-    kwargs = {} if active_mask is None else {"active_mask": active_mask}
-    # Route selection must be identical for ordinary values and custom JVPs.
-    # The derivative FFI also gives the quadrupole and hexadecapole correction
-    # Jacobians, so it supplies a gradient truncation certificate without any
-    # additional lens solves.
-    expansion, expansion_jacobian = binary_hexadecapole_batch_value_jacobian_ffi(
-        x, y, separation, q, rho, c, d, **kwargs
-    )
-
-    budget = plan.value_atol + plan.value_rtol * jnp.maximum(
-        jnp.abs(expansion.magnification), 1.0
-    )
-    magnitude = jnp.maximum(jnp.abs(expansion.magnification), 1.0)
-    correction_scale = jnp.maximum(
-        jnp.abs(expansion.quadrupole_correction), budget
-    )
-    ordered = (
-        (expansion.estimated_error <= 0.25 * correction_scale)
-        & (jnp.abs(expansion.quadrupole_correction) <= 0.1 * magnitude)
-    )
-    supported = (
-        expansion.topology_stable
-        & ~expansion.root_failure
-        & jnp.isfinite(expansion.magnification)
-        & ordered
-    )
-    point_error = (
-        jnp.abs(expansion.magnification - expansion.point_magnification)
-        + expansion.estimated_error
-    )
-    # For an even multipole series Q + H + O(rho^6), estimate the derivative
-    # of the next term H^2/Q by the triangle bound
-    #   2 |H/Q| |dH| + |H/Q|^2 |dQ|.
-    # The factor eight covers the independent high-accuracy finite-contour
-    # validation envelope while remaining far sharper than |dH| itself.
-    quadrupole_jacobian = expansion_jacobian[:, 2, :][:, (0, 1, 4, 3, 2)]
-    hexadecapole_jacobian = expansion_jacobian[:, 3, :][:, (0, 1, 4, 3, 2)]
-    ratio = jnp.minimum(
-        jnp.abs(expansion.hexadecapole_correction)
-        / jnp.maximum(jnp.abs(expansion.quadrupole_correction), 1.0e-300),
-        1.0,
-    )
-    hex_gradient_error = 8.0 * jnp.max(
-        2.0 * ratio[:, None] * jnp.abs(hexadecapole_jacobian)
-        + ratio[:, None] ** 2 * jnp.abs(quadrupole_jacobian),
-        axis=1,
-    )
-    full_jacobian = expansion_jacobian[:, 0, :][:, (0, 1, 4, 3, 2)]
-    point_jacobian = expansion_jacobian[:, 1, :][:, (0, 1, 4, 3, 2)]
-    point_gradient_error = (
-        jnp.max(jnp.abs(full_jacobian - point_jacobian), axis=1)
-        + hex_gradient_error
-    )
-    point_ok = (
-        supported
-        & (4.0 * point_error <= budget)
-        & (point_gradient_error <= plan.gradient_atol)
-    )
-    hex_ok = (
-        supported
-        & (4.0 * expansion.estimated_error <= budget)
-        & (hex_gradient_error <= plan.gradient_atol)
-    )
-    method = jnp.where(
-        point_ok,
-        jnp.asarray(0, dtype=jnp.int32),
-        jnp.where(
-            hex_ok,
-            jnp.asarray(1, dtype=jnp.int32),
-            jnp.asarray(2, dtype=jnp.int32),
-        ),
-    )
-    method = jax.lax.stop_gradient(method)
-    value = jnp.where(
-        method == 0,
-        expansion.point_magnification,
-        expansion.magnification,
-    )
-    error = jnp.where(
-        method == 0,
-        point_error,
-        expansion.estimated_error,
-    )
-    gradient_error = jnp.where(
-        method == 0,
-        point_gradient_error,
-        hex_gradient_error,
-    )
-    if not jacobian:
-        return value, None, error, gradient_error, method
-
-    selected_jacobian = jnp.where(
-        (method == 0)[:, None],
-        expansion_jacobian[:, 1, :],
-        expansion_jacobian[:, 0, :],
-    )
-    # LCBININT: (x, y, separation, q, rho, c, d)
-    # MOASARC:  (x, y, rho, q, separation)
-    tangent = selected_jacobian[:, (0, 1, 4, 3, 2)]
-    return value, tangent, error, gradient_error, method
 
 
 class NativeM1Batch:
@@ -946,13 +695,14 @@ class NativeM1Batch:
             from autodiff_vbm import _kernel
             native = _kernel.native_value_jacobian_f64_v1 if jacobian else _kernel.native_forward_f64_v1
             output = native(x, y, rho, q, separation, tol=plan.value_atol,
-                            retol=plan.value_rtol, grad_tol=plan.gradient_atol,
+                            retol=plan.value_rtol,
                             finite_mask=mask, strict=plan.strict,
                             refinement_policy_id=plan.native_refinement_policy_id)
             if jacobian:
-                A, J, ve, ge, status, method, diag = output
+                A, J, ve, status, method, diag = output
             else:
-                A, ve, status, method, diag = output; J = jnp.full((times.size, 5), jnp.nan); ge = jnp.full(times.shape, jnp.nan)
+                A, ve, status, method, diag = output; J = jnp.full((times.size, 5), jnp.nan)
+            ge = jnp.full(times.shape, jnp.nan)
             refinement, fallback, roots, lens = (diag[:, i] for i in range(4))
             integrator, point_method, finite_method = plan.integrator_id, 0, 1
         elif engine == "lcbinint":
@@ -1051,7 +801,7 @@ class _CompiledM1Curve:
         return value_target(jnp.asarray(times,dtype=jnp.float64), *_physical_array(self.physical))
     def metadata(self):
         abi_version = (
-            "m1-linear-limb-f64-v2"
+            "m1-linear-limb-f64-v3"
             if any(float(value) != 0.0 for value in self.plan.fixed_limb_darkening)
             else "m1-public-f64-v1"
             if self.engine == "vbm" and not _vbm_native_contract_available()
@@ -2042,7 +1792,7 @@ class _BatchCurve:
             "prepared" if self._preparation_policy == "prepared" else "batch"
         )
         abi_version = (
-            "m1-linear-limb-f64-v2"
+            "m1-linear-limb-f64-v3"
             if self._vbm_limb_darkening
             else "m1-public-f64-v1"
             if self.name == "vbm" and not _vbm_native_contract_available()
@@ -2315,7 +2065,6 @@ class _VbmCurve:
             self._curve.Tol = float(numerics.tol)
         if numerics.reltol is not None:
             self._curve.RelTol = float(numerics.reltol)
-        self._curve.grad_tol = numerics.grad_tol
         self._finite_source = numerics.finite_source
         self._limb_darkening = limb_darkening
         self._plan = (_resolve_plan("vbm", numerics.evaluation_plan)

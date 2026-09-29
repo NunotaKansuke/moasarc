@@ -8,7 +8,13 @@ from .engines import (
     compile_m1_curve, magnification,
 )
 from . import hmc
-from .hmc import HMCAttempt, HMCResult
+from .hmc import (
+    FisherCovariance,
+    FisherMetricConfig,
+    HMCAttempt,
+    HMCResult,
+    estimate_fisher_covariance,
+)
 from .campaign import (
     ChainWorker,
     IndependentChainConfig,
@@ -79,6 +85,8 @@ __all__ = [
     "Engine",
     "EvaluationPlan",
     "Flat",
+    "FisherCovariance",
+    "FisherMetricConfig",
     "HalfCauchy",
     "GradientCheck",
     "HMCAttempt",
@@ -128,4 +136,5 @@ __all__ = [
     "kepler_eccentricity_vector",
     "magnification",
     "compile_m1_curve",
+    "estimate_fisher_covariance",
 ]

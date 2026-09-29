@@ -93,6 +93,18 @@ chart mismatches before NumPyro starts. It is an initial warmup metric unless
 `adapt_mass_matrix=False` is explicitly requested; a metric from another chart
 must not be reused without an explicit coordinate transformation.
 
+`NUTSConfig.fisher_metric` is an opt-in initializer for this metric. It computes
+the JAX Hessian of the compiled sampler-coordinate log density at the actual
+starting point when second-order AD is available. For backends such as the VBM
+FFI path that expose only first derivatives, it uses central finite differences
+of that exact first gradient. In both cases it negates the result to form
+observed posterior information, regularizes its eigenspectrum, and supplies
+the resulting covariance to NumPyro. This is a local observed-information
+approximation rather than an expected Fisher estimate. The target density,
+physical decode, and Jacobian remain unchanged. The estimate's coordinate
+names, derivative method/step, eigenvalues, regularization, and initial metric
+are retained in `HMCResult.adaptation["initial_metric"]`.
+
 `NUTSConfig.potential_evaluation="callback"` (the default) keeps the compiled
 target's value-and-gradient executable behind a `jax.pure_callback` boundary
 when NumPyro builds the NUTS kernel. A custom VJP forwards the exact compiled
@@ -168,10 +180,16 @@ until its backend exposes an epoch-level point/hexadecapole mask.
 `model.likelihood("gaussian")` defines the physical joint target. It samples
 every source and blend flux. The parameterization compiler replaces independent
 source-flux coordinates with one log reference flux plus log ratios to the
-reference,
-while retaining individual physical `Fs` priors and adding the exact Jacobian.
-The distinction is part of the likelihood family; there is no independent
-flux-mode switch or analytic-marginalization public path.
+reference, while retaining individual physical `Fs` priors and adding the
+exact Jacobian. Callers may select
+`flux_parameterization="baseline_source"` to use the better-conditioned
+coordinates `(Fs, Fbase)` with `Fbase=Fs+Fb`; the physical likelihood and all
+downstream components still receive `Fb=Fbase-Fs`. The blend prior remains a
+prior on physical `Fb`, and the unit determinant of the `(Fs,Fbase)` to
+`(Fs,Fb)` map is not counted twice. The default
+`flux_parameterization="baseline_source"` is the default; the explicit
+`flux_parameterization="independent"` value remains only as a compatibility
+escape hatch for old targets.
 
 Joint Gaussian models retain the legacy `log_k_<dataset>` route by default.
 For raw quoted errors, callers can select

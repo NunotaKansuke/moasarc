@@ -26,6 +26,7 @@ class LightCurveLikelihood:
         numerics=None,
         likelihood="gaussian",
         reference=None,
+        flux_parameterization="baseline_source",
         _noise=None,
         curves=None,
     ):
@@ -56,6 +57,12 @@ class LightCurveLikelihood:
                 )
         self.likelihood = likelihood
         self.reference = reference
+        self.flux_parameterization = str(flux_parameterization).lower()
+        if self.flux_parameterization not in {"independent", "baseline_source"}:
+            raise ValueError(
+                "flux_parameterization must be 'independent' or "
+                "'baseline_source'"
+            )
         # A standalone/profile likelihood has no latent photometric model;
         # keep the data-level error scale fixed in that case.  Model-level
         # Joint model construction supplies the internal residual-scale
@@ -96,6 +103,7 @@ class LightCurveLikelihood:
             "likelihood": self.likelihood,
             "reference": self.reference,
             "flux": "profile" if self.likelihood == "profile" else "joint",
+            "flux_parameterization": self.flux_parameterization,
             "noise": self.noise.metadata(),
         }
 

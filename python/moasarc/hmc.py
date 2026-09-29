@@ -22,6 +22,387 @@ from .target import CompiledTarget
 
 
 @dataclass(frozen=True)
+class FisherMetricConfig:
+    """Regularization settings for an initial local Fisher/Hessian metric.
+
+    The generic HMC target does not expose per-observation scores, so the
+    reusable metric estimate is the *observed posterior information*
+
+    ``- Hessian(log_density)``
+
+    at the requested sampler position.  This is a local Hessian/Fisher
+    approximation, not an expected Fisher estimate.  The eigenspectrum is
+    clipped to a positive interval before it is inverted into a covariance
+    used as NumPyro's initial metric.
+    """
+
+    relative_eigenvalue_floor: float = 1e-6
+    absolute_eigenvalue_floor: float = 1e-12
+    max_condition_number: float = 1e8
+    derivative_method: str = "auto"
+    finite_difference_step: float = 1e-4
+
+    def __post_init__(self):
+        for name in (
+            "relative_eigenvalue_floor",
+            "absolute_eigenvalue_floor",
+            "max_condition_number",
+            "finite_difference_step",
+        ):
+            value = float(getattr(self, name))
+            object.__setattr__(self, name, value)
+            if not np.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+            if name == "max_condition_number":
+                if value < 1.0:
+                    raise ValueError("max_condition_number must be at least 1")
+            elif value < 0.0:
+                raise ValueError(f"{name} must be non-negative")
+        if self.absolute_eigenvalue_floor <= 0.0:
+            raise ValueError("absolute_eigenvalue_floor must be positive")
+        if self.derivative_method not in {"auto", "autodiff", "finite_difference"}:
+            raise ValueError(
+                "derivative_method must be 'auto', 'autodiff', or "
+                "'finite_difference'"
+            )
+        if self.finite_difference_step <= 0.0:
+            raise ValueError("finite_difference_step must be positive")
+
+
+def _readonly_float_array(value, *, ndim=None):
+    array = np.array(np.asarray(value, dtype=float), copy=True)
+    if ndim is not None and array.ndim != ndim:
+        raise ValueError(f"expected an array with ndim={ndim}, got {array.ndim}")
+    if not np.all(np.isfinite(array)):
+        raise ValueError("metric arrays must contain only finite values")
+    array.setflags(write=False)
+    return array
+
+
+@dataclass(frozen=True)
+class FisherCovariance:
+    """Regularized local covariance estimated from a compiled HMC target.
+
+    ``covariance`` is the inverse of the regularized observed information.
+    For NumPyro's flat-vector API this covariance is passed through the
+    existing ``inverse_mass_matrix`` argument, matching the representation
+    produced by NumPyro's warmup covariance adaptation.  Use
+    :meth:`as_inverse_mass_matrix` to select a dense or diagonal form.
+    """
+
+    coordinate_names: tuple[str, ...]
+    position: np.ndarray
+    log_density_hessian: np.ndarray
+    observed_information: np.ndarray
+    precision: np.ndarray
+    covariance: np.ndarray
+    raw_eigenvalues: np.ndarray
+    regularized_eigenvalues: np.ndarray
+    eigenvalue_floor: float
+    eigenvalue_ceiling: float
+    clipped_eigenvalue_count: int
+    method: str = "negative_log_density_hessian"
+    derivative_step: float | None = None
+    used_derivative_steps: np.ndarray | None = None
+    fallback_reason: str | None = None
+
+    def __post_init__(self):
+        names = tuple(str(name) for name in self.coordinate_names)
+        if not names or len(set(names)) != len(names):
+            raise ValueError("coordinate_names must be non-empty and unique")
+        object.__setattr__(self, "coordinate_names", names)
+        position = _readonly_float_array(self.position, ndim=1)
+        object.__setattr__(self, "position", position)
+        dimension = len(names)
+        for field_name in (
+            "log_density_hessian",
+            "observed_information",
+            "precision",
+            "covariance",
+        ):
+            matrix = _readonly_float_array(getattr(self, field_name), ndim=2)
+            if matrix.shape != (dimension, dimension):
+                raise ValueError(
+                    f"{field_name} shape {matrix.shape} does not match "
+                    f"target dimension {dimension}"
+                )
+            if not np.allclose(matrix, matrix.T, rtol=0.0, atol=1e-10):
+                raise ValueError(f"{field_name} must be symmetric")
+            object.__setattr__(self, field_name, matrix)
+        for field_name in ("raw_eigenvalues", "regularized_eigenvalues"):
+            values = _readonly_float_array(getattr(self, field_name), ndim=1)
+            if values.shape != (dimension,):
+                raise ValueError(
+                    f"{field_name} shape {values.shape} does not match "
+                    f"target dimension {dimension}"
+                )
+            object.__setattr__(self, field_name, values)
+        for field_name in ("eigenvalue_floor", "eigenvalue_ceiling"):
+            value = float(getattr(self, field_name))
+            if not np.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{field_name} must be positive and finite")
+            object.__setattr__(self, field_name, value)
+        count = int(self.clipped_eigenvalue_count)
+        if count < 0 or count > dimension:
+            raise ValueError("clipped_eigenvalue_count is outside its valid range")
+        object.__setattr__(self, "clipped_eigenvalue_count", count)
+        if self.derivative_step is not None:
+            step = float(self.derivative_step)
+            if not np.isfinite(step) or step <= 0.0:
+                raise ValueError("derivative_step must be positive and finite")
+            object.__setattr__(self, "derivative_step", step)
+        if self.used_derivative_steps is not None:
+            steps = _readonly_float_array(self.used_derivative_steps, ndim=1)
+            if steps.shape != (dimension,) or np.any(steps <= 0.0):
+                raise ValueError(
+                    "used_derivative_steps must be positive with one entry "
+                    "per coordinate"
+                )
+            object.__setattr__(self, "used_derivative_steps", steps)
+
+    @property
+    def dimension(self):
+        return len(self.coordinate_names)
+
+    @property
+    def coordinate_stds(self):
+        """Marginal local standard deviations in sampler coordinates."""
+
+        return np.sqrt(np.diag(self.covariance))
+
+    def as_inverse_mass_matrix(self, *, dense_mass: bool) -> np.ndarray:
+        """Return the covariance representation accepted by :class:`NUTS`.
+
+        NumPyro calls this input ``inverse_mass_matrix`` even though its
+        warmup covariance estimator stores the position covariance in the
+        same slot.  A dense run receives the full covariance.  A diagonal run
+        receives the reciprocal of the diagonal precision, which is the
+        diagonal Fisher approximation rather than the diagonal of a dense
+        inverse.
+        """
+
+        if dense_mass:
+            result = np.array(self.covariance, copy=True)
+        else:
+            result = np.reciprocal(np.diag(self.precision))
+        result.setflags(write=False)
+        return result
+
+    def metadata(self):
+        """Return compact JSON-compatible provenance for this estimate."""
+
+        result = {
+            "method": self.method,
+            "coordinate_names": list(self.coordinate_names),
+            "position": self.position.tolist(),
+            "raw_eigenvalues": self.raw_eigenvalues.tolist(),
+            "regularized_eigenvalues": self.regularized_eigenvalues.tolist(),
+            "eigenvalue_floor": float(self.eigenvalue_floor),
+            "eigenvalue_ceiling": float(self.eigenvalue_ceiling),
+            "clipped_eigenvalue_count": int(self.clipped_eigenvalue_count),
+            "coordinate_stds": self.coordinate_stds.tolist(),
+        }
+        if self.derivative_step is not None:
+            result["derivative_step"] = float(self.derivative_step)
+        if self.used_derivative_steps is not None:
+            result["used_derivative_steps"] = self.used_derivative_steps.tolist()
+        if self.fallback_reason is not None:
+            result["fallback_reason"] = str(self.fallback_reason)
+        return result
+
+
+def _second_derivative_is_unsupported(error):
+    message = str(error).lower()
+    return any(
+        marker in message
+        for marker in (
+            "cannot be differentiated",
+            "custom_jvp",
+            "custom_vjp",
+            "second derivative",
+        )
+    )
+
+
+def _finite_difference_gradient_hessian(target, point, step):
+    """Estimate a Hessian from the target's supported first derivative."""
+
+    baseline_value, baseline_gradient = target.value_and_grad(point)
+    baseline_value = float(np.asarray(baseline_value))
+    baseline_gradient = np.asarray(baseline_gradient, dtype=float)
+    if not np.isfinite(baseline_value) or not np.all(np.isfinite(baseline_gradient)):
+        raise ValueError("target value and gradient are non-finite at the start")
+    dimension = target.dimension
+    hessian = np.empty((dimension, dimension), dtype=float)
+    used_steps = np.empty(dimension, dtype=float)
+    for column in range(dimension):
+        base_step = float(step) * max(1.0, abs(float(point[column])))
+        selected = None
+        for reduction in range(9):
+            current_step = base_step * (0.5 ** reduction)
+            plus = np.array(point, copy=True)
+            minus = np.array(point, copy=True)
+            plus[column] += current_step
+            minus[column] -= current_step
+            plus_value, plus_gradient = target.value_and_grad(plus)
+            minus_value, minus_gradient = target.value_and_grad(minus)
+            plus_value = float(np.asarray(plus_value))
+            minus_value = float(np.asarray(minus_value))
+            plus_gradient = np.asarray(plus_gradient, dtype=float)
+            minus_gradient = np.asarray(minus_gradient, dtype=float)
+            if (
+                np.isfinite(plus_value)
+                and np.isfinite(minus_value)
+                and np.all(np.isfinite(plus_gradient))
+                and np.all(np.isfinite(minus_gradient))
+            ):
+                selected = (current_step, plus_gradient, minus_gradient)
+                break
+        if selected is None:
+            name = target.coordinate_names[column]
+            raise ValueError(
+                "finite-difference Fisher estimate could not find a finite "
+                f"central stencil for coordinate {name!r}"
+            )
+        current_step, plus_gradient, minus_gradient = selected
+        hessian[:, column] = (plus_gradient - minus_gradient) / (2.0 * current_step)
+        used_steps[column] = current_step
+    # Central differences should already be symmetric up to numerical noise;
+    # use the symmetric observed-information representative consistently with
+    # the autodiff path.
+    return 0.5 * (hessian + hessian.T), used_steps
+
+
+def estimate_fisher_covariance(
+    target: CompiledTarget,
+    *,
+    position: np.ndarray | None = None,
+    config: FisherMetricConfig | None = None,
+) -> FisherCovariance:
+    """Estimate a regularized local covariance for a compiled target.
+
+    The estimate is formed in the target's sampler coordinates at ``position``
+    (or at ``target.initial_position`` when omitted).  ``derivative_method``
+    selects exact JAX second derivatives, central finite differences of the
+    target's supported first derivative, or an automatic choice.  The latter
+    falls back to finite differences when a backend (for example a VBM FFI
+    primitive) has no second-order differentiation rule.  The result is then
+    symmetrized and spectrally regularized.  This is an observed
+    posterior-information approximation; it includes the target's declared
+    prior and sampler-coordinate Jacobian because those are part of
+    ``target.log_density``.
+
+    The returned object can be supplied to ``NUTSConfig`` explicitly through
+    ``estimate.as_inverse_mass_matrix(dense_mass=...)`` or used automatically
+    with ``NUTSConfig(fisher_metric=...)``.
+    """
+
+    if not isinstance(target, CompiledTarget):
+        raise TypeError("target must be a compiled moasarc.CompiledTarget")
+    if config is None:
+        config = FisherMetricConfig()
+    elif not isinstance(config, FisherMetricConfig):
+        raise TypeError("config must be FisherMetricConfig")
+
+    if position is None:
+        point = np.asarray(target.initial_position, dtype=float)
+    else:
+        point = np.asarray(position, dtype=float)
+    if point.shape != (target.dimension,):
+        raise ValueError(
+            f"position has shape {point.shape}; expected ({target.dimension},)"
+        )
+    if not np.all(np.isfinite(point)):
+        raise ValueError("position must contain only finite values")
+    check = target.check_gradients(point)
+    if not check.finite:
+        raise ValueError(
+            "cannot estimate a Fisher metric at a non-finite target position: "
+            f"log_density={check.log_density}"
+        )
+
+    import jax
+
+    fallback_reason = None
+    derivative_step = None
+    used_steps = None
+    method = "autodiff_observed_hessian"
+    if config.derivative_method == "finite_difference":
+        hessian, used_steps = _finite_difference_gradient_hessian(
+            target, point, config.finite_difference_step
+        )
+        derivative_step = config.finite_difference_step
+        method = "finite_difference_gradient_hessian"
+    else:
+        try:
+            # Forward-over-reverse gives the full Hessian while preserving the
+            # exact target graph.  This is a one-time initialization
+            # calculation; the NUTS callback path remains unchanged for
+            # production leapfrog evaluations.
+            hessian_fn = jax.jacfwd(jax.grad(target.log_density))
+            hessian = np.asarray(
+                jax.device_get(hessian_fn(point)),
+                dtype=float,
+            )
+        except Exception as error:
+            if (
+                config.derivative_method == "autodiff"
+                or not _second_derivative_is_unsupported(error)
+            ):
+                raise
+            fallback_reason = f"{type(error).__name__}: {error}"
+            hessian, used_steps = _finite_difference_gradient_hessian(
+                target, point, config.finite_difference_step
+            )
+            derivative_step = config.finite_difference_step
+            method = "finite_difference_gradient_hessian"
+    if hessian.shape != (target.dimension, target.dimension):
+        raise RuntimeError(
+            "target Hessian has unexpected shape: "
+            f"{hessian.shape} != ({target.dimension}, {target.dimension})"
+        )
+    if not np.all(np.isfinite(hessian)):
+        raise ValueError("target Hessian is non-finite at the requested position")
+    hessian = 0.5 * (hessian + hessian.T)
+    observed_information = -hessian
+    raw_eigenvalues, eigenvectors = np.linalg.eigh(observed_information)
+    spectral_scale = max(
+        float(np.max(np.abs(raw_eigenvalues))),
+        config.absolute_eigenvalue_floor,
+    )
+    floor = max(
+        config.absolute_eigenvalue_floor,
+        config.relative_eigenvalue_floor * spectral_scale,
+    )
+    ceiling = max(floor, floor * config.max_condition_number)
+    regularized_eigenvalues = np.clip(raw_eigenvalues, floor, ceiling)
+    clipped = int(np.count_nonzero(
+        (raw_eigenvalues < floor) | (raw_eigenvalues > ceiling)
+    ))
+    precision = (eigenvectors * regularized_eigenvalues) @ eigenvectors.T
+    covariance = (eigenvectors * np.reciprocal(regularized_eigenvalues)) @ eigenvectors.T
+    precision = 0.5 * (precision + precision.T)
+    covariance = 0.5 * (covariance + covariance.T)
+    return FisherCovariance(
+        coordinate_names=tuple(target.coordinate_names),
+        position=point,
+        log_density_hessian=hessian,
+        observed_information=observed_information,
+        precision=precision,
+        covariance=covariance,
+        raw_eigenvalues=raw_eigenvalues,
+        regularized_eigenvalues=regularized_eigenvalues,
+        eigenvalue_floor=floor,
+        eigenvalue_ceiling=ceiling,
+        clipped_eigenvalue_count=clipped,
+        method=method,
+        derivative_step=derivative_step,
+        used_derivative_steps=(used_steps if derivative_step is not None else None),
+        fallback_reason=fallback_reason,
+    )
+
+
+@dataclass(frozen=True)
 class NUTSConfig:
     num_warmup: int = 1000
     num_samples: int = 1000
@@ -46,6 +427,7 @@ class NUTSConfig:
     retry_target_accept_step: float = 0.05
     init_param: Mapping[str, float] | None = None
     inverse_mass_matrix: np.ndarray | None = None
+    fisher_metric: FisherMetricConfig | None = None
     adapt_mass_matrix: bool = True
 
     def __post_init__(self):
@@ -86,7 +468,15 @@ class NUTSConfig:
             raise ValueError("retry_target_accept_step must be in (0, 0.5)")
         if not isinstance(self.adapt_mass_matrix, (bool, np.bool_)):
             raise TypeError("adapt_mass_matrix must be boolean")
+        if self.fisher_metric is not None and not isinstance(
+            self.fisher_metric, FisherMetricConfig
+        ):
+            raise TypeError("fisher_metric must be FisherMetricConfig or None")
         if self.inverse_mass_matrix is not None:
+            if self.fisher_metric is not None:
+                raise ValueError(
+                    "provide either inverse_mass_matrix or fisher_metric, not both"
+                )
             matrix = np.asarray(self.inverse_mass_matrix, dtype=float)
             if matrix.ndim not in (1, 2):
                 raise ValueError("inverse_mass_matrix must be a vector or square matrix")
@@ -333,7 +723,35 @@ class NUTS:
                 "initial HMC target or gradient is non-finite; "
                 f"log_density={check.log_density}, gradient={check.gradient}"
             )
-        inverse_mass_matrix = self.config.inverse_mass_matrix
+        prepare_callback = getattr(target, "prepare_callback_evaluator", None)
+        if callable(prepare_callback):
+            prepare_callback(check_position)
+        initial_metric = None
+        if self.config.fisher_metric is not None:
+            estimate = estimate_fisher_covariance(
+                target,
+                position=check_position,
+                config=self.config.fisher_metric,
+            )
+            inverse_mass_matrix = estimate.as_inverse_mass_matrix(
+                dense_mass=self.config.dense_mass
+            )
+            initial_metric = estimate.metadata()
+            initial_metric["dense_mass"] = bool(self.config.dense_mass)
+            initial_metric["inverse_mass_matrix"] = np.array(
+                inverse_mass_matrix, copy=True
+            )
+        else:
+            inverse_mass_matrix = self.config.inverse_mass_matrix
+            if inverse_mass_matrix is not None:
+                initial_metric = {
+                    "method": "NUTSConfig.inverse_mass_matrix",
+                    "coordinate_names": list(target.coordinate_names),
+                    "dense_mass": bool(self.config.dense_mass),
+                    "inverse_mass_matrix": np.array(
+                        inverse_mass_matrix, copy=True
+                    ),
+                }
         if inverse_mass_matrix is not None:
             if inverse_mass_matrix.ndim == 1:
                 if inverse_mass_matrix.shape != (target.dimension,):
@@ -388,6 +806,8 @@ class NUTS:
             for name, value in mcmc.get_extra_fields(group_by_chain=True).items()
         }
         adaptation = _adaptation_snapshot(mcmc)
+        if initial_metric is not None:
+            adaptation["initial_metric"] = initial_metric
         diagnostics = _diagnostics(physical, extra)
         diagnostics["potential_evaluation"] = self.config.potential_evaluation
         return HMCAttempt(
@@ -583,4 +1003,12 @@ def _diagnostics(samples, extra_fields):
     }
 
 
-__all__ = ["HMCAttempt", "HMCResult", "NUTS", "NUTSConfig"]
+__all__ = [
+    "FisherCovariance",
+    "FisherMetricConfig",
+    "HMCAttempt",
+    "HMCResult",
+    "NUTS",
+    "NUTSConfig",
+    "estimate_fisher_covariance",
+]

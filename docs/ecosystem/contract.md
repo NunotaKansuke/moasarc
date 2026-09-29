@@ -448,7 +448,12 @@ log target(y) = log p_phys(Fs=exp(y)) + y + all non-prior factors.
 The `+y` is the MOASARC sampler-chart Jacobian. It is not part of a GAPMOE
 event-rate or CMD factor. The current source-flux ratio chart has determinant
 `product_b Fs_b`; the same rule applies jointly and the determinant is added
-once, independent of which dataset is the reference.
+once, independent of which dataset is the reference. The default
+`flux_parameterization="baseline_source"` chart uses `Fbase=Fs+Fb` as the
+baseline coordinate and decodes `Fb=Fbase-Fs`; its `(Fs,Fbase)` to `(Fs,Fb)`
+map has unit determinant, so no additional physical Jacobian is introduced.
+The explicit `flux_parameterization="independent"` value is retained only for
+compatibility with old targets.
 
 GAPMOE's public meanings are distinct:
 

@@ -10,12 +10,27 @@ class _SourcePhotometry:
     """Internal source-flux configuration selected by ``BayesModel.photometry``."""
 
     reference: str
+    flux_parameterization: str = "baseline_source"
 
     def __post_init__(self):
         reference = str(self.reference)
         if not reference:
             raise ValueError("photometry reference must be a dataset name")
+        parameterization = str(self.flux_parameterization).lower()
+        aliases = {
+            "source_blend": "independent",
+            "independent_source_blend": "independent",
+            "baseline": "baseline_source",
+            "baseline_plus_source": "baseline_source",
+        }
+        parameterization = aliases.get(parameterization, parameterization)
+        if parameterization not in {"independent", "baseline_source"}:
+            raise ValueError(
+                "flux_parameterization must be 'independent' or "
+                "'baseline_source'"
+            )
         object.__setattr__(self, "reference", reference)
+        object.__setattr__(self, "flux_parameterization", parameterization)
 
     def validate(self, dataset_names):
         if self.reference not in set(dataset_names):
@@ -25,7 +40,10 @@ class _SourcePhotometry:
             )
 
     def metadata(self):
-        return {"reference": self.reference}
+        return {
+            "reference": self.reference,
+            "flux_parameterization": self.flux_parameterization,
+        }
 
 
 @dataclass(frozen=True)

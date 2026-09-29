@@ -250,10 +250,16 @@ quadrature floor and is not the sampled `S` in this route. The raw quoted
 error array must therefore be passed without reapplying a historical
 `.norm` correction.
 
-The physical samples contain every `Fs_<dataset>`. Internally, HMC uses
-`log(Fs_reference)` and `log(Fs_i/Fs_reference)` with the exact Jacobian. Blend fluxes are
-sampled jointly as ordinary physical parameters. The removed `flux=` option
-and `flux_all` shortcut are rejected explicitly.
+The physical samples contain every `Fs_<dataset>` and `Fb_<dataset>`. Internally,
+HMC uses `log(Fs_reference)` and `log(Fs_i/Fs_reference)` with the exact
+Jacobian. By default, MOASARC uses the better-conditioned
+`flux_parameterization="baseline_source"` chart: it samples `Fbase=Fs+Fb`
+and returns the physical `Fb=Fbase-Fs`; the likelihood is algebraically
+evaluated as `Fbase + Fs*(A-1)`. The blend-prior density remains evaluated on
+physical `Fb`, and the affine chart Jacobian is included exactly once. The
+explicit `flux_parameterization="independent"` value remains only as a
+compatibility escape hatch. The removed `flux=` option and `flux_all` shortcut
+are rejected explicitly.
 
 `student_t` and `gp` are reserved joint-posterior families. Their numerical
 implementations are not migrated yet and currently fail explicitly. GP kernel
@@ -378,6 +384,19 @@ array is diagonal; a dense array requires `dense_mass=True`. MOASARC validates
 the dimension and positive definiteness at the NUTS boundary. Set
 `adapt_mass_matrix=False` only when the supplied metric is deliberately fixed;
 otherwise it is used as the warmup initial metric and can be adapted.
+
+An optional `NUTSConfig.fisher_metric` estimates an initial local metric at the
+actual HMC starting point. The estimate is the regularized observed posterior
+information, `-Hessian(log_density)`, in sampler coordinates; it includes the
+declared prior and sampler Jacobian and is not an expected per-observation
+Fisher estimate. If a backend has no second-order AD rule, `derivative_method`
+`"auto"` falls back to central finite differences of the supported first
+gradient, recording the method and step in the metadata. Negative or weak
+eigenvalues are clipped to a documented positive interval. Use
+`moasarc.estimate_fisher_covariance(target)` when the estimate must be
+inspected or persisted explicitly. The resulting initial metric and
+eigenspectrum are stored in `result.adaptation["initial_metric"]`. The option
+is off by default and does not change the target or its Jacobian.
 
 For high-dimensional photometric targets, `NUTSConfig.potential_evaluation`
 defaults to `"callback"`. This evaluates NumPyro's potential through the

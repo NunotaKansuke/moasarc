@@ -52,7 +52,10 @@ def test_zero_circular_rates_have_finite_derivatives_and_static_limit():
 def test_all_geometry_parameters_connect_to_native_chain_rule(orbit, xa, engine):
     m = moasarc.MicrolensModel(parallax=True, terrestrial=True,
                               orbital_motion=orbit, xallarap=xa, t_ref=9500.2)
-    model = moasarc.BayesModel(event=event(), microlensing=m, engine=engine)
+    # Finite differences of an adaptively re-meshed value carry the value
+    # tolerance, so compare against AD at a tight VBM tolerance.
+    numerics = moasarc.Numerics(tol=1e-9, reltol=1e-9) if engine == 'vbm' else None
+    model = moasarc.BayesModel(event=event(), microlensing=m, engine=engine, numerics=numerics)
     curve = model._microlensing_terms()[0].curve
     names = curve.geometry.names
     theta = jnp.array([P[n] for n in names])

@@ -1671,7 +1671,14 @@ class KeplerOrbitPhysicalAdapter:
 
 
 _GALACTIC_PHYSICAL_NAMES = ("ML", "DL", "DS", "mu_N", "mu_E")
+# The HMC Jacobian must not contain the classical (e, omega, nu) elements.
+# Normalizing the Laplace--Runge--Lenz vector introduces a 1/e derivative at
+# the circular orbit.  Use Cartesian in-plane LRL components and the current
+# in-plane phase for the HMC map; classical elements remain reporting-only.
 _GALACTIC_ORBIT_NAMES = (
+    "orbital_radi", "e_p", "e_q", "cos_i", "Om_NE", "lam"
+)
+_GALACTIC_CLASSICAL_ORBIT_NAMES = (
     "orbital_radi", "e", "cos_i", "Om_NE", "om", "nu"
 )
 
@@ -1686,7 +1693,7 @@ def _signed_safe(value, tiny):
     )
 
 
-def _kepler_galactic_map(theta, theta_star, v_earth, *, config, safe=False):
+def _kepler_galactic_map_classical(theta, theta_star, v_earth, *, config, safe=False):
     """MOASARC-owned LC-to-Galactic Kepler map.
 
     The expression intentionally mirrors GAPMOE's historical
@@ -1774,6 +1781,104 @@ def _kepler_galactic_map(theta, theta_star, v_earth, *, config, safe=False):
     )
 
 
+def _kepler_galactic_map(theta, theta_star, v_earth, *, config, safe=False):
+    """Smooth LC-to-Galactic Kepler map used by the HMC target.
+
+    The physical Galactic block is unchanged, but the orbital diagnostics in
+    the square change-of-variables map are ``(orbital_radi, e_p, e_q,
+    cos_i, Om_NE, lam)``.  ``(e_p, e_q)`` are the Laplace--Runge--Lenz vector
+    components in the ascending-node basis and ``lam`` is the instantaneous
+    argument of latitude in that basis.
+
+    No quantity is divided by ``|e|``.  Thus the map and its autodiff
+    Jacobian have a finite circular limit.  The classical helper above is
+    retained only for reporting and compatibility diagnostics; it is not part
+    of the HMC target.
+    """
+
+    theta = jnp.asarray(theta)
+    theta_star = jnp.asarray(theta_star, dtype=theta.dtype)
+    v_earth = jnp.asarray(v_earth, dtype=theta.dtype)
+    dtype = theta.dtype
+    tiny = jnp.finfo(dtype).tiny
+    t0, t_e, u0, rho, q, s, alpha, pi_en, pi_ee, g1, g2, g3, lom_szs, lom_ar = [
+        theta[..., index] for index in range(14)
+    ]
+
+    rho_den = jnp.maximum(rho, tiny) if safe else rho
+    pi_e = jnp.hypot(pi_en, pi_ee)
+    pi_e_den = jnp.maximum(pi_e, tiny) if safe else pi_e
+    th_e = theta_star / rho_den
+    ml = th_e / jnp.asarray(MB21333_KAPPA, dtype=dtype) / pi_e_den
+    t_e_den = jnp.maximum(t_e, tiny) if safe else t_e
+    murel_geo = th_e / t_e_den * jnp.asarray(MB21333_DAYS_PER_YEAR, dtype=dtype)
+    murel_n_geo = murel_geo * pi_en / pi_e_den
+    murel_e_geo = murel_geo * pi_ee / pi_e_den
+
+    gamma_sq = g1 * g1 + g2 * g2 + g3 * g3
+    lom_den = _signed_safe(2.0 * lom_ar - 1.0, tiny) if safe else (2.0 * lom_ar - 1.0)
+    ds_scale = jnp.cbrt(
+        s**3 * lom_ar * jnp.sqrt(1.0 + lom_szs**2) * gamma_sq
+        / (ml * jnp.asarray(MB21333_GRAVITATIONAL_CONSTANT, dtype=dtype))
+        / lom_den
+    )
+    ds_den = _signed_safe(ds_scale - pi_e, tiny) if safe else (ds_scale - pi_e)
+    ds = 1.0 / (ds_den * th_e)
+
+    pi_rel = th_e * pi_e
+    dl_den = _signed_safe(pi_rel + 1.0 / ds, tiny) if safe else (pi_rel + 1.0 / ds)
+    dl = 1.0 / dl_den
+    mu_n = murel_n_geo + th_e * pi_e * v_earth[0]
+    mu_e = murel_e_geo + th_e * pi_e * v_earth[1]
+
+    re = dl * th_e
+    a_norm = lom_ar * s * jnp.sqrt(1.0 + lom_szs**2)
+    orbital_radi = re * a_norm
+
+    # The reference state is expressed in the instantaneous binary-axis
+    # frame. Its angular-momentum frame is independent of the eccentricity
+    # vector, which gives a finite e=0 limit.
+    r = re[..., None] * s[..., None] * jnp.stack(
+        (jnp.ones_like(lom_szs), jnp.zeros_like(lom_szs), lom_szs), axis=-1
+    )
+    v = re[..., None] * s[..., None] * jnp.stack((g1, g2, g3), axis=-1)
+    h = jnp.cross(r, v)
+    h_norm = jnp.sqrt(jnp.sum(h * h, axis=-1))
+    h_den = jnp.maximum(h_norm, tiny) if safe else h_norm
+    z = h / h_den[..., None]
+    cos_i = z[..., 2]
+    sin_i_sq = jnp.maximum(1.0 - cos_i * cos_i, tiny) if safe else (1.0 - cos_i * cos_i)
+    sin_i = jnp.sqrt(sin_i_sq)
+
+    # Ascending-node basis depends on angular momentum, not A/|A|.
+    p_hat = jnp.stack(
+        (-z[..., 1] / sin_i, z[..., 0] / sin_i, jnp.zeros_like(sin_i)), axis=-1
+    )
+    q_hat = jnp.cross(z, p_hat)
+    r_norm = jnp.sqrt(jnp.sum(r * r, axis=-1))
+    r_den = jnp.maximum(r_norm, tiny) if safe else r_norm
+    a_vec = jnp.cross(v, h) / (
+        jnp.asarray(MB21333_GRAVITATIONAL_CONSTANT, dtype=dtype) * ml
+    )[..., None]
+    a_vec = a_vec - r / r_den[..., None]
+    e_p = jnp.sum(a_vec * p_hat, axis=-1)
+    e_q = jnp.sum(a_vec * q_hat, axis=-1)
+
+    om0 = jnp.arctan2(z[..., 0] / sin_i, -z[..., 1] / sin_i)
+    om_ne = om0 + jnp.arctan2(pi_ee, pi_en) - alpha
+    om_ne = jnp.arctan2(jnp.sin(om_ne), jnp.cos(om_ne))
+    r_hat = r / r_den[..., None]
+    lam = jnp.arctan2(
+        jnp.sum(r_hat * q_hat, axis=-1),
+        jnp.sum(r_hat * p_hat, axis=-1),
+    )
+
+    return jnp.stack(
+        (t0, u0, q, ml, dl, ds, mu_n, mu_e, orbital_radi,
+         e_p, e_q, cos_i, om_ne, lam), axis=-1
+    )
+
+
 class KeplerGalacticPhysicalAdapter:
     """Map decoded Kepler light-curve values to Galactic physical values.
 
@@ -1827,6 +1932,36 @@ class KeplerGalacticPhysicalAdapter:
     def _theta(self, values):
         return jnp.stack([jnp.asarray(values[name]) for name in self.input_names], axis=-1)
 
+    def support_values(self, values: Mapping[str, Any]):
+        """Check physical support without constructing the 14x14 Jacobian.
+
+        This predicate is intentionally a cheap necessary-support check.  The
+        full ``decode_values`` call still owns the exact Jacobian/sign test and
+        returns ``-inf`` for any state that fails that stricter contract.
+        """
+
+        missing = [name for name in self.required_model_names if name not in values]
+        if missing:
+            raise ValueError(
+                "Kepler Galactic adapter requires model values: " + ", ".join(missing)
+            )
+        theta = self._theta(values)
+        theta_star = jnp.asarray(values[self.theta_star_name])
+        out = self._map_safe(theta, theta_star)
+        pi_e = jnp.hypot(theta[..., 7], theta[..., 8])
+        return (
+            jnp.all(jnp.isfinite(out))
+            & jnp.isfinite(theta_star)
+            & (theta_star > 0.0)
+            & (pi_e > jnp.finfo(theta.dtype).tiny)
+            & (out[..., 3] > 0.0)
+            & (out[..., 4] > 0.0)
+            & (out[..., 5] > out[..., 4])
+            & (out[..., 8] > 0.0)
+            & (jnp.sum(out[..., 9:11] ** 2, axis=-1) < 1.0)
+            & (jnp.abs(out[..., 11]) <= 1.0)
+        )
+
     def decode_values(self, values: Mapping[str, Any], *, safe=False):
         missing = [name for name in self.required_model_names if name not in values]
         if missing:
@@ -1852,15 +1987,37 @@ class KeplerGalacticPhysicalAdapter:
             & (out[..., 4] > 0.0)
             & (out[..., 5] > out[..., 4])
             & (out[..., 8] > 0.0)
-            & (out[..., 9] >= 0.0)
-            & (out[..., 9] < 1.0)
-            & (jnp.abs(out[..., 10]) <= 1.0)
+            & (jnp.sum(out[..., 9:11] ** 2, axis=-1) < 1.0)
+            & (jnp.abs(out[..., 11]) <= 1.0)
         )
         logdet = jnp.where(valid, logdet, -jnp.inf)
         names = self.physical_output_names
         indices = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
         derived = {name: out[..., index] for name, index in zip(names, indices)}
         return derived, logdet
+
+    def classical_diagnostics(self, values: Mapping[str, Any], *, safe=True):
+        """Return classical Kepler elements for reporting only.
+
+        These angles are not evaluated in the HMC map or its Jacobian. At
+        e=0 they are finite representatives because the physical angles are
+        undefined there.
+        """
+
+        missing = [name for name in self.required_model_names if name not in values]
+        if missing:
+            raise ValueError(
+                "Kepler Galactic adapter requires model values: " + ", ".join(missing)
+            )
+        theta = self._theta(values)
+        theta_star = jnp.asarray(values[self.theta_star_name])
+        out = _kepler_galactic_map_classical(
+            theta, theta_star, self.v_earth, config=self.config, safe=safe
+        )
+        return {
+            name: out[..., index]
+            for name, index in zip(_GALACTIC_CLASSICAL_ORBIT_NAMES, range(8, 14))
+        }
 
     def metadata(self):
         return {
@@ -1871,11 +2028,20 @@ class KeplerGalacticPhysicalAdapter:
             "physical_output_names": list(self.physical_output_names),
             "v_earth": list(self.v_earth),
             "jacobian_convention": (
-                "log|det d(t0,u0,q,ML,DL,DS,mu_N,mu_E,orbital_radi,e,"
-                "cos_i,Om_NE,om,nu)/d(t0,tE,u0,rho,q,s,alpha,piEN,piEE,"
+                "log|det d(t0,u0,q,ML,DL,DS,mu_N,mu_E,orbital_radi,e_p,e_q,"
+                "cos_i,Om_NE,lam)/d(t0,tE,u0,rho,q,s,alpha,piEN,piEE,"
                 "g1,g2,g3,lom_szs,lom_ar)|"
             ),
+            "orbit_coordinate_convention": {
+                "hmc": ["orbital_radi", "e_p", "e_q", "cos_i", "Om_NE", "lam"],
+                "e_p_e_q": "Laplace-Runge-Lenz components in the ascending-node basis",
+                "lam": "instantaneous argument of latitude in the same basis",
+                "classical_elements": "reporting-only; not part of the HMC Jacobian",
+                "classical_names": list(_GALACTIC_CLASSICAL_ORBIT_NAMES),
+                "reporting_api": "classical_diagnostics(values)",
+            },
             "physical_mapper_owner": "moasarc",
+            "provider_output_names": list(_GALACTIC_PHYSICAL_NAMES),
             "galactic_provider_role": "density_only",
             "configuration": self.config.metadata(),
             "provenance": dict(self._provenance),

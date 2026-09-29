@@ -315,6 +315,12 @@ class CompiledTarget:
         raw_decode = self._build_decode()
         self.decode = jax.jit(raw_decode) if jit else raw_decode
         self.value_and_grad = jax.jit(jax.value_and_grad(raw_log_density)) if jit else jax.value_and_grad(raw_log_density)
+        # NumPyro's pure-callback executes on a host callback thread.  A JAX
+        # jitted function can otherwise be compiled a second time there even
+        # when the same executable was already compiled by the main thread.
+        # NUTS calls ``prepare_callback_evaluator`` after its finite check so
+        # the callback receives one thread-independent executable.
+        self._callback_value_and_grad = None
         self.potential_fn = lambda position: -self.log_density(position)
         # NumPyro differentiates ``potential_fn`` while compiling its HMC
         # kernel. For large photometric targets that can inline the complete
@@ -379,18 +385,22 @@ class CompiledTarget:
             total = logdet
             for parameter in parameters:
                 total = total + parameter.prior.jax_log_prob(values[parameter.name])
-            if guards:
-                valid = jnp.asarray(True)
-                for guard in guards:
-                    valid = valid & jnp.asarray(_call_named(guard, values), dtype=bool)
-                total = jax.lax.cond(
-                    valid,
-                    lambda operand: evaluate_terms(values, operand),
-                    lambda operand: jnp.asarray(-jnp.inf, dtype=operand.dtype),
-                    total,
-                )
-            else:
-                total = evaluate_terms(values, total)
+            # A sampler chart can reject a point by returning ``-inf`` in its
+            # Jacobian/support term.  This is especially important for the
+            # Kepler adapter: an invalid raw orbital proposal must not still
+            # run the expensive photometric, finite-source, and Galactic terms
+            # before the final ``isfinite`` cleanup turns the result into
+            # ``-inf``.  Keep the support gate unconditional; explicit model
+            # guards add further restrictions to the same gate.
+            valid = jnp.isfinite(total)
+            for guard in guards:
+                valid = valid & jnp.asarray(_call_named(guard, values), dtype=bool)
+            total = jax.lax.cond(
+                valid,
+                lambda operand: evaluate_terms(values, operand),
+                lambda operand: jnp.asarray(-jnp.inf, dtype=operand.dtype),
+                total,
+            )
             return jnp.where(jnp.isfinite(total), total, -jnp.inf)
 
         return log_density
@@ -420,7 +430,10 @@ class CompiledTarget:
         )
 
         def evaluate(position):
-            value, gradient = target.value_and_grad(
+            evaluator = target._callback_value_and_grad
+            if evaluator is None:
+                evaluator = target.value_and_grad
+            value, gradient = evaluator(
                 np.asarray(position, dtype=dtype)
             )
             return (
@@ -475,6 +488,28 @@ class CompiledTarget:
         position = self.initial_position if position is None else np.asarray(position, dtype=float)
         value, gradient = self.value_and_grad(position)
         return GradientCheck(float(value), np.asarray(gradient, dtype=float))
+
+    def prepare_callback_evaluator(self, position=None):
+        """Freeze the compiled value/gradient executable used by NUTS callbacks.
+
+        The regular jitted callable is cached per JAX tracing context.  Calling
+        it for the first time from ``jax.pure_callback`` can therefore repeat
+        an expensive compilation that already happened during the initial
+        gradient check.  ``Lowered.compile()`` returns a reusable executable
+        object whose cache is independent of that callback thread.
+        """
+
+        if self._callback_value_and_grad is not None:
+            return self._callback_value_and_grad
+        if position is None:
+            position = self.initial_position
+        position = np.asarray(position, dtype=float)
+        lower = getattr(self.value_and_grad, "lower", None)
+        if not callable(lower):
+            self._callback_value_and_grad = self.value_and_grad
+        else:
+            self._callback_value_and_grad = lower(position).compile()
+        return self._callback_value_and_grad
 
     def metadata(self):
         result = {
