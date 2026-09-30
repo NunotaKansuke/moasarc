@@ -7,7 +7,7 @@ _PROVIDER_MODES = {"conditional", "joint_cmd"}
 _MUREL_INTERPOLATIONS = {"nearest", "bilinear", "none"}
 _KNOWN_UNITS = {
     "day", "dimensionless", "rad", "kpc", "mas", "Msun", "mas/yr",
-    "AU/yr (N,E)", "flux",
+    "AU/yr (N,E)", "AU", "flux",
 }
 
 
