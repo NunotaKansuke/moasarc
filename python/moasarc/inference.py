@@ -757,13 +757,18 @@ class Inference:
         self,
         config: OptimizeConfig | None = None,
         *,
+        target: CompiledTarget | None = None,
         initial_values=None,
         parameterization="auto",
         conditional_parallax=None,
         jit=True,
         **options,
     ):
-        """Maximize the complete sampler-coordinate posterior density."""
+        """Maximize the complete sampler-coordinate posterior density.
+
+        ``target`` may be an already compiled :class:`CompiledTarget`; its
+        chart and initial values are then fixed.
+        """
 
         if config is not None and options:
             raise TypeError("provide OptimizeConfig or keyword options, not both")
@@ -771,12 +776,21 @@ class Inference:
         if not isinstance(config, OptimizeConfig):
             raise TypeError("config must be OptimizeConfig")
         self._enable_x64(config.x64)
-        target = self._compile(
-            initial_values=initial_values,
-            parameterization=parameterization,
-            conditional_parallax=conditional_parallax,
-            jit=jit,
-        )
+        if target is not None:
+            if not isinstance(target, CompiledTarget) or target.model is not self.model:
+                raise TypeError("target must be a CompiledTarget of this model")
+            if initial_values is not None or conditional_parallax is not None:
+                raise TypeError(
+                    "initial_values and conditional_parallax are fixed by a "
+                    "precompiled target"
+                )
+        else:
+            target = self._compile(
+                initial_values=initial_values,
+                parameterization=parameterization,
+                conditional_parallax=conditional_parallax,
+                jit=jit,
+            )
         return _run_optimizer(target, target.initial_position, config)
 
     def least_squares(
@@ -1096,9 +1110,14 @@ class Inference:
         init=None,
         init_param=None,
         initializer_options=None,
+        target: CompiledTarget | None = None,
         **options,
     ):
-        """Run NUTS, optionally initialized by optimization or Pathfinder."""
+        """Run NUTS, optionally initialized by optimization or Pathfinder.
+
+        ``target`` runs NUTS on an already compiled target (its chart and
+        initial values are fixed) and is also handed to a string initializer.
+        """
 
         from .hmc import NUTS, NUTSConfig
 
@@ -1112,14 +1131,26 @@ class Inference:
                 raise TypeError("init_param was provided in both config and call")
             nuts_config = replace(nuts_config, init_param=init_param)
         initializer_options = dict(initializer_options or {})
+        if target is not None:
+            if nuts_config.init_param:
+                raise TypeError("target cannot be combined with init_param")
+            initializer_options.setdefault("target", target)
         if init is None:
-            return NUTS(self.model, config=nuts_config).run()
+            return NUTS(
+                self.model if target is None else target, config=nuts_config
+            ).run()
         if isinstance(init, str):
             name = init.lower().replace("-", "_")
             if name == "optimize":
                 initialized = self.optimize(
-                    initial_values=nuts_config.init_param or None,
-                    parameterization=nuts_config.parameterization,
+                    **(
+                        {}
+                        if "target" in initializer_options
+                        else {
+                            "initial_values": nuts_config.init_param or None,
+                            "parameterization": nuts_config.parameterization,
+                        }
+                    ),
                     **initializer_options,
                 )
             elif name == "pathfinder":
