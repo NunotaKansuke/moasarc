@@ -426,6 +426,7 @@ class NUTSConfig:
     divergence_threshold: float = 0.01
     retry_target_accept_step: float = 0.05
     init_param: Mapping[str, float] | None = None
+    init_positions: np.ndarray | None = None
     inverse_mass_matrix: np.ndarray | None = None
     fisher_metric: FisherMetricConfig | None = None
     adapt_mass_matrix: bool = True
@@ -525,6 +526,17 @@ class NUTSConfig:
                     )
                 normalized[name] = value
         object.__setattr__(self, "init_param", normalized)
+        if self.init_positions is not None:
+            if normalized:
+                raise ValueError("provide either init_param or init_positions, not both")
+            positions = np.asarray(self.init_positions, dtype=float)
+            if positions.ndim not in (1, 2):
+                raise ValueError("init_positions must be a vector or matrix")
+            if not np.all(np.isfinite(positions)):
+                raise ValueError("init_positions must contain only finite values")
+            positions = np.array(positions, copy=True)
+            positions.setflags(write=False)
+            object.__setattr__(self, "init_positions", positions)
 
 
 @dataclass
@@ -563,6 +575,7 @@ class HMCResult:
     # result so callers can persist/reuse the exact production metric without
     # reaching into NumPyro's private state object.
     adaptation: dict[str, Any] = field(default_factory=dict)
+    initializer: Any = field(default=None, repr=False)
 
     @property
     def divergences(self):
@@ -645,10 +658,15 @@ def _adaptation_snapshot(mcmc):
             "source": "numpyro.last_state.adapt_state",
             "reason": "NumPyro did not expose the post-warmup adaptation state",
         }
+    step_size = np.asarray(adapt_state.step_size)
     snapshot = {
         "available": True,
         "source": "numpyro.last_state.adapt_state",
-        "step_size": float(np.asarray(adapt_state.step_size)),
+        "step_size": (
+            float(step_size)
+            if step_size.ndim == 0
+            else np.array(step_size, copy=True)
+        ),
     }
     for name in (
         "inverse_mass_matrix",
@@ -662,8 +680,10 @@ def _adaptation_snapshot(mcmc):
     if isinstance(inverse, np.ndarray):
         if inverse.ndim == 1:
             snapshot["mass_matrix"] = np.reciprocal(inverse)
-        elif inverse.ndim == 2:
+        elif inverse.shape[-2] == inverse.shape[-1]:
             snapshot["mass_matrix"] = np.linalg.inv(inverse)
+        else:
+            snapshot["mass_matrix"] = np.reciprocal(inverse)
     return snapshot
 
 
@@ -694,6 +714,17 @@ class NUTS:
     @staticmethod
     def _chain_initial_positions(initial, chains):
         initial = np.asarray(initial, dtype=float)
+        if initial.ndim == 2:
+            if initial.shape[0] != chains:
+                raise ValueError(
+                    "init_positions must contain exactly one row per chain: "
+                    f"{initial.shape[0]} != {chains}"
+                )
+            if chains == 1:
+                return np.array(initial[0], copy=True)
+            return np.array(initial, copy=True)
+        if initial.ndim != 1:
+            raise ValueError("initial sampler position must be a vector or matrix")
         if chains == 1:
             return initial
         offsets = np.linspace(-0.5, 0.5, chains, dtype=float)[:, None] * 1e-3
@@ -716,13 +747,18 @@ class NUTS:
         import jax
         from numpyro.infer import MCMC, NUTS as NumPyroNUTS
 
-        check_position = target.initial_position if initial is None else np.asarray(initial)
-        check = target.check_gradients(check_position)
-        if not check.finite:
-            raise RuntimeError(
-                "initial HMC target or gradient is non-finite; "
-                f"log_density={check.log_density}, gradient={check.gradient}"
-            )
+        requested = target.initial_position if initial is None else np.asarray(initial)
+        initial = self._chain_initial_positions(requested, chains)
+        check_positions = initial[None, :] if initial.ndim == 1 else initial
+        for chain, check_position in enumerate(check_positions):
+            check = target.check_gradients(check_position)
+            if not check.finite:
+                raise RuntimeError(
+                    "initial HMC target or gradient is non-finite for chain "
+                    f"{chain}; log_density={check.log_density}, "
+                    f"gradient={check.gradient}"
+                )
+        check_position = check_positions[0]
         prepare_callback = getattr(target, "prepare_callback_evaluator", None)
         if callable(prepare_callback):
             prepare_callback(check_position)
@@ -786,7 +822,6 @@ class NUTS:
             chain_method=self.config.chain_method,
             progress_bar=self.config.progress_bar if progress_bar is None else progress_bar,
         )
-        initial = self._chain_initial_positions(check_position, chains)
         with _progress_log(self.config.progress_log_path):
             print(
                 f"[moasarc] role={role} chains={chains} warmup={warmup} "
@@ -830,6 +865,11 @@ class NUTS:
         requested_initial = dict(config.init_param)
 
         is_precompiled = isinstance(self.subject, CompiledTarget)
+        if config.init_positions is not None and not is_precompiled:
+            raise TypeError(
+                "init_positions are sampler coordinates and require a "
+                "precompiled CompiledTarget"
+            )
         parameter_names = (
             set(self.subject.physical_names)
             if is_precompiled
@@ -918,11 +958,20 @@ class NUTS:
             conditional=conditional,
             initial_values=initial_values,
         )
-        initial = (
-            target.encode(requested_initial)
-            if is_precompiled and requested_initial
-            else target.initial_position
-        )
+        if config.init_positions is not None:
+            expected_tail = (target.dimension,)
+            if config.init_positions.shape[-1:] != expected_tail:
+                raise ValueError(
+                    "init_positions dimension does not match the compiled target: "
+                    f"{config.init_positions.shape}"
+                )
+            initial = config.init_positions
+        else:
+            initial = (
+                target.encode(requested_initial)
+                if is_precompiled and requested_initial
+                else target.initial_position
+            )
         production = self._run_once(
             target,
             role="production",

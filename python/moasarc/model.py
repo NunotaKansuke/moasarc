@@ -119,6 +119,7 @@ class BayesModel:
         self._galactic_prior_term = None
         self._theta_star_configured = False
         self._theta_star_provider_owned = False
+        self._inference_interface = None
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
         self._reparams = []
 
@@ -827,12 +828,24 @@ class BayesModel:
             jit=jit,
         )
 
-    def nuts(self, config=None, *, init_param=None, **options):
-        from .hmc import NUTS
+    @property
+    def inference(self):
+        """Unified optimization, approximation, and sampling interface."""
 
-        if init_param is not None:
-            options["init_param"] = init_param
-        return NUTS(self, config=config, **options).run()
+        if self._inference_interface is None:
+            from .inference import Inference
+
+            self._inference_interface = Inference(self)
+        return self._inference_interface
+
+    def nuts(self, config=None, *, init_param=None, **options):
+        """Compatibility shortcut for :meth:`model.inference.nuts`."""
+
+        return self.inference.nuts(
+            config=config,
+            init_param=init_param,
+            **options,
+        )
 
     sample = nuts
 
