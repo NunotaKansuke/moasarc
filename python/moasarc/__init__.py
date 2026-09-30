@@ -62,7 +62,7 @@ from .orbit_physics import (
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from ._preparation import PreparationReport
 from .stellar import StellarModel
-from .dist import CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, Uniform
+from .dist import CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftLogUniform, Uniform
 from .target import CompiledTarget, GradientCheck
 
 __all__ = [
@@ -103,6 +103,7 @@ __all__ = [
     "LogFlat",
     "LogNormal",
     "LogUniform",
+    "SoftLogUniform",
     "MicrolensModel",
     "NativeM1Batch",
     "BayesModel",

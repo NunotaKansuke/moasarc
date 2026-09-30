@@ -24,7 +24,7 @@ class _GalacticPriorTerm:
 
     hmc_compatible = True
 
-    def __init__(self, provider, *, physical_adapter=None, priority=200):
+    def __init__(self, provider, *, physical_adapter=None, priority=200, derived_priors=None):
         if provider is None:
             raise TypeError("model.galactic_prior() requires a provider")
         raw_names = getattr(provider, "names", None)
@@ -140,6 +140,18 @@ class _GalacticPriorTerm:
             ))
         self.priority = int(priority)
         self.label = "galactic_prior"
+        # Priors on derived (decoded) physical quantities, e.g. the orbital radius.
+        self.derived_priors = dict(derived_priors or {})
+        if self.derived_priors and physical_adapter is None:
+            raise ValueError("derived_priors require a physical_adapter")
+        if physical_adapter is not None:
+            known = set(output_names)
+            unknown = [n for n in self.derived_priors if n not in known]
+            if unknown:
+                raise ValueError(
+                    "derived_priors names are not physical adapter outputs: "
+                    + ", ".join(unknown)
+                )
 
     def log_density(self, values):
         if self.physical_adapter is None:
@@ -156,7 +168,10 @@ class _GalacticPriorTerm:
         # conditional here makes the term safe when used directly.
         return jax.lax.cond(
             jnp.isfinite(logdet),
-            lambda _: self.provider.log_density(merged) + logdet,
+            lambda _: self.provider.log_density(merged) + logdet + sum(
+                (prior.jax_log_prob(merged[name]) for name, prior in self.derived_priors.items()),
+                jnp.zeros_like(logdet),
+            ),
             lambda _: jnp.asarray(-jnp.inf, dtype=logdet.dtype),
             operand=None,
         )

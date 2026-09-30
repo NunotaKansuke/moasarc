@@ -418,7 +418,9 @@ class BayesModel:
         self._terms.append(_CallableTerm(fn, priority=priority, label="factor"))
         return fn
 
-    def galactic_prior(self, provider, *, physical_adapter=None, priority=200):
+    def galactic_prior(
+        self, provider, *, physical_adapter=None, priority=200, derived_priors=None
+    ):
         """Activate the physical/Galactic model route.
 
         ``provider`` must expose ``names`` and a pure ``log_density(values)``
@@ -430,6 +432,9 @@ class BayesModel:
         early declaration: the complete route is checked at compilation, once
         photometry, the conditional ``theta_star`` relation, and the
         likelihood have been assembled.
+
+        ``derived_priors`` maps names of decoded physical quantities (adapter
+        outputs, e.g. ``"orbital_radi"``) to priors evaluated on them.
         """
 
         from .galactic import _GalacticPriorTerm
@@ -446,6 +451,7 @@ class BayesModel:
             provider,
             physical_adapter=physical_adapter,
             priority=priority,
+            derived_priors=derived_priors,
         )
         self._galactic_prior_term = term
         if physical_adapter is not None:
@@ -676,6 +682,26 @@ class BayesModel:
     def dimension(self):
         return self.n_params()
 
+    def _default_orbit_priors(self, parameterization):
+        """Flat priors for undeclared orbit-adapter sampler coordinates.
+
+        With a Galactic prior the physical density lives on the decoded
+        coordinates: p(DS, mu, ...) comes from the Galactic density and the
+        eccentricity prior from the adapter's own Jacobian, which is already in
+        the decoded log-determinant.  Any additional prior on the raw orbit
+        coordinates would be counted twice, so the default is flat.
+        """
+
+        adapter = getattr(parameterization, "orbit_adapter", None)
+        if adapter is None or self._galactic_prior_term is None:
+            return
+        from .priors import Flat
+
+        declared = {item.name for item in self._parameters} | set(self._fixed)
+        for name in adapter.sampler_coordinate_names:
+            if name not in declared:
+                self._parameters.append(_Parameter(name, Flat()))
+
     def compile(
         self,
         *,
@@ -687,6 +713,7 @@ class BayesModel:
         from .target import CompiledTarget
 
         self._validate_configuration()
+        self._default_orbit_priors(parameterization)
         if self._microlensing_curves is not None:
             self._microlensing_terms()
         if initial_values is not None and not isinstance(initial_values, Mapping):

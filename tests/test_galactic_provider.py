@@ -143,3 +143,37 @@ def test_conditional_provider_cannot_claim_theta_star_ownership():
     model._source_flux_chart = {"reference": "Fs_I", "names": ("Fs_I",)}
     with pytest.raises(ValueError, match="only for a joint_cmd"):
         model.compile(jit=False)
+
+
+def test_derived_priors_add_to_galactic_density_and_validate_names():
+    class Adapter:
+        physical_output_names = ("A",)
+        required_model_names = ("x",)
+
+        def decode_values(self, values, safe=False):
+            return {"A": values["x"]}, jnp.asarray(0.0)
+
+    class Prov:
+        names = ("A",)
+
+        def metadata(self):
+            return {
+                "mode": "conditional", "include_event_rate": True,
+                "murel_interpolation": "bilinear", "units": {"A": "AU"},
+            }
+
+        def log_density(self, values):
+            return jnp.asarray(0.0)
+
+    prior = moasarc.SoftLogUniform(1e-3, 100.0)
+    term = _GalacticPriorTerm(
+        Prov(), physical_adapter=Adapter(), derived_priors={"A": prior}
+    )
+    got = float(term.log_density({"x": jnp.asarray(3.0)}))
+    assert got == pytest.approx(float(prior.jax_log_prob(jnp.asarray(3.0))))
+    with pytest.raises(ValueError, match="not physical adapter outputs"):
+        _GalacticPriorTerm(Prov(), physical_adapter=Adapter(), derived_priors={"B": prior})
+    # density integrates to one over A (proper prior)
+    grid = np.exp(np.linspace(np.log(1e-6), np.log(1e6), 200001))
+    dens = np.exp(np.asarray(prior.jax_log_prob(jnp.asarray(grid))))
+    assert np.trapezoid(dens, grid) == pytest.approx(1.0, rel=1e-3)

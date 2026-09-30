@@ -270,7 +270,45 @@ class LogUniform(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
+class SoftLogUniform(Prior):
+    """Log-uniform density on a positive interval with smooth log-space edges.
+
+    ``p(x) = taper(log x) / x`` with sigmoid tapers of width ``width`` (in log x)
+    at ``lower`` and ``upper`` and an analytic normalisation, so the density is
+    proper and differentiable (no ``-inf`` wall).  Intended for derived physical
+    quantities, e.g. ``model.galactic_prior(..., derived_priors=...)``.
+    """
+
+    optimizer_transform = "log"
+
+    def __init__(self, lower, upper, width=0.1):
+        self.lower, self.upper, self.width = float(lower), float(upper), float(width)
+        if not (0.0 < self.lower < self.upper) or self.width <= 0.0:
+            raise ValueError("SoftLogUniform needs 0 < lower < upper and width > 0")
+        log_width = math.log(self.upper / self.lower)
+        self._log_norm = math.log(log_width) - math.log(-math.expm1(-log_width / self.width))
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def log_prob(self, value):
+        import jax.numpy as jnp
+
+        return float(self.jax_log_prob(jnp.asarray(float(value))))
+
+    def jax_log_prob(self, value):
+        import jax
+        import jax.numpy as jnp
+
+        valid = jnp.isfinite(value) & (value > 0.0)
+        log_x = jnp.log(jnp.where(valid, value, 1.0))
+        taper = jax.nn.log_sigmoid((log_x - math.log(self.lower)) / self.width) + (
+            jax.nn.log_sigmoid((math.log(self.upper) - log_x) / self.width)
+        )
+        return jnp.where(valid, -log_x + taper - self._log_norm, -jnp.inf)
+
+
 __all__ = [
     "Prior", "Flat", "LogFlat", "LogNormal", "HalfCauchy", "CmdFluxSupport",
-    "Uniform", "Normal", "LogUniform",
+    "Uniform", "Normal", "LogUniform", "SoftLogUniform",
 ]
