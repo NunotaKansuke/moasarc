@@ -1901,7 +1901,14 @@ class KeplerGalacticPhysicalAdapter:
         v_earth,
         theta_star_name="theta_star",
         config=None,
+        orbit_adapter=None,
     ):
+        if orbit_adapter is not None:
+            # Share the orbit adapter's configuration so the two maps cannot
+            # disagree (eccentricity chart, DS chart, reference epoch, branch).
+            if config is not None:
+                raise ValueError("pass either orbit_adapter or config, not both")
+            config = getattr(orbit_adapter, "config", None)
         v_earth = np.asarray(v_earth, dtype=float)
         if v_earth.shape != (2,) or not np.all(np.isfinite(v_earth)):
             raise ValueError("v_earth must be a finite (v_N, v_E) pair")

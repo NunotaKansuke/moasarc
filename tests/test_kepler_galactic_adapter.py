@@ -4,6 +4,7 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 import moasarc
 from moasarc.galactic import _GalacticPriorTerm
@@ -186,3 +187,14 @@ def test_galactic_term_applies_moasarc_adapter_once_before_provider():
     assert set(adapter.physical_output_names).issuperset({"ML", "DL", "DS", "mu_N", "mu_E"})
     assert set(term.required_parameters) == set(adapter.required_model_names)
     assert term.metadata()["physical_adapter"]["physical_mapper_owner"] == "moasarc"
+
+
+def test_galactic_adapter_takes_config_from_orbit_adapter():
+    config = moasarc.KeplerOrbitAdapterConfig(eccentricity_mode="uniform_e")
+    orbit = moasarc.KeplerOrbitPhysicalAdapter(config=config)
+    adapter = moasarc.KeplerGalacticPhysicalAdapter(v_earth=(1.0, 2.0), orbit_adapter=orbit)
+    assert adapter.config is config
+    with pytest.raises(ValueError, match="either orbit_adapter or config"):
+        moasarc.KeplerGalacticPhysicalAdapter(
+            v_earth=(1.0, 2.0), orbit_adapter=orbit, config=config
+        )
