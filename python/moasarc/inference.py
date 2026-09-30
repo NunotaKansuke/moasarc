@@ -282,6 +282,7 @@ class PathfinderConfig:
     eigenvalue_ceiling: float = 1e8
     x64: bool = True
     initial_covariance: Any = None
+    start_strategy: str = "auto"
 
     def __post_init__(self):
         for name in (
@@ -300,6 +301,17 @@ class PathfinderConfig:
         if isinstance(self.seed, bool) or int(self.seed) != self.seed:
             raise ValueError("seed must be an integer")
         object.__setattr__(self, "seed", int(self.seed))
+        start_strategy = str(self.start_strategy).lower().replace("-", "_")
+        aliases = {
+            "initial": "center",
+            "random": "jitter",
+        }
+        start_strategy = aliases.get(start_strategy, start_strategy)
+        if start_strategy not in {"auto", "center", "jitter"}:
+            raise ValueError(
+                "start_strategy must be 'auto', 'center', or 'jitter'"
+            )
+        object.__setattr__(self, "start_strategy", start_strategy)
         for name in (
             "init_scale",
             "gtol",
@@ -404,15 +416,15 @@ class PathfinderResult:
 class _Objective:
     def __init__(self, target):
         self.target = target
-        self.cache_x = None
-        self.cache_value = None
-        self.cache_gradient = None
+        self.cache = {}
         self.nonfinite_evaluations = 0
 
     def evaluate(self, position):
         position = np.asarray(position, dtype=float)
-        if self.cache_x is not None and np.array_equal(position, self.cache_x):
-            return self.cache_value, self.cache_gradient
+        key = position.tobytes()
+        if key in self.cache:
+            value, gradient = self.cache[key]
+            return value, gradient.copy()
         try:
             value, gradient = self.target.value_and_grad(position)
             value = float(np.asarray(value))
@@ -432,10 +444,10 @@ class _Objective:
         else:
             objective = -value
             objective_gradient = -gradient
-        self.cache_x = np.array(position, copy=True)
-        self.cache_value = float(objective)
-        self.cache_gradient = np.array(objective_gradient, copy=True)
-        return self.cache_value, self.cache_gradient
+        # Every visited point is kept: Pathfinder revisits the last
+        # ``history_size`` path points for each candidate covariance.
+        self.cache[key] = (float(objective), np.array(objective_gradient, copy=True))
+        return float(objective), objective_gradient
 
 
 def _run_optimizer(
@@ -777,12 +789,18 @@ class Inference:
             raise TypeError("config must be OptimizeConfig")
         self._enable_x64(config.x64)
         if target is not None:
-            if not isinstance(target, CompiledTarget) or target.model is not self.model:
-                raise TypeError("target must be a CompiledTarget of this model")
+            if not isinstance(target, CompiledTarget):
+                raise TypeError("target must be a compiled CompiledTarget")
+            if target.model is not self.model:
+                raise ValueError("target belongs to a different BayesModel")
             if initial_values is not None or conditional_parallax is not None:
                 raise TypeError(
                     "initial_values and conditional_parallax are fixed by a "
                     "precompiled target"
+                )
+            if parameterization != "auto" and parameterization != target.parameterization:
+                raise TypeError(
+                    "parameterization is fixed by a precompiled target; omit it"
                 )
         else:
             target = self._compile(
@@ -866,6 +884,7 @@ class Inference:
         config: PathfinderConfig | None = None,
         *,
         target: CompiledTarget | None = None,
+        initial_position=None,
         initial_covariance=None,
         initial_values=None,
         parameterization="auto",
@@ -882,6 +901,11 @@ class Inference:
         dense matrix, or an object exposing ``.covariance`` (for example a
         Fisher estimate).  It is used as the base inverse-Hessian estimate
         before valid L-BFGS history pairs are applied.
+
+        ``initial_position`` may be a sampler-coordinate vector or an
+        :class:`OptimizationResult` from the same compiled target.  This is
+        the generic optimize-then-Pathfinder handoff; it does not recompile
+        the target or reinterpret physical values.
         """
 
         if config is not None and options:
@@ -890,7 +914,19 @@ class Inference:
         if not isinstance(config, PathfinderConfig):
             raise TypeError("config must be PathfinderConfig")
         self._enable_x64(config.x64)
-        target_reused = target is not None
+        initial_result = (
+            initial_position if isinstance(initial_position, OptimizationResult) else None
+        )
+        if initial_result is not None:
+            if target is None:
+                target = initial_result.target
+            elif target is not initial_result.target:
+                raise ValueError(
+                    "initial_position result belongs to a different compiled target"
+                )
+            target_reused = True
+        else:
+            target_reused = target is not None
         if target is not None:
             if not isinstance(target, CompiledTarget):
                 raise TypeError("target must be a compiled CompiledTarget")
@@ -912,6 +948,28 @@ class Inference:
                 conditional_parallax=conditional_parallax,
                 jit=jit,
             )
+        if initial_position is None:
+            center = np.asarray(target.initial_position, dtype=float)
+            center_source = "target_initial_position"
+        elif initial_result is not None:
+            center = np.asarray(initial_result.sampler_position, dtype=float)
+            center_source = "optimization_result"
+        else:
+            try:
+                center = np.asarray(initial_position, dtype=float)
+            except (TypeError, ValueError) as error:
+                raise TypeError(
+                    "initial_position must be a sampler-coordinate vector or "
+                    "an OptimizationResult"
+                ) from error
+            center_source = "sampler_position"
+        if center.ndim != 1 or center.shape != (target.dimension,):
+            raise ValueError(
+                "initial_position has dimension "
+                f"{center.shape}, expected {(target.dimension,)}"
+            )
+        if not np.all(np.isfinite(center)):
+            raise ValueError("initial_position must contain only finite values")
         if initial_covariance is not None and config.initial_covariance is not None:
             raise TypeError(
                 "provide initial_covariance either to PathfinderConfig or to "
@@ -939,7 +997,6 @@ class Inference:
                 target.coordinate_names,
             )
         )
-        center = np.asarray(target.initial_position, dtype=float)
         center_check = target.check_gradients(center)
         if not center_check.finite:
             raise RuntimeError("Pathfinder requires a finite compiled initial position")
@@ -953,16 +1010,52 @@ class Inference:
             maxls=config.maxls,
             x64=config.x64,
         )
+        path_start_modes = []
+        path_start_log_densities = []
         for path_index in range(config.num_paths):
-            start = None
-            for attempt in range(12):
-                scale = config.init_scale * (0.5 ** (attempt // 3))
-                candidate = center + rng.normal(scale=scale, size=center.size)
-                if target.check_gradients(candidate).finite:
-                    start = candidate
-                    break
-            if start is None:
+            use_center = config.start_strategy == "center" or (
+                config.start_strategy == "auto" and path_index == 0
+            )
+            if use_center:
+                # A supplied initial position is already a caller-owned,
+                # finite point.  In particular, a single Pathfinder path is
+                # an initializer, not a reason to perturb that point in all
+                # sampler coordinates.
                 start = np.array(center, copy=True)
+                start_mode = "center"
+            else:
+                start = None
+                for attempt in range(12):
+                    scale = config.init_scale * (0.5 ** (attempt // 3))
+                    if covariance_seed is None:
+                        candidate = center + rng.normal(
+                            scale=scale, size=center.size
+                        )
+                    else:
+                        # The supplied covariance is in target coordinates.
+                        # Use it for path jitter as well as for optimizer
+                        # whitening; otherwise a partial metric silently
+                        # becomes an isotropic, potentially huge perturbation
+                        # in the nuisance coordinates it does not cover.
+                        candidate = _draw_normal(
+                            rng,
+                            center,
+                            covariance_seed * scale * scale,
+                            1,
+                        )[0]
+                    if target.check_gradients(candidate).finite:
+                        start = candidate
+                        break
+                if start is None:
+                    start = np.array(center, copy=True)
+                start_mode = (
+                    "covariance_jitter"
+                    if covariance_seed is not None
+                    else "jitter"
+                )
+            start_check = center_check if use_center else target.check_gradients(start)
+            path_start_modes.append(start_mode)
+            path_start_log_densities.append(float(start_check.log_density))
             optimization = _run_optimizer(
                 target,
                 start,
@@ -975,6 +1068,15 @@ class Inference:
             candidate_elbos = np.full(points.shape[0], -np.inf, dtype=float)
             candidates = []
             for iteration, point in enumerate(points):
+                if iteration == 0 and points.shape[0] > 1:
+                    # No (s, y) pair exists yet, so the covariance would be
+                    # the arbitrary initial guess.  Scoring it means drawing
+                    # far from the start, where expensive engines can be
+                    # pathologically slow, and it carries no curvature
+                    # information worth selecting.  A single-point path (the
+                    # start is already optimal) has nothing else to select.
+                    candidates.append((np.array(point, copy=True), None))
+                    continue
                 _value, gradient = objective.evaluate(point)
                 covariance = _lbfgs_covariance(
                     points,
@@ -1067,6 +1169,11 @@ class Inference:
             covariance = 0.5 * (covariance + covariance.T)
         diagnostics = {
             "num_paths": config.num_paths,
+            "start_strategy": config.start_strategy,
+            "path_start_modes": path_start_modes,
+            "path_start_log_densities": path_start_log_densities,
+            "center_log_density": float(center_check.log_density),
+            "center_source": center_source,
             "pool_size": int(pool.shape[0]),
             "importance_resampling": (
                 "none_single_path"

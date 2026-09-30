@@ -164,6 +164,11 @@ executable instead of compiling the model a second time.  An
 first inverse-Hessian approximation; diagonal vectors, dense matrices, and
 objects exposing `.covariance` are accepted.  This is the handoff point for a
 Fisher estimate or a covariance transported from a legacy chain.
+Path starts use `PathfinderConfig.start_strategy="auto"` by default: a
+single-path run starts exactly at the compiled target's initial position, the
+first path of a multi-path run does the same, and later paths use covariance-
+shaped jitter when a covariance is available.  `"center"` and `"jitter"`
+provide explicit deterministic-center and all-path-jitter policies.
 
 Residual least squares has a separate numerical contract within the same
 namespace. A likelihood must expose `jax_residuals(values)`; built-in Gaussian

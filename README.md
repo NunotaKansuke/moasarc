@@ -52,6 +52,18 @@ approx = model.inference.pathfinder()      # L-BFGS path Gaussian approximation
 result = model.inference.nuts(init="pathfinder")
 ```
 
+An already compiled target can be optimized and handed to Pathfinder without
+recompilation or chart conversion:
+
+```python
+target = model.compile()
+mode = model.inference.optimize(target=target)
+approx = model.inference.pathfinder(target=target, initial_position=mode)
+```
+
+`initial_position` is a sampler-coordinate vector or an
+`OptimizationResult` from the same target.
+
 For a target that has already been compiled (for example after a Fisher
 metric or legacy-chain transport step), pass it back to Pathfinder together
 with a covariance in that target's sampler-coordinate order.  This avoids a
@@ -72,6 +84,13 @@ result = model.inference.nuts(init=approx)
 matrix, or an object exposing `.covariance`.  It must use the same sampler
 coordinate order as `target`; Pathfinder regularizes its eigenvalues to the
 configured bounds before applying L-BFGS history updates.
+
+Path starts are controlled by `PathfinderConfig.start_strategy`.  The default
+`"auto"` uses the compiled target's initial position exactly for a single path
+and for the first path of a multi-path run; later paths use covariance-shaped
+jitter when an initial covariance is supplied.  Use `"center"` to start every
+path at the initial position, or `"jitter"` to request jitter for every path.
+With no covariance, jitter falls back to sampler-coordinate independent noise.
 
 `optimize()` and `pathfinder()` operate on the same sampler-coordinate
 `CompiledTarget` used by NUTS, including physical priors and exact chart

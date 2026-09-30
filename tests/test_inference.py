@@ -54,6 +54,19 @@ def test_optimize_finds_complete_posterior_mode():
     assert result.trajectory.shape[1] == 1
 
 
+def test_optimize_reuses_an_explicit_target(monkeypatch):
+    model = _gaussian_model()
+    target = model.compile()
+
+    def compile_must_not_be_called(*args, **kwargs):
+        raise AssertionError("optimize recompiled an explicitly supplied target")
+
+    monkeypatch.setattr(model, "compile", compile_must_not_be_called)
+    result = model.inference.optimize(target=target, maxiter=20)
+    assert result.target is target
+    assert result.success
+
+
 @pytest.mark.parametrize("method", ["trf", "lm"])
 def test_least_squares_uses_residuals_and_not_prior(method):
     model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
@@ -100,7 +113,9 @@ def test_pathfinder_recovers_gaussian_location_and_scale():
 
 def test_single_pathfinder_returns_direct_gaussian_draws():
     model = _gaussian_model()
+    target = model.compile()
     result = model.inference.pathfinder(
+        target=target,
         num_paths=1,
         num_draws=12,
         draws_per_path=4,
@@ -110,6 +125,72 @@ def test_single_pathfinder_returns_direct_gaussian_draws():
     )
     assert result.sampler_positions.shape == (12, 1)
     assert result.diagnostics["importance_resampling"] == "none_single_path"
+    assert result.diagnostics["path_start_modes"] == ["center"]
+    np.testing.assert_array_equal(result.paths[0].start, target.initial_position)
+
+
+def test_pathfinder_auto_uses_center_then_covariance_jitter():
+    model = _gaussian_model()
+    target = model.compile()
+    result = model.inference.pathfinder(
+        target=target,
+        initial_covariance=np.asarray([4.0]),
+        num_paths=3,
+        num_draws=12,
+        draws_per_path=4,
+        num_elbo_draws=3,
+        maxiter=30,
+        init_scale=0.5,
+        seed=9,
+    )
+    assert result.diagnostics["path_start_modes"] == [
+        "center",
+        "covariance_jitter",
+        "covariance_jitter",
+    ]
+    np.testing.assert_array_equal(result.paths[0].start, target.initial_position)
+    assert any(
+        not np.array_equal(path.start, target.initial_position)
+        for path in result.paths[1:]
+    )
+
+
+def test_pathfinder_accepts_an_optimization_result_as_start():
+    model = _gaussian_model()
+    target = model.compile()
+    optimized = model.inference.optimize(target=target)
+    result = model.inference.pathfinder(
+        target=target,
+        initial_position=optimized,
+        num_paths=1,
+        num_draws=8,
+        draws_per_path=8,
+        num_elbo_draws=3,
+        maxiter=20,
+        seed=9,
+    )
+    np.testing.assert_array_equal(result.paths[0].start, optimized.sampler_position)
+    assert result.diagnostics["center_source"] == "optimization_result"
+    assert result.diagnostics["path_start_modes"] == ["center"]
+
+
+def test_pathfinder_can_request_all_path_jitter():
+    model = _gaussian_model()
+    target = model.compile()
+    result = model.inference.pathfinder(
+        target=target,
+        initial_covariance=np.asarray([4.0]),
+        start_strategy="jitter",
+        num_paths=1,
+        num_draws=8,
+        draws_per_path=8,
+        num_elbo_draws=3,
+        maxiter=20,
+        init_scale=0.5,
+        seed=9,
+    )
+    assert result.diagnostics["path_start_modes"] == ["covariance_jitter"]
+    assert not np.array_equal(result.paths[0].start, target.initial_position)
 
 
 def test_pathfinder_reuses_target_and_accepts_fisher_covariance(monkeypatch):
