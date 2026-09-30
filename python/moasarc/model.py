@@ -514,7 +514,9 @@ class BayesModel:
             raise ValueError("GAPMOE-owned theta_star requires model.theta_star(provider_owned=True)")
         if not provider_owns_theta and getattr(self, "_theta_star_provider_owned", False):
             raise ValueError("provider-owned theta_star was requested but provider does not own it")
-        if provider_meta["mode"] == "conditional":
+        if provider_meta["mode"] == "conditional" and getattr(self, "_flux_integrated", False):
+            pass
+        elif provider_meta["mode"] == "conditional":
             flux_names = [f"Fs_{dataset}" for dataset in self._flux_dataset_names]
             priors = {parameter.name: parameter.prior for parameter in self._parameters}
             improper = [name for name in flux_names if name not in priors or type(priors[name]).__name__ in {"LogFlat", "Flat"}]
@@ -615,9 +617,10 @@ class BayesModel:
                             "model.photometry(reference=..., noise='marginal')"
                         )
                     sampled = tuple(photometry["sampled_flux"])
+                    integrate = options.get("flux_nodes") is not None
                     declared = set(self.param_names) | set(self._fixed)
                     missing = [f"Fs_{item}" for item in sampled
-                               if f"Fs_{item}" not in declared]
+                               if f"Fs_{item}" not in declared and not integrate]
                     if missing:
                         raise ValueError(
                             "marginal likelihood requires explicit priors or "
@@ -628,13 +631,31 @@ class BayesModel:
                         for dataset in self.dataset_names
                         for prefix in ("Fs", "Fb")
                         if f"{prefix}_{dataset}" in declared
-                        and not (prefix == "Fs" and dataset in sampled)
+                        and not (prefix == "Fs" and dataset in sampled and not integrate)
                     )
                     if stray:
                         raise ValueError(
                             "marginal likelihood integrates these fluxes out; "
                             "do not declare them: " + ", ".join(stray)
                         )
+                    if integrate:
+                        from .theta import _ThetaStarTerm
+
+                        theta = [
+                            item for item in self._terms
+                            if isinstance(getattr(item, "component", None),
+                                          _ThetaStarTerm)
+                        ]
+                        if len(theta) != 1:
+                            raise ValueError(
+                                "flux_nodes requires model.theta_star(relation) "
+                                "before likelihood('marginal')"
+                            )
+                        # The relation term moves into the likelihood, which
+                        # integrates the sampled fluxes jointly with it.
+                        self._terms.remove(theta[0])
+                        options["theta_term"] = theta[0].component
+                        self._flux_integrated = True
                     built = MarginalLightCurveLikelihood(
                         self.data,
                         sampled_flux=sampled,

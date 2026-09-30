@@ -140,3 +140,92 @@ def test_marginal_gradient_is_finite():
 
     grad = jax.grad(value)(np.asarray([PARAMETERS[name] for name in names]))
     assert np.all(np.isfinite(np.asarray(grad)))
+
+
+def _relation(source_flux):
+    import jax.numpy as jnp
+
+    return (
+        0.3 * jnp.log(source_flux["I"] / source_flux["V"]) - 6.0,
+        0.05 + 0.0 * source_flux["I"],
+    )
+
+
+def _physical_model(sampled):
+    """Synthetic event whose fluxes follow the model, so Fs is well determined."""
+
+    count = 40
+    datasets = []
+    for name, seed, fs, fb in (("I", 1, 1.2, 0.3), ("V", 2, 0.8, 0.1)):
+        rng = np.random.default_rng(seed)
+        time = np.sort(rng.uniform(-0.6, 0.6, count))
+        datasets.append((name, time, fs, fb, rng))
+    probe = moasarc.Event("synthetic")
+    for name, time, fs, fb, rng in datasets:
+        probe.add(moasarc.LightCurveData(time, np.ones(count), np.full(count, 0.03), name=name))
+    pm = moasarc.BayesModel(event=probe, engine="vbm", microlensing=moasarc.MicrolensModel())
+    pm.photometry(reference="I", noise="marginal", sampled_flux=())
+    pc = pm.likelihood("marginal")
+    truth = {
+        term.data.name: np.asarray(term.curve.magnification(term.data.time, PARAMETERS))
+        for term in pc._terms
+    }
+    event = moasarc.Event("synthetic")
+    for name, time, fs, fb, rng in datasets:
+        err = np.full(count, 0.03)
+        flux = fs * truth[name] + fb + err * rng.normal(size=count)
+        event.add(moasarc.LightCurveData(time, flux, err, name=name))
+    model = moasarc.BayesModel(event=event, engine="vbm", microlensing=moasarc.MicrolensModel())
+    model.photometry(reference="I", noise="marginal", sampled_flux=sampled)
+    return model
+
+
+def _theta_term_of(model):
+    from moasarc.theta import _ThetaStarTerm
+
+    return next(t.component for t in model._terms
+                if isinstance(getattr(t, "component", None), _ThetaStarTerm))
+
+
+@pytest.mark.parametrize("nodes", [16, 32])
+def test_flux_integration_matches_dense_quadrature_of_sampled_version(nodes):
+    values = dict(PARAMETERS, theta_star=math.exp(0.3 * math.log(1.2 / 0.8) - 6.0))
+    model = _physical_model(("I", "V"))
+    model.theta_star(relation=_relation)
+    component = model.likelihood("marginal", flux_nodes=nodes)
+    integrated = float(component.log_density(values))
+
+    ref_model = _physical_model(("I", "V"))
+    ref_model.theta_star(relation=_relation)
+    ref_model.prior("Fs_I", moasarc.LogNormal(1.0, 3.0))
+    ref_model.prior("Fs_V", moasarc.LogNormal(1.0, 3.0))
+    ref = ref_model.likelihood("marginal")
+    relation = _theta_term_of(ref_model)
+    ci, si = (float(v) for v in component._flux_grid(component._terms[0], values))
+    cv, sv = (float(v) for v in component._flux_grid(component._terms[1], values))
+    fi = np.linspace(ci - 10 * si, ci + 10 * si, 161)
+    fv = np.linspace(cv - 10 * sv, cv + 10 * sv, 161)
+    grid = np.empty((fi.size, fv.size))
+    for i, a in enumerate(fi):
+        for j, b in enumerate(fv):
+            v = dict(values, Fs_I=a, Fs_V=b)
+            grid[i, j] = float(ref.log_density(v)) + float(relation.log_density(v))
+    top = grid.max()
+    total = np.trapz(np.trapz(np.exp(grid - top), fv, axis=1), fi)
+    assert integrated == pytest.approx(top + math.log(total), abs=5.0e-3)
+
+
+def test_flux_integration_gradient_is_finite():
+    model = _physical_model(("I", "V"))
+    model.theta_star(relation=_relation)
+    component = model.likelihood("marginal", flux_nodes=16)
+    names = ("t0", "u0", "tE", "theta_star")
+
+    def value(x):
+        values = dict(PARAMETERS)
+        for name, item in zip(names, x):
+            values[name] = item
+        return component.log_density(values)
+
+    x0 = np.asarray([PARAMETERS["t0"], PARAMETERS["u0"], PARAMETERS["tE"], 0.0025])
+    assert np.all(np.isfinite(np.asarray(jax.grad(value)(x0))))
