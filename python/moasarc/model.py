@@ -193,6 +193,7 @@ class BayesModel:
         reference,
         noise=None,
         flux_parameterization="baseline_source",
+        sampled_flux=None,
     ):
         """Attach joint photometry using one reference dataset.
 
@@ -208,6 +209,12 @@ class BayesModel:
         likelihood and downstream model terms.  The explicit
         ``flux_parameterization='independent'`` value is retained only as a
         compatibility escape hatch for old targets.
+
+        ``noise='marginal'`` selects the marginal likelihood: blend flux, error
+        scale and additive floor are integrated out for every dataset, and the
+        source flux is integrated too except for the datasets named in
+        ``sampled_flux`` (the ones a ``theta_star`` relation needs), whose
+        ``Fs_<dataset>`` stay sampled parameters.
         """
 
         from .photometry import (
@@ -230,6 +237,22 @@ class BayesModel:
             flux_parameterization=flux_parameterization,
         )
         source.validate(names)
+        if isinstance(noise, str) and noise.lower() == "marginal":
+            sampled = tuple(str(name) for name in (sampled_flux or ()))
+            unknown = [name for name in sampled if name not in names]
+            if unknown:
+                raise ValueError(
+                    "sampled_flux datasets are not present: " + ", ".join(unknown)
+                )
+            self._photometry_spec = {
+                "source": source,
+                "noise": None,
+                "marginal": True,
+                "sampled_flux": sampled,
+            }
+            return self
+        if sampled_flux is not None:
+            raise TypeError("sampled_flux is only used with noise='marginal'")
         if noise is None:
             noise_config = PhotometricNoiseConfig()
         elif isinstance(noise, PhotometricNoiseConfig):
@@ -247,6 +270,15 @@ class BayesModel:
             "noise": _PhotometricNoise(noise_config, explicit=True),
         }
         return self
+
+    @property
+    def _flux_dataset_names(self):
+        """Datasets whose ``Fs`` is a sampled parameter of the light-curve model."""
+
+        spec = self._photometry_spec
+        if spec is not None and spec.get("marginal"):
+            return list(spec["sampled_flux"])
+        return self.dataset_names
 
     def theta_star(self, relation=None, *, name="theta_star", provider_owned=False):
         """Add a sampled angular source radius and a supplied relation.
@@ -313,7 +345,7 @@ class BayesModel:
             component = _ThetaStarTerm(
                 selected,
                 name=name,
-                dataset_names=self.dataset_names,
+                dataset_names=self._flux_dataset_names,
             )
             self._terms.append(
                 _ObjectTerm(component, priority=110, label="theta_star_relation")
@@ -483,7 +515,7 @@ class BayesModel:
         if not provider_owns_theta and getattr(self, "_theta_star_provider_owned", False):
             raise ValueError("provider-owned theta_star was requested but provider does not own it")
         if provider_meta["mode"] == "conditional":
-            flux_names = [f"Fs_{dataset}" for dataset in self.dataset_names]
+            flux_names = [f"Fs_{dataset}" for dataset in self._flux_dataset_names]
             priors = {parameter.name: parameter.prior for parameter in self._parameters}
             improper = [name for name in flux_names if name not in priors or type(priors[name]).__name__ in {"LogFlat", "Flat"}]
             if improper:
@@ -491,7 +523,7 @@ class BayesModel:
         else:
             from .priors import CmdFluxSupport
 
-            expected_fluxes = {f"Fs_{dataset}" for dataset in self.dataset_names}
+            expected_fluxes = {f"Fs_{dataset}" for dataset in self._flux_dataset_names}
             calibrated_fluxes = set(self._galactic_prior_term.calibration_flux_names)
             if calibrated_fluxes != expected_fluxes:
                 raise ValueError(
@@ -514,10 +546,10 @@ class BayesModel:
                 "galactic_prior requires model.photometry(reference='<dataset>')"
             )
         likelihood = getattr(self._pending_light_curve, "likelihood", None)
-        if likelihood != "gaussian":
+        if likelihood not in {"gaussian", "marginal"}:
             raise ValueError(
                 "galactic_prior requires likelihood('gaussian') with joint "
-                "source and blend fluxes"
+                "source and blend fluxes, or likelihood('marginal')"
             )
 
     def likelihood(self, arg=None, *, priority=100, **options):
@@ -550,9 +582,10 @@ class BayesModel:
                     f"gp likelihood with kernel={kernel!r} is reserved but its "
                     "HMC implementation has not been migrated yet"
                 )
-            if name not in {"profile", "gaussian"}:
+            if name not in {"profile", "gaussian", "marginal"}:
                 raise ValueError(
-                    "likelihood must be 'profile', 'gaussian', 'student_t', or 'gp'"
+                    "likelihood must be 'profile', 'gaussian', 'marginal', "
+                    "'student_t', or 'gp'"
                 )
             if "base" in options:
                 raise TypeError(
@@ -570,9 +603,48 @@ class BayesModel:
                     raise RuntimeError("the model already has a light-curve likelihood")
                 built = factory(likelihood=name, data=self.data, **options)
             else:
-                from .lightcurve import LightCurveLikelihood
+                from .lightcurve import (
+                    LightCurveLikelihood,
+                    MarginalLightCurveLikelihood,
+                )
                 photometry = self._photometry_spec
-                if name == "profile":
+                if name == "marginal":
+                    if photometry is None or not photometry.get("marginal"):
+                        raise ValueError(
+                            "likelihood('marginal') requires "
+                            "model.photometry(reference=..., noise='marginal')"
+                        )
+                    sampled = tuple(photometry["sampled_flux"])
+                    declared = set(self.param_names) | set(self._fixed)
+                    missing = [f"Fs_{item}" for item in sampled
+                               if f"Fs_{item}" not in declared]
+                    if missing:
+                        raise ValueError(
+                            "marginal likelihood requires explicit priors or "
+                            "fixed values for: " + ", ".join(missing)
+                        )
+                    stray = sorted(
+                        f"{prefix}_{dataset}"
+                        for dataset in self.dataset_names
+                        for prefix in ("Fs", "Fb")
+                        if f"{prefix}_{dataset}" in declared
+                        and not (prefix == "Fs" and dataset in sampled)
+                    )
+                    if stray:
+                        raise ValueError(
+                            "marginal likelihood integrates these fluxes out; "
+                            "do not declare them: " + ", ".join(stray)
+                        )
+                    built = MarginalLightCurveLikelihood(
+                        self.data,
+                        sampled_flux=sampled,
+                        engine=self.engine,
+                        microlensing=self.microlensing,
+                        numerics=self.numerics,
+                        curves=self._microlensing_terms(),
+                        **options,
+                    )
+                elif name == "profile":
                     if photometry is not None and photometry["source"] is not None:
                         raise ValueError(
                             "profile likelihoods do not use joint photometry; "
@@ -604,6 +676,11 @@ class BayesModel:
                         raise ValueError(
                             "joint Gaussian likelihoods require "
                             "model.photometry(reference='<dataset>')"
+                        )
+                    if photometry.get("marginal"):
+                        raise ValueError(
+                            "model.photometry(noise='marginal') requires "
+                            "likelihood('marginal')"
                         )
                     source = photometry["source"]
                     flux_required = tuple(

@@ -224,4 +224,167 @@ class LightCurveLikelihood:
         }
 
 
-__all__ = ["LightCurveLikelihood"]
+class MarginalLightCurveLikelihood:
+    """Gaussian likelihood with the photometric nuisance parameters integrated out.
+
+    For each dataset the model is ``y = Fs * A + Fb`` with errors
+    ``sigma_i = K * sqrt(q_i**2 + r**2)``, where ``q_i`` is the quoted error
+    in units of the dataset reference scale, ``K`` the error scale and ``r``
+    the additive floor ratio.  With flat priors on ``Fs`` and ``Fb`` and
+    ``p(K) ~ 1/K`` the linear fluxes and ``K`` integrate in closed form,
+
+    ``L(r) ~ prod(q**2 + r**2)**-1/2 |X'WX|**-1/2 RSS**-(N-p)/2``,
+
+    with ``W = diag(1/(q**2 + r**2))``.  The floor ratio ``r`` has a
+    ``HalfCauchy(1)`` prior and is integrated by Gauss-Legendre quadrature in
+    ``log r``.  Datasets listed in ``sampled_flux`` keep ``Fs`` as a sampled
+    parameter (``p = 1``: only ``Fb`` is integrated); the source-radius
+    relation needs those fluxes.
+    """
+
+    hmc_compatible = True
+    likelihood = "marginal"
+
+    def __init__(
+        self,
+        data,
+        *,
+        sampled_flux=(),
+        jitter_nodes=32,
+        jitter_bounds=(1.0e-3, 10.0),
+        engine="auto",
+        microlensing=None,
+        numerics=None,
+        curves=None,
+    ):
+        self.microlensing = microlensing or MicrolensModel()
+        self._terms = tuple(
+            curves
+            if curves is not None
+            else self.microlensing.curves(data, engine=engine, numerics=numerics)
+        )
+        self.data = tuple(term.data for term in self._terms)
+        names = tuple(dataset.name for dataset in self.data)
+        self.sampled_flux = tuple(str(name) for name in sampled_flux)
+        unknown = [name for name in self.sampled_flux if name not in names]
+        if unknown:
+            raise ValueError(
+                "sampled_flux datasets are not present: " + ", ".join(unknown)
+            )
+        low, high = (float(item) for item in jitter_bounds)
+        if not 0.0 < low < high:
+            raise ValueError("jitter_bounds must satisfy 0 < low < high")
+        nodes = int(jitter_nodes)
+        if nodes < 2:
+            raise ValueError("jitter_nodes must be at least 2")
+        x, weight = np.polynomial.legendre.leggauss(nodes)
+        half = 0.5 * (math.log(high) - math.log(low))
+        log_r = math.log(low) + half * (x + 1.0)
+        r = np.exp(log_r)
+        # int dr p(r) L(r) = int d(log r) r p(r) L with p = HalfCauchy(1).
+        self._r2 = r**2
+        self._log_weight = (
+            np.log(half * weight) + log_r + math.log(2.0 / math.pi) - np.log1p(r**2)
+        )
+        self.reference = None
+        self.flux_parameterization = "marginal"
+
+    @property
+    def selected_engines(self):
+        return {term.data.name: term.curve.name for term in self._terms}
+
+    @property
+    def required_flux_parameters(self):
+        return tuple(f"Fs_{name}" for name in self.sampled_flux)
+
+    @property
+    def required_parameters(self):
+        base = ("t0", "tE", "u0", "alpha", "s", "q", "rho")
+        physical = tuple(dict.fromkeys(name for term in self._terms
+            for name in getattr(getattr(term.curve, 'geometry', None), 'names', base)))
+        return physical + self.required_flux_parameters
+
+    def diagnostics(self, *, reset=False):
+        del reset
+        return {
+            "engines": self.selected_engines,
+            "likelihood": "marginal",
+            "sampled_flux": self.sampled_flux,
+            "jitter_nodes": int(self._r2.size),
+        }
+
+    def _dataset_log_density(self, term, values):
+        import jax.numpy as jnp
+        from jax.scipy.special import gammaln, logsumexp
+
+        data = term.data
+        time = jnp.asarray(data.time, dtype=jnp.float64)
+        y = jnp.asarray(data.flux, dtype=jnp.float64)
+        q2 = jnp.asarray(data.normalized_flux_err, dtype=jnp.float64) ** 2
+        a = term.curve.magnification(time, values)
+        count = y.shape[0]
+        weight = 1.0 / (q2[None, :] + jnp.asarray(self._r2)[:, None])
+        log_variance = jnp.sum(jnp.log(q2[None, :] + jnp.asarray(self._r2)[:, None]), axis=1)
+        sum_w = jnp.sum(weight, axis=1)
+        if data.name in self.sampled_flux:
+            p = 1
+            target = y - values[f"Fs_{data.name}"] * a
+            blend = jnp.sum(weight * target[None, :], axis=1) / sum_w
+            resid = target[None, :] - blend[:, None]
+            log_det = jnp.log(sum_w)
+        else:
+            p = 2
+            s_a = jnp.sum(weight * a[None, :], axis=1)
+            s_aa = jnp.sum(weight * a[None, :] ** 2, axis=1)
+            s_y = jnp.sum(weight * y[None, :], axis=1)
+            s_ay = jnp.sum(weight * (a * y)[None, :], axis=1)
+            det = s_aa * sum_w - s_a**2
+            source = (s_ay * sum_w - s_a * s_y) / det
+            blend = (s_aa * s_y - s_a * s_ay) / det
+            resid = y[None, :] - source[:, None] * a[None, :] - blend[:, None]
+            log_det = jnp.log(det)
+        rss = jnp.sum(weight * resid**2, axis=1)
+        dof = count - p
+        constant = (
+            -0.5 * dof * math.log(2.0 * math.pi)
+            - math.log(2.0)
+            + 0.5 * dof * math.log(2.0)
+            + gammaln(0.5 * dof)
+        )
+        log_l = constant - 0.5 * log_variance - 0.5 * log_det - 0.5 * dof * jnp.log(rss)
+        return logsumexp(log_l + jnp.asarray(self._log_weight))
+
+    def log_density(self, values):
+        import jax.numpy as jnp
+
+        total = jnp.asarray(0.0, dtype=jnp.float64)
+        for term in self._terms:
+            total = total + self._dataset_log_density(term, values)
+        return total
+
+    def suggest_initial_values(self, values):
+        """Profile ``Fs`` for the sampled-flux datasets at the fiducial model."""
+
+        suggestions = {}
+        for term in self._terms:
+            data = term.data
+            if data.name not in self.sampled_flux:
+                continue
+            magnification = np.asarray(
+                term.curve.magnification(data.time, values), dtype=float
+            )
+            error = np.asarray(data.normalized_flux_err, dtype=float)
+            design = np.column_stack((magnification, np.ones_like(magnification)))
+            coefficients, _residuals, rank, _singular = np.linalg.lstsq(
+                design / error[:, None], data.flux / error, rcond=None
+            )
+            if rank < 2 or not coefficients[0] > 0.0:
+                raise ValueError(
+                    f"cannot initialize Fs_{data.name}: the fiducial fit is "
+                    "rank deficient or has non-positive source flux"
+                )
+            suggestions[f"Fs_{data.name}"] = float(coefficients[0])
+        return suggestions
+
+
+__all__ = ["LightCurveLikelihood", "MarginalLightCurveLikelihood"]
