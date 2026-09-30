@@ -69,13 +69,13 @@ class ParameterizationConfig:
             raise ValueError(
                 "orbit_chart is only valid with orbit='velocity_stereographic'"
             )
-        if self.orbit in {"circular", "kepler"} and self.orbit_adapter is None:
+        if self.orbit in {"circular", "kepler", "q"} and self.orbit_adapter is None:
             raise ValueError(
                 f"orbit={self.orbit!r} requires an explicit orbit_adapter"
             )
-        if self.orbit not in {"circular", "kepler"} and self.orbit_adapter is not None:
+        if self.orbit not in {"circular", "kepler", "q"} and self.orbit_adapter is not None:
             raise ValueError(
-                "orbit_adapter is only valid with orbit='circular' or orbit='kepler'"
+                "orbit_adapter is only valid with orbit='circular', 'kepler' or 'q'"
             )
         if self.orbit_adapter is not None:
             kind = getattr(self.orbit_adapter, "kind", None)
@@ -910,11 +910,6 @@ def build_parameterization(
     """Build the concrete plan selected by moasarc's supported options."""
 
     parameters = tuple(parameters)
-    if config.orbit == "q":
-        raise NotImplementedError(
-            "the built-in circular-LOM q chart is the next migration slice; "
-            "use orbit='auto' or 'linear' for the current HMC core"
-        )
     orbit_chart = config.orbit_chart
     orbit_adapter = config.orbit_adapter
     names = [parameter.name for parameter in parameters]

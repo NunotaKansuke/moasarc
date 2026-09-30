@@ -147,7 +147,7 @@ def test_coordinate_order_can_be_explicitly_permuted():
     assert metadata["old_coordinate_order"][0] == "gamma2_over_gamma3"
 
 
-def test_parameterization_api_keeps_q_reserved_and_adds_velocity_chart():
+def test_parameterization_api_adds_velocity_chart():
     chart = _chart()
     parameters = tuple(
         SimpleNamespace(name=name, prior=moasarc.Flat())
@@ -166,7 +166,7 @@ def test_parameterization_api_keeps_q_reserved_and_adds_velocity_chart():
         [decoded[name] for name in chart.old_coordinate_order], expected
     )
     np.testing.assert_allclose(logdet, chart.log_abs_det_jacobian(jnp.asarray([0.4, -0.2, 0.7])))
-    with pytest.raises(NotImplementedError, match="q chart"):
+    with pytest.raises(ValueError, match="orbit_adapter"):
         build_parameterization(
             parameters,
             config=moasarc.ParameterizationConfig(orbit="q"),

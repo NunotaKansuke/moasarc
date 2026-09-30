@@ -308,7 +308,38 @@ class SoftLogUniform(Prior):
         return jnp.where(valid, -log_x + taper - self._log_norm, -jnp.inf)
 
 
+class SoftCeiling(Prior):
+    """Smooth one-sided upper taper ``log_sigmoid((ceiling - x) / width)``.
+
+    Close to zero well below ``ceiling`` and falling off linearly above it, so
+    HMC is deflected before a derived quantity (e.g. the source distance
+    ``DS``) reaches a region where a density backend loses support.  It is
+    deliberately unnormalized: a soft nudge for derived quantities, not a
+    proper prior.
+    """
+
+    optimizer_transform = "identity"
+
+    def __init__(self, ceiling, width):
+        self.ceiling, self.width = float(ceiling), float(width)
+        if not math.isfinite(self.ceiling) or not (self.width > 0.0):
+            raise ValueError("SoftCeiling needs a finite ceiling and width > 0")
+
+    def bounds(self):
+        return -math.inf, math.inf
+
+    def log_prob(self, value):
+        import jax.numpy as jnp
+
+        return float(self.jax_log_prob(jnp.asarray(float(value))))
+
+    def jax_log_prob(self, value):
+        import jax
+
+        return jax.nn.log_sigmoid((self.ceiling - value) / self.width)
+
+
 __all__ = [
     "Prior", "Flat", "LogFlat", "LogNormal", "HalfCauchy", "CmdFluxSupport",
-    "Uniform", "Normal", "LogUniform", "SoftLogUniform",
+    "Uniform", "Normal", "LogUniform", "SoftLogUniform", "SoftCeiling",
 ]

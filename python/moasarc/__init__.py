@@ -39,6 +39,10 @@ from .orbit import (
     velocity_to_stereographic,
 )
 from .orbit_physics import (
+    CircularGalacticPhysicalAdapter,
+    CircularQOrbitAdapterConfig,
+    CircularQOrbitPhysicalAdapter,
+    CircularQOrbitState,
     CircularOrbitAdapterConfig,
     CircularOrbitPhysicalAdapter,
     CircularOrbitState,
@@ -62,7 +66,7 @@ from .orbit_physics import (
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from ._preparation import PreparationReport
 from .stellar import StellarModel
-from .dist import CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftLogUniform, Uniform
+from .dist import CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftCeiling, SoftLogUniform, Uniform
 from .target import CompiledTarget, GradientCheck
 
 __all__ = [
@@ -70,6 +74,10 @@ __all__ = [
     "CmdFluxSupport",
     "ConditionalParallaxModel",
     "DSRawConfig",
+    "CircularGalacticPhysicalAdapter",
+    "CircularQOrbitAdapterConfig",
+    "CircularQOrbitPhysicalAdapter",
+    "CircularQOrbitState",
     "CircularOrbitAdapterConfig",
     "CircularOrbitPhysicalAdapter",
     "CircularOrbitState",
@@ -104,6 +112,7 @@ __all__ = [
     "LogNormal",
     "LogUniform",
     "SoftLogUniform",
+    "SoftCeiling",
     "MicrolensModel",
     "NativeM1Batch",
     "BayesModel",
