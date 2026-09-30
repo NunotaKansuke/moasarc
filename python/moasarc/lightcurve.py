@@ -470,6 +470,8 @@ class MarginalLightCurveLikelihood:
         """Profile ``Fs`` for the sampled-flux datasets at the fiducial model."""
 
         suggestions = {}
+        if self.flux_nodes is not None:
+            return suggestions
         for term in self._terms:
             data = term.data
             if data.name not in self.sampled_flux:
