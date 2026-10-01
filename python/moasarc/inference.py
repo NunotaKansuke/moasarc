@@ -421,7 +421,6 @@ class _Objective:
         self.target = target
         self.cache = {}
         self.nonfinite_evaluations = 0
-        self.last_value = math.nan
 
     def evaluate(self, position):
         position = np.asarray(position, dtype=float)
@@ -451,7 +450,6 @@ class _Objective:
         # Every visited point is kept: Pathfinder revisits the last
         # ``history_size`` path points for each candidate covariance.
         self.cache[key] = (float(objective), np.array(objective_gradient, copy=True))
-        self.last_value = -float(objective)
         return float(objective), objective_gradient
 
 
@@ -507,9 +505,10 @@ def _run_optimizer(
     def callback(position):
         trajectory.append(np.array(to_target(position), dtype=float, copy=True))
         if verbose:
+            value, gradient = objective.evaluate(trajectory[-1])
             _pathfinder_log(
                 f"L-BFGS iter {len(trajectory) - 1}/{config.maxiter} "
-                f"logp={objective.last_value:.4f} "
+                f"logp={-value:.4f} |grad|={np.linalg.norm(gradient):.3e} "
                 f"({time.perf_counter() - started:.0f}s)"
             )
 
@@ -527,6 +526,11 @@ def _run_optimizer(
             "maxls": config.maxls,
         },
     )
+    if verbose:
+        _pathfinder_log(
+            f"L-BFGS finished after {result.nit} iterations, "
+            f"{result.nfev} evaluations: {result.message}"
+        )
     final = np.asarray(to_target(result.x), dtype=float)
     if not np.array_equal(trajectory[-1], final):
         trajectory.append(np.array(final, copy=True))
