@@ -34,6 +34,10 @@ class ParameterizationConfig:
     ring-like parallax posterior.  ``orbit`` selects an orbit-coordinate
     family; ``velocity_stereographic`` is a reusable coordinate hook for the
     MB21333 chart and does not replace the existing ``q`` reservation.
+    ``timescale_invariants`` samples ``log tE``, ``tE*u0``, ``log(tE*rho)`` and
+    ``log(tE*q)`` in place of ``tE``, ``u0``, ``rho`` and ``q``; the physical
+    priors are still evaluated on the decoded values and the chart Jacobian is
+    included, so the target density is unchanged.
     """
 
     parallax: str = "auto"
@@ -41,8 +45,11 @@ class ParameterizationConfig:
     conditional_harmonics: int = 5
     orbit_chart: VelocityStereographicOrbitChart | None = None
     orbit_adapter: Any = None
+    timescale_invariants: bool = False
 
     def __post_init__(self):
+        if not isinstance(self.timescale_invariants, bool):
+            raise TypeError("timescale_invariants must be a bool")
         if self.parallax not in {"auto", "direct", "lb_logpolar", "lb_conditional"}:
             raise ValueError(
                 "parallax must be 'auto', 'direct', 'lb_logpolar', or "
@@ -219,6 +226,67 @@ class _LogBlock(_Block):
         result = super().metadata()
         result.update(center=self.center, scale=self.scale)
         return result
+
+
+class _TimescaleInvariantBlock(_Block):
+    """``log tE``, ``tE*u0``, ``log(tE*rho)``, ``log(tE*q)`` sampler chart.
+
+    ``u0``, ``rho`` and ``q`` degenerate with ``tE`` along the light-curve
+    valley, but their products with ``tE`` are well constrained.  With
+    ``a=log tE, b=tE*u0, c=log(tE*rho), d=log(tE*q)`` the decoded values are
+    ``tE=e^a, u0=b e^-a, rho=e^(c-a), q=e^(d-a)``.  The map is triangular, so
+    ``|d(tE,u0,rho,q)/d(a,b,c,d)| = rho*q`` and the density of the physical
+    priors transforms exactly (a flat ``u0`` prior becomes ``e^-a`` in ``b``).
+    The coordinates are unbounded; any box support of the physical priors acts
+    as a hard wall.  ``u0``, ``rho`` and ``q`` are optional members.
+    """
+
+    _LABELS = {
+        "tE": "z_log_tE",
+        "u0": "z_tE_u0",
+        "rho": "z_log_tE_rho",
+        "q": "z_log_tE_q",
+    }
+
+    def __init__(self, names):
+        names = tuple(names)
+        if not names or names[0] != "tE":
+            raise ValueError("timescale invariants require tE first")
+        self.names = names
+        self.coordinate_names = tuple(self._LABELS[name] for name in names)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        log_tE = coordinates[0]
+        values = {"tE": jnp.exp(log_tE)}
+        logdet = jnp.asarray(0.0, dtype=coordinates.dtype)
+        for position, name in enumerate(self.names[1:], start=1):
+            coordinate = coordinates[position]
+            if name == "u0":
+                values["u0"] = coordinate * jnp.exp(-log_tE)
+            else:
+                log_value = coordinate - log_tE
+                values[name] = jnp.exp(log_value)
+                logdet = logdet + log_value
+        return values, logdet
+
+    def encode(self, values):
+        tE = float(values["tE"])
+        if not math.isfinite(tE) or tE <= 0.0:
+            raise ValueError("initial tE must be finite and positive")
+        encoded = [math.log(tE)]
+        for name in self.names[1:]:
+            value = float(values[name])
+            if not math.isfinite(value):
+                raise ValueError(f"initial {name} must be finite")
+            if name == "u0":
+                encoded.append(tE * value)
+                continue
+            if value <= 0.0:
+                raise ValueError(f"initial {name} must be positive")
+            encoded.append(math.log(tE * value))
+        return np.asarray(encoded)
 
 
 class _SourceFluxRatioBlock(_Block):
@@ -1026,8 +1094,20 @@ def build_parameterization(
         if config.orbit == "circular" and not hasattr(orbit_adapter, "chart"):
             raise TypeError("circular orbit adapter must expose its velocity chart")
     chart_inserted = False
+    if config.timescale_invariants:
+        if "tE" not in names:
+            raise ValueError("timescale_invariants requires a tE parameter")
+        invariant_names = tuple(
+            name for name in ("tE", "u0", "rho", "q") if name in names
+        )
+    else:
+        invariant_names = ()
     for parameter in parameters:
         if parameter.name in skipped:
+            continue
+        if invariant_names and parameter.name == invariant_names[0]:
+            blocks.append(_TimescaleInvariantBlock(invariant_names))
+            skipped.update(invariant_names)
             continue
         if orbit_adapter is not None and parameter.name in adapter_raw_names:
             first_raw = orbit_adapter.sampler_coordinate_names[0]
@@ -1100,6 +1180,7 @@ def build_parameterization(
         conditional_harmonics=config.conditional_harmonics,
         orbit_chart=orbit_chart,
         orbit_adapter=orbit_adapter,
+        timescale_invariants=config.timescale_invariants,
     )
     return ParameterizationPlan(
         parameters,

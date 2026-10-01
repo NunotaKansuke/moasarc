@@ -416,6 +416,8 @@ class NUTSConfig:
     chain_method: str = "sequential"
     potential_evaluation: str = "callback"
     progress_log_path: str | Path | None = None
+    iteration_log_path: str | Path | None = None
+    iteration_log_every: int = 1
     progress_bar: bool = True
     parameterization: ParameterizationConfig = field(
         default_factory=ParameterizationConfig
@@ -463,6 +465,18 @@ class NUTSConfig:
             except TypeError as error:
                 raise TypeError("progress_log_path must be path-like") from error
             object.__setattr__(self, "progress_log_path", progress_log_path)
+        if self.iteration_log_path is not None:
+            try:
+                iteration_log_path = Path(self.iteration_log_path).expanduser()
+            except TypeError as error:
+                raise TypeError("iteration_log_path must be path-like") from error
+            object.__setattr__(self, "iteration_log_path", iteration_log_path)
+        if (
+            isinstance(self.iteration_log_every, bool)
+            or int(self.iteration_log_every) != self.iteration_log_every
+            or int(self.iteration_log_every) < 1
+        ):
+            raise ValueError("iteration_log_every must be a positive integer")
         if not 0.0 <= self.divergence_threshold < 1.0:
             raise ValueError("divergence_threshold must be in [0, 1)")
         if not 0.0 < self.retry_target_accept_step < 0.5:
@@ -589,6 +603,85 @@ class HMCResult:
             name: values.reshape((-1,) + values.shape[2:])
             for name, values in self.samples.items()
         }
+
+
+class _IterationLogger:
+    """Per-iteration NUTS diagnostics: physical parameters, step size, accept.
+
+    NumPyro calls the kernel's ``get_diagnostics_str`` once per iteration when
+    its progress bar is on.  The logger rides on that hook, so it needs no
+    extra potential evaluations; it only decodes the current position.
+    """
+
+    SUMMARY_EVERY = 25
+
+    def __init__(self, path, target, max_tree_depth, every=1):
+        self.path = Path(path).expanduser()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.target = target
+        self.max_steps = 2 ** int(max_tree_depth) - 1
+        self.every = int(every)
+        self.names = tuple(target.output_names)
+        self.calls = 0
+        self.window = []
+        self.divergences = 0
+        self._header_written = False
+
+    def _write(self, text):
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+
+    def __call__(self, state):
+        self.calls += 1
+        steps = int(state.num_steps)
+        diverging = bool(state.diverging)
+        saturated = steps >= self.max_steps
+        self.divergences += int(diverging)
+        self.window.append((saturated, diverging, float(state.accept_prob)))
+        iteration = int(state.i)
+        if not self._header_written:
+            self._write(
+                "# it steps depth sat div eps accept mean_accept potential | "
+                + " ".join(self.names)
+            )
+            self._header_written = True
+        if iteration % self.every == 0:
+            decoded = self.target.decode(np.asarray(state.z))
+            values = []
+            for name in self.names:
+                value = np.asarray(decoded[name])
+                values.append(
+                    f"{name}={float(value):.10g}" if value.ndim == 0
+                    else f"{name}=[array{value.shape}]"
+                )
+            depth = int(round(np.log2(steps + 1)))
+            self._write(
+                f"it={iteration} steps={steps} depth={depth} "
+                f"sat={int(saturated)} div={int(diverging)} "
+                f"eps={float(state.adapt_state.step_size):.4e} "
+                f"accept={float(state.accept_prob):.3f} "
+                f"mean_accept={float(state.mean_accept_prob):.3f} "
+                f"U={float(state.potential_energy):.6f} | " + " ".join(values)
+            )
+        if len(self.window) >= self.SUMMARY_EVERY:
+            saturated_fraction = np.mean([item[0] for item in self.window])
+            mean_accept = np.mean([item[2] for item in self.window])
+            self._write(
+                f"# SUMMARY it<={iteration} last{len(self.window)}: "
+                f"saturated={saturated_fraction:.2f} "
+                f"mean_accept={mean_accept:.3f} "
+                f"divergences_total={self.divergences}"
+            )
+            self.window = []
+
+
+def _logging_nuts(kernel_class, logger):
+    class _LoggingNUTS(kernel_class):
+        def get_diagnostics_str(self, state):
+            logger(state)
+            return super().get_diagnostics_str(state)
+
+    return _LoggingNUTS
 
 
 class _TeeStream:
@@ -801,7 +894,18 @@ class NUTS:
                     f"{inverse_mass_matrix.shape} != "
                     f"({target.dimension}, {target.dimension})"
                 )
-        kernel = NumPyroNUTS(
+        kernel_class = NumPyroNUTS
+        if self.config.iteration_log_path is not None:
+            kernel_class = _logging_nuts(
+                NumPyroNUTS,
+                _IterationLogger(
+                    self.config.iteration_log_path,
+                    target,
+                    self.config.max_tree_depth,
+                    every=self.config.iteration_log_every,
+                ),
+            )
+        kernel = kernel_class(
             potential_fn=(
                 target.callback_potential_fn
                 if self.config.potential_evaluation == "callback"
