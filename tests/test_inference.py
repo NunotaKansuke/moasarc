@@ -129,6 +129,24 @@ def test_single_pathfinder_returns_direct_gaussian_draws():
     np.testing.assert_array_equal(result.paths[0].start, target.initial_position)
 
 
+def test_pathfinder_verbose_reports_optimizer_and_elbo_progress(capsys):
+    model = _gaussian_model()
+    model.inference.pathfinder(
+        num_paths=1, num_draws=8, draws_per_path=8, num_elbo_draws=2,
+        maxiter=20, seed=3, verbose=True,
+    )
+    err = capsys.readouterr().err
+    assert "[pathfinder] L-BFGS iter 1/20 logp=" in err
+    assert "[pathfinder] ELBO point" in err
+    assert "[pathfinder] evaluating draw pool (8 draws)" in err
+
+
+def test_pathfinder_is_silent_by_default(capsys):
+    model = _gaussian_model()
+    model.inference.pathfinder(num_paths=1, num_draws=8, draws_per_path=8, maxiter=20, seed=3)
+    assert "[pathfinder]" not in capsys.readouterr().err
+
+
 def test_pathfinder_auto_uses_center_then_covariance_jitter():
     model = _gaussian_model()
     target = model.compile()

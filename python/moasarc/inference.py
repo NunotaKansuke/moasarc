@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 import math
+import sys
+import time
 from typing import Any
 
 import numpy as np
@@ -283,6 +285,7 @@ class PathfinderConfig:
     x64: bool = True
     initial_covariance: Any = None
     start_strategy: str = "auto"
+    verbose: bool = False
 
     def __post_init__(self):
         for name in (
@@ -418,6 +421,7 @@ class _Objective:
         self.target = target
         self.cache = {}
         self.nonfinite_evaluations = 0
+        self.last_value = math.nan
 
     def evaluate(self, position):
         position = np.asarray(position, dtype=float)
@@ -447,6 +451,7 @@ class _Objective:
         # Every visited point is kept: Pathfinder revisits the last
         # ``history_size`` path points for each candidate covariance.
         self.cache[key] = (float(objective), np.array(objective_gradient, copy=True))
+        self.last_value = -float(objective)
         return float(objective), objective_gradient
 
 
@@ -457,6 +462,7 @@ def _run_optimizer(
     *,
     initial_covariance=None,
     reference_position=None,
+    verbose=False,
 ):
     from scipy.optimize import minimize
     from copy import copy as shallow_copy
@@ -496,8 +502,16 @@ def _run_optimizer(
             value, gradient = objective.evaluate(to_target(position))
             return value, chol.T @ gradient
 
+    started = time.perf_counter()
+
     def callback(position):
         trajectory.append(np.array(to_target(position), dtype=float, copy=True))
+        if verbose:
+            _pathfinder_log(
+                f"L-BFGS iter {len(trajectory) - 1}/{config.maxiter} "
+                f"logp={objective.last_value:.4f} "
+                f"({time.perf_counter() - started:.0f}s)"
+            )
 
     result = minimize(
         optimizer_objective,
@@ -693,6 +707,10 @@ def _normal_logpdf(draws, mean, covariance):
     quadratic = np.sum(standardized**2, axis=0)
     logdet = 2.0 * np.sum(np.log(np.diag(chol)))
     return -0.5 * (mean.size * np.log(2.0 * np.pi) + logdet + quadratic)
+
+
+def _pathfinder_log(message):
+    print(f"[pathfinder] {message}", file=sys.stderr, flush=True)
 
 
 def _draw_normal(rng, mean, covariance, count):
@@ -1062,6 +1080,7 @@ class Inference:
                 optimize_config,
                 initial_covariance=covariance_seed,
                 reference_position=center,
+                verbose=config.verbose,
             )
             points = optimization.trajectory
             objective = _Objective(target)
@@ -1092,6 +1111,11 @@ class Inference:
                 # outside their finite-support region.
                 mean = np.array(point, copy=True)
                 draws = _draw_normal(rng, mean, covariance, config.num_elbo_draws)
+                if config.verbose:
+                    _pathfinder_log(
+                        f"ELBO point {iteration + 1}/{points.shape[0]} "
+                        f"({config.num_elbo_draws} draws)"
+                    )
                 log_p = _target_log_density(target, draws)
                 log_q = _normal_logpdf(draws, mean, covariance)
                 finite = np.isfinite(log_p) & np.isfinite(log_q)
@@ -1131,6 +1155,8 @@ class Inference:
             )
 
         pool = np.concatenate([path.sampler_draws for path in paths], axis=0)
+        if config.verbose:
+            _pathfinder_log(f"evaluating draw pool ({len(pool)} draws)")
         log_p_pool = _target_log_density(target, pool)
         mixture_terms = np.stack(
             [_normal_logpdf(pool, path.mean, path.covariance) for path in paths],
@@ -1282,9 +1308,16 @@ class Inference:
                     # target-reuse path look like a reparameterization request.
                     pathfinder_options = {}
                 pathfinder_options.update(initializer_options)
-                initialized = self.pathfinder(
-                    **pathfinder_options,
-                )
+                from .hmc import _progress_log
+
+                # Pathfinder can take as long as the warmup for a slow engine,
+                # so report it through the same log as the NUTS progress bar.
+                if pathfinder_options.get("config") is None:
+                    pathfinder_options.setdefault("verbose", True)
+                with _progress_log(nuts_config.progress_log_path):
+                    initialized = self.pathfinder(
+                        **pathfinder_options,
+                    )
             else:
                 raise ValueError("init must be 'optimize', 'pathfinder', or a result")
         elif isinstance(init, (OptimizationResult, PathfinderResult)):
