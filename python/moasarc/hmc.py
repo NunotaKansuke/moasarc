@@ -480,12 +480,12 @@ class NUTSConfig:
             or int(self.iteration_log_every) < 1
         ):
             raise ValueError("iteration_log_every must be a positive integer")
-        if self.multi_step is not None and (
+        if self.multi_step is not None and self.multi_step != "auto" and (
             isinstance(self.multi_step, bool)
             or int(self.multi_step) != self.multi_step
             or int(self.multi_step) < 2
         ):
-            raise ValueError("multi_step must be an integer >= 2 or None")
+            raise ValueError("multi_step must be an integer >= 2, 'auto' or None")
         if not 0.0 <= self.divergence_threshold < 1.0:
             raise ValueError("divergence_threshold must be in [0, 1)")
         if not 0.0 < self.retry_target_accept_step < 0.5:
@@ -1007,9 +1007,27 @@ class NUTS:
                 file=sys.stderr,
                 flush=True,
             )
-            with _multi_step_integrator(
-                target, self.config.multi_step, self.config.multi_step_slow_terms
-            ):
+            substeps = self.config.multi_step
+            slow_terms = self.config.multi_step_slow_terms
+            plan = None
+            if substeps == "auto":
+                from .multistep import plan_multi_step
+
+                plan = plan_multi_step(
+                    target,
+                    inverse_mass_matrix,
+                    position=check_position,
+                )
+                print(
+                    f"[moasarc] multi-step plan: substeps={plan.substeps} "
+                    f"slow={list(plan.slow_terms)} "
+                    f"reference_step={plan.step_reference:.3g}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                substeps = plan.substeps if plan.substeps > 1 else None
+                slow_terms = plan.slow_terms
+            with _multi_step_integrator(target, substeps, slow_terms):
                 mcmc.run(
                     jax.random.PRNGKey(int(seed)),
                     init_params=initial,
@@ -1024,6 +1042,8 @@ class NUTS:
         adaptation = _adaptation_snapshot(mcmc)
         if initial_metric is not None:
             adaptation["initial_metric"] = initial_metric
+        if plan is not None:
+            adaptation["multi_step_plan"] = plan.metadata()
         diagnostics = _diagnostics(physical, extra)
         diagnostics["potential_evaluation"] = self.config.potential_evaluation
         return HMCAttempt(

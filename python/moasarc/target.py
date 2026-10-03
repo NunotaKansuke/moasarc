@@ -374,18 +374,32 @@ class CompiledTarget:
 
         import jax
 
-        slow = frozenset(slow_labels)
-        fast = jax.jit(self._build_log_density(skip_labels=slow))
-        return lambda position: -fast(position)
+        return self.build_group_potential(
+            lambda label: label not in frozenset(slow_labels)
+        )
 
-    def _build_log_density(self, skip_labels=frozenset()):
+    def build_group_potential(self, keep):
+        """Pure-JAX potential of the priors/chart plus the terms with ``keep(label)``."""
+
+        import jax
+
+        group = jax.jit(self._build_log_density(keep=keep))
+        return lambda position: -group(position)
+
+    @property
+    def term_labels(self):
+        return tuple(label for _priority, label, _term in self._terms)
+
+    def _build_log_density(self, keep=None):
         import jax
         import jax.numpy as jnp
 
         parameters = self._parameters
         fixed = self._fixed
         guards = self._guards
-        terms = tuple(item for item in self._terms if item[1] not in skip_labels)
+        terms = tuple(
+            item for item in self._terms if keep is None or keep(item[1])
+        )
         parameterization = self.parameterization
 
         def evaluate_terms(values, base):

@@ -363,3 +363,30 @@ def test_multi_step_integrator_keeps_the_exact_posterior():
 def test_multi_step_validation():
     with pytest.raises(ValueError, match="multi_step"):
         moasarc.hmc.NUTSConfig(multi_step=1)
+
+
+def test_multi_step_auto_plan_is_measured_and_keeps_the_posterior():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 0.05))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 0.1) / 0.3) ** 2
+
+    result = model.nuts(
+        init_param={"x": 0.0},
+        num_warmup=200,
+        num_samples=400,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        multi_step="auto",
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    plan = result.attempts[-1].adaptation["multi_step_plan"]
+    assert plan["substeps"] >= 1
+    assert {item["slow_terms"][0] if item["slow_terms"] else None
+            for item in plan["candidates"]} >= {None, "likelihood"}
+    x = np.asarray(result.samples["x"]).ravel()
+    assert abs(x.mean() - 0.0027) < 0.01
+    assert result.divergences == 0
