@@ -363,14 +363,29 @@ class CompiledTarget:
 
         return decode
 
-    def _build_log_density(self):
+    def build_fast_potential(self, slow_labels=("light_curve_likelihood",)):
+        """Pure-JAX potential of every term except the ``slow_labels`` terms.
+
+        Together with the slow terms this is the exact target, so a
+        multiple-time-step integrator that evaluates the two force groups at
+        different rates still samples the true posterior; it only changes
+        how the trajectory is discretized.
+        """
+
+        import jax
+
+        slow = frozenset(slow_labels)
+        fast = jax.jit(self._build_log_density(skip_labels=slow))
+        return lambda position: -fast(position)
+
+    def _build_log_density(self, skip_labels=frozenset()):
         import jax
         import jax.numpy as jnp
 
         parameters = self._parameters
         fixed = self._fixed
         guards = self._guards
-        terms = self._terms
+        terms = tuple(item for item in self._terms if item[1] not in skip_labels)
         parameterization = self.parameterization
 
         def evaluate_terms(values, base):

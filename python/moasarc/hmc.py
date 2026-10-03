@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from collections.abc import Mapping
 import math
 from pathlib import Path
+import contextlib
 import sys
 from typing import Any
 
@@ -432,6 +433,8 @@ class NUTSConfig:
     inverse_mass_matrix: np.ndarray | None = None
     fisher_metric: FisherMetricConfig | None = None
     adapt_mass_matrix: bool = True
+    multi_step: int | None = None
+    multi_step_slow_terms: tuple = ("light_curve_likelihood",)
 
     def __post_init__(self):
         for name in ("num_warmup", "num_samples", "num_chains"):
@@ -477,6 +480,12 @@ class NUTSConfig:
             or int(self.iteration_log_every) < 1
         ):
             raise ValueError("iteration_log_every must be a positive integer")
+        if self.multi_step is not None and (
+            isinstance(self.multi_step, bool)
+            or int(self.multi_step) != self.multi_step
+            or int(self.multi_step) < 2
+        ):
+            raise ValueError("multi_step must be an integer >= 2 or None")
         if not 0.0 <= self.divergence_threshold < 1.0:
             raise ValueError("divergence_threshold must be in [0, 1)")
         if not 0.0 < self.retry_target_accept_step < 0.5:
@@ -628,8 +637,14 @@ class _IterationLogger:
         self._header_written = False
 
     def _write(self, text):
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(text + "\n")
+        # A full disk must not kill a long run; the log is only diagnostics.
+        try:
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+        except OSError as error:
+            if not getattr(self, "_write_failed", False):
+                self._write_failed = True
+                print(f"[moasarc] iteration log write failed: {error}", file=sys.stderr, flush=True)
 
     def __call__(self, state):
         self.calls += 1
@@ -673,6 +688,65 @@ class _IterationLogger:
                 f"divergences_total={self.divergences}"
             )
             self.window = []
+
+
+@contextlib.contextmanager
+def _multi_step_integrator(target, substeps, slow_terms):
+    """Temporarily swap NumPyro's leapfrog for a nested (RESPA) leapfrog.
+
+    The force is split exactly as ``-grad U = -grad U_slow - grad U_fast``.
+    ``U_slow`` (the photometric likelihood: expensive and smooth) is applied
+    once per outer step; ``U_fast`` (priors, chart Jacobian, Galactic flow:
+    cheap but stiff) is integrated with ``substeps`` inner leapfrog steps.
+    The map is symplectic and reversible and the Hamiltonian is the true one,
+    so NUTS targets the identical posterior; only the discretization changes.
+    """
+
+    if substeps is None:
+        yield
+        return
+    import jax
+    import jax.numpy as jnp
+    import numpyro.infer.hmc as numpyro_hmc
+    from numpyro.infer.hmc_util import IntegratorState, _kinetic_grad
+
+    fast_potential = target.build_fast_potential(slow_terms)
+    fast_grad = jax.grad(fast_potential)
+    m = int(substeps)
+
+    def velocity_verlet(potential_fn, kinetic_fn, forward_mode_differentiation=False):
+        def init_fn(z, r, potential_energy=None, z_grad=None):
+            if potential_energy is None or z_grad is None:
+                potential_energy, z_grad = jax.value_and_grad(potential_fn)(z)
+            return IntegratorState(z, r, potential_energy, z_grad)
+
+        def update_fn(step_size, inverse_mass_matrix, state):
+            z, r, _, z_grad = state
+            inner = step_size / m
+            g_fast = fast_grad(z)
+            r = r - 0.5 * step_size * (z_grad - g_fast)
+
+            def body(carry, _):
+                z, r, g = carry
+                r = r - 0.5 * inner * g
+                z = z + inner * _kinetic_grad(kinetic_fn, inverse_mass_matrix, r)
+                g = fast_grad(z)
+                r = r - 0.5 * inner * g
+                return (z, r, g), None
+
+            (z, r, g_fast), _ = jax.lax.scan(body, (z, r, g_fast), None, length=m)
+            potential_energy, z_grad = jax.value_and_grad(potential_fn)(z)
+            r = r - 0.5 * step_size * (z_grad - g_fast)
+            return IntegratorState(z, r, potential_energy, z_grad)
+
+        return init_fn, update_fn
+
+    original = numpyro_hmc.velocity_verlet
+    numpyro_hmc.velocity_verlet = velocity_verlet
+    try:
+        yield
+    finally:
+        numpyro_hmc.velocity_verlet = original
 
 
 def _logging_nuts(kernel_class, logger):
@@ -933,11 +1007,14 @@ class NUTS:
                 file=sys.stderr,
                 flush=True,
             )
-            mcmc.run(
-                jax.random.PRNGKey(int(seed)),
-                init_params=initial,
-                extra_fields=("diverging", "num_steps", "accept_prob"),
-            )
+            with _multi_step_integrator(
+                target, self.config.multi_step, self.config.multi_step_slow_terms
+            ):
+                mcmc.run(
+                    jax.random.PRNGKey(int(seed)),
+                    init_params=initial,
+                    extra_fields=("diverging", "num_steps", "accept_prob"),
+                )
         positions = np.asarray(mcmc.get_samples(group_by_chain=True))
         physical = target.decode_samples(positions)
         extra = {

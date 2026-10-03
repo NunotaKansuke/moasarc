@@ -331,3 +331,35 @@ def test_numpyro_progress_is_tee_logged(tmp_path):
     )
     assert result.diagnostics["potential_evaluation"] == "callback"
     assert "[moasarc] role=production" in progress_log.read_text()
+
+
+def test_multi_step_integrator_keeps_the_exact_posterior():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 0.05))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 0.1) / 0.3) ** 2
+
+    result = model.nuts(
+        init_param={"x": 0.0},
+        num_warmup=300,
+        num_samples=600,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        multi_step=8,
+        multi_step_slow_terms=("likelihood",),
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    x = np.asarray(result.samples["x"]).ravel()
+    precision = 1 / 0.05**2 + 1 / 0.3**2
+    mean = (0.1 / 0.3**2) / precision
+    assert abs(x.mean() - mean) < 0.01
+    assert abs(x.std() / precision**-0.5 - 1.0) < 0.2
+    assert result.divergences == 0
+
+
+def test_multi_step_validation():
+    with pytest.raises(ValueError, match="multi_step"):
+        moasarc.hmc.NUTSConfig(multi_step=1)
