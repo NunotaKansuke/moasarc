@@ -5,6 +5,24 @@ parameters, priors, observations, and differentiable model terms.  moasarc
 chooses supported sampler coordinates, includes their exact Jacobians, and
 runs NumPyro NUTS.
 
+The current JAX implementation lives in `python/moasarc` on `main`. The
+[C++ implementation](https://github.com/NunotaKansuke/pure_cpp) uses its own
+sampler and can build the same LCBININT sources. For a shared local build,
+enable `LCBININT_BUILD_PYTHON` and `LCBININT_ENABLE_JAX_FFI` in the LCBININT
+checkout. The experiment batch ABI tested with both implementations comes from
+`experiment/algebraic_boundary` at `eaace99a`. It supports per-epoch separation,
+uniform or linear limb darkening, and a fixed point/finite mask. It returns
+convergence and support flags. Numerical gradient-error estimates are unavailable
+on this ABI. The older integration ABI remains supported.
+
+Two self-contained packages retain the other model conventions and their history:
+
+- [Kepler/GP oracle](compat/kepler-oracle/README.md), used by the historical C++ regression fixtures.
+- [LAPS/PSK](compat/laps-hybrid/README.md), with its own build and sampling entry points.
+
+Run each compatibility package from its directory with its own Python path.
+All three distributions provide the same Python import name, `moasarc`.
+
 The project is being rebuilt around one rule: sampler parameterization is a
 property of the model implementation, not an arbitrary callback in user code.
 

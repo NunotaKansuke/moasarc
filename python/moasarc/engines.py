@@ -225,7 +225,25 @@ def _runtime_provenance(module, *, source_module=None):
     module_path = Path(module.__file__).resolve()
     commit = "unavailable"
     source_path = Path((source_module or module).__file__).resolve()
-    for parent in (source_path.parent, *source_path.parents):
+    # A CMake build may live in the caller's repository. Resolve the
+    # dependency source before looking up a Git commit in that case.
+    for parent in source_path.parents:
+        cache = parent / "CMakeCache.txt"
+        if cache.is_file():
+            for line in cache.read_text(errors="replace").splitlines():
+                if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="):
+                    source_path = Path(line.partition("=")[2]) / "CMakeLists.txt"
+                    break
+            break
+        if (parent / ".git").exists():
+            break
+    for parent in source_path.parents:
+        upstream = parent / "UPSTREAM_COMMIT"
+        if upstream.is_file():
+            revision = upstream.read_text().strip()
+            if len(revision) == 40 and all(c in "0123456789abcdef" for c in revision):
+                commit = revision
+                break
         if (parent / ".git").exists():
             try:
                 completed = subprocess.run(["git", "-C", str(parent), "rev-parse", "HEAD"], capture_output=True, text=True)
@@ -301,19 +319,29 @@ def _resolve_plan(engine, prototype):
             "engine-m1-explicit", "engine-m1-tight-reference-v1", "algebraic-critical-events-v2"
         }:
             raise ValueError(f"unsupported lcbinint refinement policy {prototype.refinement_policy_id!r}")
-        critical_events_enabled = getattr(
-            native_module._jax_ir,
-            "algebraic_critical_events_enabled",
-            lambda: False,
-        )()
-        if not critical_events_enabled and not any(
-            float(value) != 0.0 for value in prototype.fixed_limb_darkening
-        ):
-            raise RuntimeError(
-                "lcbinint uniform-source M1 requires a build with certified "
-                "critical events enabled"
-            )
-        integrator, native_policy = "lcbinint-algebraic-critical-events-v2", "algebraic-critical-events-v2"
+        from lcbinint_jax import cpp_backend
+        if hasattr(cpp_backend, "binary_algebraic_boundary_batch_value_jacobian_ffi"):
+            critical_events_enabled = getattr(
+                native_module._jax_ir,
+                "algebraic_critical_events_enabled",
+                lambda: False,
+            )()
+            if not critical_events_enabled and not any(
+                float(value) != 0.0 for value in prototype.fixed_limb_darkening
+            ):
+                raise RuntimeError(
+                    "lcbinint uniform-source M1 requires a build with certified "
+                    "critical events enabled"
+                )
+            integrator, native_policy = "lcbinint-algebraic-critical-events-v2", "algebraic-critical-events-v2"
+        elif getattr(cpp_backend, "cpp_algebraic_boundary_batch_ffi_available", lambda: False)():
+            if prototype.refinement_policy_id == "algebraic-critical-events-v2":
+                raise ValueError("the requested critical-event policy requires the integration ABI")
+            if prototype.fixed_limb_darkening[1] != 0.0:
+                raise ValueError("LCBININT experiment supports uniform or linear limb darkening")
+            integrator = native_policy = "lcbinint-algebraic-batch-v2"
+        else:
+            raise RuntimeError("LCBININT needs a CPU build with LCBININT_ENABLE_JAX_FFI=ON")
     else:
         raise ValueError("engine must be 'vbm' or 'lcbinint'")
     return replace(prototype, engine_id=engine, integrator_id=integrator,
@@ -639,6 +667,58 @@ def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
     )
 
 
+def _lcbinint_experiment_geometry(geometry, plan, *, jacobian):
+    """Adapt the experiment CPU ABI: native columns are x, y, s, q, rho."""
+    import jax.numpy as jnp
+    from lcbinint_jax import cpp_backend as backend
+
+    x, y, rho, q, separation = geometry
+    mask = plan.finite_mask
+    if isinstance(mask, str):
+        finite = np.full(x.shape, mask != "all_false")
+    else:
+        finite = np.asarray(mask, dtype=bool)
+    value = jnp.zeros_like(x)
+    gradient = jnp.full((x.size, 5), jnp.nan)
+    status = jnp.zeros(x.shape, dtype=jnp.int32)
+    method = jnp.full(x.shape, _UNAVAILABLE, dtype=jnp.int32)
+    backend._register_algebraic_boundary_batch_ffi()
+    target = (backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_JACOBIAN_TARGET if jacobian
+              else backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_TARGET)
+    for use_radius in (False, True):
+        indices = np.flatnonzero(finite == use_radius)
+        if not indices.size:
+            continue
+        # The native ABI takes one radius per call and permits s(t).
+        idx = slice(None) if indices.size == x.size else indices
+        result = backend._algebraic_boundary_batch_call(
+            target, -x[idx], -y[idx], jnp.broadcast_to(separation, x.shape)[idx],
+            1.0 / q, rho if use_radius else jnp.zeros_like(rho),
+            *plan.fixed_limb_darkening, plan.value_atol, plan.value_rtol,
+            include_jacobian=jacobian,
+        )
+        magnification, converged, certified, integrated = result[:4]
+        valid = converged & (~integrated | certified) & jnp.isfinite(magnification)
+        status = status.at[idx].set(jnp.where(valid, _STATUS_CODES["GRAD_UNCERTIFIED"],
+                                               _STATUS_CODES["VALUE_UNCERTIFIED"]))
+        value = value.at[idx].set(magnification)
+        # The ABI does not distinguish point and multipole approximations.
+        method = method.at[idx].set(jnp.where(integrated, 2, _UNAVAILABLE) if use_radius else 1)
+        if jacobian:
+            dx, dy, ds, dq, drho = result[4].T
+            gradient = gradient.at[idx].set(jnp.stack(
+                (-dx, -dy, drho if use_radius else jnp.zeros_like(drho), -dq / q**2, ds), axis=1
+            ))
+    if plan.strict:
+        value = jnp.where(status == 0, value, jnp.nan)
+        gradient = jnp.where(status[:, None] == 0, gradient, jnp.nan)
+    error = jnp.full_like(x, jnp.nan)
+    unavailable = jnp.full(x.shape, _UNAVAILABLE, dtype=jnp.int32)
+    fallback = jnp.zeros_like(x, dtype=bool)
+    return (value, error, error, status, method, unavailable, unavailable,
+            unavailable, fallback, gradient)
+
+
 class NativeM1Batch:
     """Adapter-owned public-to-native pack/scatter boundary for M1."""
     @staticmethod
@@ -707,19 +787,24 @@ class NativeM1Batch:
             integrator, point_method, finite_method = plan.integrator_id, 0, 1
         elif engine == "lcbinint":
             from lcbinint_jax import cpp_backend
-            native = (cpp_backend.binary_algebraic_boundary_batch_value_jacobian_ffi if jacobian
-                      else cpp_backend.binary_algebraic_boundary_batch_ffi)
-            # lcbinint algebraic geometry is (-x, -y, 1/q), unlike the public VBM frame.
-            output = native(-x, -y, separation, rho, 1.0 / q, finite_mask=mask,
-                            limb_c=plan.fixed_limb_darkening[0], limb_d=plan.fixed_limb_darkening[1],
-                            value_atol=plan.value_atol, value_rtol=plan.value_rtol,
-                            gradient_atol=plan.gradient_atol, strict=plan.strict,
-                            refinement_policy_id=plan.native_refinement_policy_id, fallback_policy_id="none")
-            A, ve, ge, status, method, refinement, roots, lens, fallback, J = output
-            if not jacobian: J = jnp.full((times.size, 5), jnp.nan)
-            # Scatter native [-x,-y,rho,1/q,s] Jacobian back to public geom.
-            if jacobian:
-                J = J.at[:, 0].set(-J[:, 0]).at[:, 1].set(-J[:, 1]).at[:, 3].set(-J[:, 3] / (q * q))
+            if plan.integrator_id == "lcbinint-algebraic-batch-v2":
+                A, ve, ge, status, method, refinement, roots, lens, fallback, J = (
+                    _lcbinint_experiment_geometry(geometry, plan, jacobian=jacobian)
+                )
+            else:
+                native = (cpp_backend.binary_algebraic_boundary_batch_value_jacobian_ffi if jacobian
+                          else cpp_backend.binary_algebraic_boundary_batch_ffi)
+                # lcbinint algebraic geometry is (-x, -y, 1/q), unlike the public VBM frame.
+                output = native(-x, -y, separation, rho, 1.0 / q, finite_mask=mask,
+                                limb_c=plan.fixed_limb_darkening[0], limb_d=plan.fixed_limb_darkening[1],
+                                value_atol=plan.value_atol, value_rtol=plan.value_rtol,
+                                gradient_atol=plan.gradient_atol, strict=plan.strict,
+                                refinement_policy_id=plan.native_refinement_policy_id, fallback_policy_id="none")
+                A, ve, ge, status, method, refinement, roots, lens, fallback, J = output
+                if not jacobian: J = jnp.full((times.size, 5), jnp.nan)
+                # Scatter native [-x,-y,rho,1/q,s] Jacobian back to public geom.
+                if jacobian:
+                    J = J.at[:, 0].set(-J[:, 0]).at[:, 1].set(-J[:, 1]).at[:, 3].set(-J[:, 3] / (q * q))
             integrator, point_method, finite_method = plan.integrator_id, 1, 2
         else:
             raise ValueError("engine must be 'vbm' or 'lcbinint'")
@@ -731,7 +816,7 @@ class NativeM1Batch:
         if not _is_tracer(lens) and np.any(np.asarray(lens) != _UNAVAILABLE): available.append("lens_evaluation_count")
         metadata = {"engine_id": engine, "integrator_id": integrator, "engine_commit": plan.engine_commit,
                     "strict": plan.strict, "warn_on_uncertified": plan.warn_on_uncertified,
-                    "source_commit": plan.engine_commit, "native_build_id": plan.native_build_id, "native_sha256": plan.native_sha256, "abi_version": "m1-native-f64-v1",
+                    "source_commit": plan.engine_commit, "native_build_id": plan.native_build_id, "native_sha256": plan.native_sha256, "abi_version": (plan.integrator_id if plan.integrator_id == "lcbinint-algebraic-batch-v2" else "m1-native-f64-v1"),
                     "plan_hash": plan.plan_hash(), "dtype": "float64",
                     "refinement_policy_id": plan.refinement_policy_id,
                     "native_refinement_policy_id": plan.native_refinement_policy_id,
@@ -740,7 +825,8 @@ class NativeM1Batch:
                     "status_codes": _STATUS_CODES, "point_method_code": point_method,
                     "finite_method_code": finite_method, "unavailable_integer_sentinel": int(_UNAVAILABLE),
                     "available_diagnostic_fields": available + ["value_error", "gradient_error"],
-                    "available_error_fields": ["value_error", "gradient_error"]}
+                    "available_error_fields": ([] if plan.integrator_id == "lcbinint-algebraic-batch-v2"
+                                               else ["value_error", "gradient_error"])}
         if plan.warn_on_uncertified:
             if _is_tracer(status):
                 import jax
@@ -801,6 +887,7 @@ class _CompiledM1Curve:
         return value_target(jnp.asarray(times,dtype=jnp.float64), *_physical_array(self.physical))
     def metadata(self):
         abi_version = (
+            self.plan.integrator_id if self.plan.integrator_id == "lcbinint-algebraic-batch-v2" else
             "m1-linear-limb-f64-v3"
             if any(float(value) != 0.0 for value in self.plan.fixed_limb_darkening)
             else "m1-public-f64-v1"
@@ -852,6 +939,10 @@ class _CompiledM1Curve:
         elif self.engine == "vbm" and not _vbm_native_contract_available():
             forward_name = "autodiff_vbm_batch_f64_v1"
             jacobian_name = "autodiff_vbm_batch_jacobian_f64_v1"
+        elif self.plan.integrator_id == "lcbinint-algebraic-batch-v2":
+            from lcbinint_jax import cpp_backend
+            forward_name = cpp_backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_TARGET
+            jacobian_name = cpp_backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_JACOBIAN_TARGET
         else:
             deep = self.plan.native_refinement_policy_id == "vbm-caustic-absolute-gradient-v2"
             forward_name = (("autodiff_vbm_contract_forward_deep_policy_f64_v1" if deep
@@ -1244,6 +1335,7 @@ class _BatchCurve:
             self.name == "lcbinint"
             and plan.fixed_limb_darkening == (0.0, 0.0)
             and finite_source_requested
+            and plan.integrator_id != "lcbinint-algebraic-batch-v2"
             # The existing prepared trajectory route already owns dynamic
             # separation, and its route decisions are part of the higher-order
             # geometry contract.  Keep the ordinary finite-source rescue on
@@ -1261,6 +1353,7 @@ class _BatchCurve:
             self.name == "lcbinint"
             and any(float(value) != 0.0 for value in plan.fixed_limb_darkening)
             and finite_source_requested
+            and plan.integrator_id != "lcbinint-algebraic-batch-v2"
             and self._preparation_policy != "prepared"
         )
         self._ordinary_lcbinint_pipeline = bool(
@@ -1487,6 +1580,12 @@ class _BatchCurve:
             and not self._requires_finite_route_plan
             and not force
         ):
+            return self._preparation_report
+        if self._plan.integrator_id == "lcbinint-algebraic-batch-v2":
+            self._preparation_report = no_op_report(
+                self.name, self._preparation_policy, status="jit_only",
+                reason="the experiment ABI routes epochs within each native batch",
+            )
             return self._preparation_report
         if times is None:
             times = self.geometry.times
@@ -1792,6 +1891,7 @@ class _BatchCurve:
             "prepared" if self._preparation_policy == "prepared" else "batch"
         )
         abi_version = (
+            self._plan.integrator_id if self._plan.integrator_id == "lcbinint-algebraic-batch-v2" else
             "m1-linear-limb-f64-v3"
             if self._vbm_limb_darkening
             else "m1-public-f64-v1"

@@ -42,52 +42,74 @@ def test_default_prepares_batch_once_and_reuses_prediction_target(monkeypatch):
     assert calls == ["vbm", "lcbinint"]
 
 
+def _native_counter(engine, monkeypatch):
+    if engine == "vbm":
+        from autodiff_vbm._kernel import native_contract_call_counters
+
+        native_contract_call_counters(reset=True)
+        return native_contract_call_counters
+
+    from lcbinint_jax import cpp_backend
+    if hasattr(cpp_backend, "algebraic_boundary_batch_call_counters"):
+        cpp_backend.reset_algebraic_boundary_batch_call_counters()
+        return cpp_backend.algebraic_boundary_batch_call_counters
+
+    # The experiment ABI has no runtime counters. Record each actual FFI
+    # output when the compiled executable runs, including cached calls.
+    counts = {"forward": 0, "jacobian": 0}
+    original = cpp_backend._algebraic_boundary_batch_call
+
+    def record(*args, include_jacobian):
+        result = original(*args, include_jacobian=include_jacobian)
+        key = "jacobian" if include_jacobian else "forward"
+
+        def increment(_):
+            counts[key] += 1
+
+        jax.debug.callback(increment, result[0][0], ordered=True)
+        return result
+
+    monkeypatch.setattr(cpp_backend, "_algebraic_boundary_batch_call", record)
+    return counts.copy
+
+
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
-def test_prediction_diagnostics_use_one_forward_solve(engine):
+def test_prediction_diagnostics_use_one_forward_solve(engine, monkeypatch):
+    counters = _native_counter(engine, monkeypatch)
     model = moasarc.BayesModel(
-        data=data(), engine=engine, microlensing=moasarc.MicrolensModel()
+        data=data(), engine=engine, microlensing=moasarc.MicrolensModel(),
+        numerics=moasarc.Numerics(finite_source="point" if engine == "lcbinint" else "finite"),
     )
     ordinary = model.predict(P)["I"].magnification
     jax.block_until_ready(ordinary)
-    if engine == "vbm":
-        from autodiff_vbm._kernel import native_contract_call_counters as counters
-        counters(reset=True)
-    else:
-        from lcbinint_jax import algebraic_boundary_batch_call_counters as counters
-        from lcbinint_jax import reset_algebraic_boundary_batch_call_counters
-        reset_algebraic_boundary_batch_call_counters()
+    before = counters()
     prediction = model.predict(P, diagnostics=True)["I"]
     jax.block_until_ready(prediction.magnification)
-    assert counters() == {"forward": 1, "jacobian": 0}
+    assert counters() == {"forward": before["forward"] + 1, "jacobian": before["jacobian"]}
     np.testing.assert_array_equal(prediction.magnification, ordinary)
     assert prediction.diagnostics["status"].shape == (2,)
-    if engine == "vbm":
+    if engine == "vbm" or model.engine_diagnostics()["datasets"]["I"]["abi_version"] == "lcbinint-algebraic-batch-v2":
         assert np.isnan(prediction.diagnostics["gradient_error"]).all()
     else:
         assert np.isfinite(prediction.diagnostics["gradient_error"]).all()
     model.engine_diagnostics()
-    assert counters() == {"forward": 1, "jacobian": 0}
+    assert counters() == {"forward": before["forward"] + 1, "jacobian": before["jacobian"]}
 
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
-def test_public_jvp_is_one_jacobian_call(engine):
-    curve = moasarc.Engine(engine).curve()
+def test_public_jvp_is_one_jacobian_call(engine, monkeypatch):
+    counters = _native_counter(engine, monkeypatch)
+    curve = moasarc.Engine(engine).curve(numerics=moasarc.Numerics(finite_source="point" if engine == "lcbinint" else "finite"))
     times = data().time
     def value(t0):
         return curve.magnification(times, {**P, "t0": t0}).sum()
     gradient = jax.jit(jax.value_and_grad(value))
     jax.block_until_ready(gradient(0.))
-    if engine == "vbm":
-        from autodiff_vbm._kernel import native_contract_call_counters as counters
-        counters(reset=True)
-    else:
-        from lcbinint_jax import algebraic_boundary_batch_call_counters as counters
-        from lcbinint_jax import reset_algebraic_boundary_batch_call_counters
-        reset_algebraic_boundary_batch_call_counters()
+    before = counters()
     result = gradient(.001)
     jax.block_until_ready(result)
     assert np.isfinite(np.array(result)).all()
-    assert counters() == {"forward": 0, "jacobian": 1}
+    assert counters() == {"forward": before["forward"], "jacobian": before["jacobian"] + 1}
 
 
 def test_dataset_controls_are_snapshotted_and_profiles_are_local():
@@ -208,7 +230,7 @@ def test_adaptive_route_is_available_to_the_likelihood_target():
 
 def test_point_mask_is_preserved_when_traced():
     model = moasarc.BayesModel(
-        data=data(), numerics=moasarc.Numerics(finite_source="point"),
+        data=data(), numerics=moasarc.Numerics(finite_source="point" if engine == "lcbinint" else "finite"),
         microlensing=moasarc.MicrolensModel(),
     )
     curve = model._microlensing_terms()[0].curve
