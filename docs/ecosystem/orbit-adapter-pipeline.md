@@ -37,7 +37,7 @@ target = model.compile(parameterization=config)
 | circular gamma or Kepler natural-five orbit Jacobian | orbit adapter |
 | DS raw-to-physical map | adapter configuration; not added a second time |
 | `theta_star` relation/scatter | model/`CompiledTarget`; adapter consumes the realized value |
-| GAPMOE LC-to-physical map/Jacobian | GAPMOE integration |
+| LC-to-Galactic physical map/Jacobian | `KeplerGalacticPhysicalAdapter` |
 | likelihood/Galactic density | model terms/provider |
 
 The adapter's derived names are never added as independent sampled parameters,
@@ -72,6 +72,38 @@ At `a1=a2=0`, the Kepler map agrees with the q circular map and `lom_ar=1`.
 The adapter records `lom_reference_epoch`, coordinate order, eccentricity mode,
 Jacobian convention, ownership, and package commit. `CompiledTarget` rejects a
 configured epoch that disagrees with `MicrolensModel.t_ref`.
+
+## Nonsingular Galactic Kepler map
+
+The HMC-facing `KeplerGalacticPhysicalAdapter` follows the MB21333 smooth
+construction.  Its full square change-of-variables output is
+
+```text
+(t0,u0,q,ML,DL,DS,mu_N,mu_E,orbital_radi,e_p,e_q,cos_i,Om_NE,lam)
+```
+
+where `(e_p,e_q)` are the Laplace--Runge--Lenz components in the ascending
+node basis and `lam` is the instantaneous argument of latitude in that basis.
+The classical `(e,omega,nu)` values are not evaluated in the HMC graph: they
+would require `A/|A|` and introduce a `1/e` derivative at the circular limit.
+They remain a reporting-only convention, with
+`e=sqrt(e_p**2+e_q**2)`, `omega=atan2(e_q,e_p)`, and
+`nu=lam-omega` away from `e=0`.
+
+The Galactic provider receives only `(ML,DL,DS,mu_N,mu_E)` and evaluates a
+density.  MOASARC owns the LC-to-Galactic map and its Jacobian exactly once;
+GAPMOE is not asked to repeat that transformation.
+
+The photometric Kepler kernel also uses the same reference-state idea.  It
+reconstructs `(r0,v0,GM)` and applies elliptic f/g propagation, differentiating
+the implicit `delta-E` equation.  It does not construct a unit LRL direction,
+so both the photometric value and its autodiff path have a finite circular
+limit.
+
+Focused validation includes exact-circular and `e=10^-12...10^-4` probes,
+classical/smooth-coordinate equivalence away from zero, the analytic circular
+trajectory, and real OB171630/KB230598 legacy-pilot target checks.  The latter
+are integration probes, not posterior acceptance runs.
 
 Focused validation is in `tests/test_kepler_orbit_adapter.py`, together with
 the existing circular and velocity-chart regression tests. Real-data HMC and

@@ -1,6 +1,29 @@
 # Ecosystem execution status
 
-## Current: unified circular/Kepler orbit-adapter target route — 2026-09-25
+## Current: nonsingular Kepler/Galactic target route — 2026-09-28
+
+The MB21333 nonsingular construction is now the standard HMC route for the
+Kepler Galactic adapter.  The target uses `(e_p,e_q,lam)` rather than the
+classical `(e,omega,nu)` diagnostics, so the Galactic map and its autodiff
+Jacobian do not normalize the LRL vector by `e`.  The Kepler photometric
+kernel likewise propagates a Cartesian reference state with the implicit
+elliptic delta-E equation instead of constructing an LRL unit direction.
+
+Focused gate: **44 passed** across the Kepler adapter, Galactic adapter,
+reference-rebase, and geometry tests.  Exact `e=0` and near-circular probes
+have finite values and gradients.  Real-data legacy-pilot probes using the
+event tool and GAPMOE integration checkout were finite for both events:
+
+| event | rows | target dimension | log density | gradient norm | e |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OB171630 | 19,339 | 47 | -144981.9168 | 2.7527e4 | 8.326e-5 |
+| KB230598 | 77,843 | 87 | -510533.3514 | 4.8993e5 | 6.240e-4 |
+
+These are target-connectivity checks at legacy pilot points, not fitted
+posterior results.  The existing inference-API worktree changes remain
+unrelated and are preserved.
+
+## Previous: unified circular/Kepler orbit-adapter target route — 2026-09-25
 
 `CircularOrbitPhysicalAdapter` and the new independent
 `KeplerOrbitPhysicalAdapter` now implement a common raw-context decode
