@@ -174,6 +174,35 @@ class LogNormal(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
+class HalfCauchy(Prior):
+    """Half-Cauchy density on a positive physical parameter."""
+
+    optimizer_transform = "log"
+
+    def __init__(self, scale=1.0):
+        self.scale = float(scale)
+        if not math.isfinite(self.scale) or self.scale <= 0.0:
+            raise ValueError("HalfCauchy scale must be finite and positive")
+        self._log_norm = math.log(2.0 / math.pi / self.scale)
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value) or value <= 0.0:
+            return float("-inf")
+        return self._log_norm - math.log1p((value / self.scale) ** 2)
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        safe = jnp.where(value > 0.0, value, 1.0)
+        density = self._log_norm - jnp.log1p((safe / self.scale) ** 2)
+        valid = jnp.isfinite(value) & (value > 0.0)
+        return jnp.where(valid, density, -jnp.inf)
+
+
 class CmdFluxSupport(Prior):
     """Positive log-coordinate support for a jointly modelled CMD flux.
 
@@ -241,4 +270,76 @@ class LogUniform(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
-__all__ = ["Prior", "Flat", "LogFlat", "LogNormal", "CmdFluxSupport", "Uniform", "Normal", "LogUniform"]
+class SoftLogUniform(Prior):
+    """Log-uniform density on a positive interval with smooth log-space edges.
+
+    ``p(x) = taper(log x) / x`` with sigmoid tapers of width ``width`` (in log x)
+    at ``lower`` and ``upper`` and an analytic normalisation, so the density is
+    proper and differentiable (no ``-inf`` wall).  Intended for derived physical
+    quantities, e.g. ``model.galactic_prior(..., derived_priors=...)``.
+    """
+
+    optimizer_transform = "log"
+
+    def __init__(self, lower, upper, width=0.1):
+        self.lower, self.upper, self.width = float(lower), float(upper), float(width)
+        if not (0.0 < self.lower < self.upper) or self.width <= 0.0:
+            raise ValueError("SoftLogUniform needs 0 < lower < upper and width > 0")
+        log_width = math.log(self.upper / self.lower)
+        self._log_norm = math.log(log_width) - math.log(-math.expm1(-log_width / self.width))
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def log_prob(self, value):
+        import jax.numpy as jnp
+
+        return float(self.jax_log_prob(jnp.asarray(float(value))))
+
+    def jax_log_prob(self, value):
+        import jax
+        import jax.numpy as jnp
+
+        valid = jnp.isfinite(value) & (value > 0.0)
+        log_x = jnp.log(jnp.where(valid, value, 1.0))
+        taper = jax.nn.log_sigmoid((log_x - math.log(self.lower)) / self.width) + (
+            jax.nn.log_sigmoid((math.log(self.upper) - log_x) / self.width)
+        )
+        return jnp.where(valid, -log_x + taper - self._log_norm, -jnp.inf)
+
+
+class SoftCeiling(Prior):
+    """Smooth one-sided upper taper ``log_sigmoid((ceiling - x) / width)``.
+
+    Close to zero well below ``ceiling`` and falling off linearly above it, so
+    HMC is deflected before a derived quantity (e.g. the source distance
+    ``DS``) reaches a region where a density backend loses support.  It is
+    deliberately unnormalized: a soft nudge for derived quantities, not a
+    proper prior.
+    """
+
+    optimizer_transform = "identity"
+
+    def __init__(self, ceiling, width):
+        self.ceiling, self.width = float(ceiling), float(width)
+        if not math.isfinite(self.ceiling) or not (self.width > 0.0):
+            raise ValueError("SoftCeiling needs a finite ceiling and width > 0")
+
+    def bounds(self):
+        return -math.inf, math.inf
+
+    def log_prob(self, value):
+        import jax.numpy as jnp
+
+        return float(self.jax_log_prob(jnp.asarray(float(value))))
+
+    def jax_log_prob(self, value):
+        import jax
+
+        return jax.nn.log_sigmoid((self.ceiling - value) / self.width)
+
+
+__all__ = [
+    "Prior", "Flat", "LogFlat", "LogNormal", "HalfCauchy", "CmdFluxSupport",
+    "Uniform", "Normal", "LogUniform", "SoftLogUniform", "SoftCeiling",
+]

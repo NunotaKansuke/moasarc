@@ -83,6 +83,15 @@ rejected, rather than returning a partial time derivative. To predict at new
 times, prepare new data/model. Observation/table arrays are immutable after
 preparation; sky/site/configuration replacement is guarded by the model.
 
+Legacy importers must convert reference epochs before calling the fixed-
+`t_ref` target. `moasarc.rebase_parallax_reference()` converts
+`(t0,tE,u0,alpha,piEN,piEE)` from one parallax linearization epoch to another;
+`moasarc.rebase_kepler_reference()` performs the corresponding conversion of
+`(s,alpha,g1,g2,g3,lom_szs,lom_ar)`. When both effects are present, apply the
+Kepler rebase first and subtract the parallax result's `frame_rotation` from
+the rebased orbit angle. This is a coordinate conversion at the integration
+boundary, not a posterior term or an additional Jacobian in the target.
+
 The bundled Horizons table covers 2000–2050 (actual row coverage is checked,
 with light-time correction margin). It preserves the existing HJD-like,
 JD-minus-2450000 convention and linear interpolation of Cartesian positions

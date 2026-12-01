@@ -119,6 +119,7 @@ class BayesModel:
         self._galactic_prior_term = None
         self._theta_star_configured = False
         self._theta_star_provider_owned = False
+        self._inference_interface = None
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
         self._reparams = []
 
@@ -162,10 +163,12 @@ class BayesModel:
     def prepare(self, values):
         """Prepare engine-owned curve plans for concrete physical values.
 
-        The operation is explicit so ordinary predictions never pay route
-        calibration cost. Curves configured with ``execution='prepared'``
-        retain the resulting plan for both prediction and likelihood calls;
-        other execution policies return a cheap ``not_requested`` report.
+        The operation is explicit for ordinary uniform-source curves and for
+        curves configured with ``execution='prepared'``.  The normal
+        limb-darkened ``batch``/``auto`` route uses the backend's native
+        per-epoch dispatcher directly; it does not need a separate calibration
+        pass.  VBM adaptive curves retain per-primal route selection, while
+        the corresponding JVP holds that route fixed locally.
         """
 
         if not isinstance(values, Mapping):
@@ -189,17 +192,37 @@ class BayesModel:
         self,
         *,
         reference,
+        noise=None,
+        flux_parameterization="baseline_source",
+        sampled_flux=None,
     ):
         """Attach joint photometry using one reference dataset.
 
         The observed arrays remain owned by :class:`Event`.  This method only
         declares which dataset anchors the internal source-flux ratios.  The
         Joint Gaussian photometry has no implicit source-flux, blend-flux, or
-        noise-scale priors. Each named variable must be explicitly declared or
-        fixed before ``likelihood('gaussian')``.
+        noise priors. Each named variable must be explicitly declared or fixed
+        before ``likelihood('gaussian')``.  ``noise='absolute_ratio'`` enables
+        the dataset-local absolute-error-scale/floor-ratio parameterization;
+        the default retains the legacy ``log_k_<dataset>`` route.  By default,
+        MOASARC samples the HMC flux chart as ``(Fs, Fbase)``
+        while exposing the physical blend flux ``Fb = Fbase - Fs`` to the
+        likelihood and downstream model terms.  The explicit
+        ``flux_parameterization='independent'`` value is retained only as a
+        compatibility escape hatch for old targets.
+
+        ``noise='marginal'`` selects the marginal likelihood: blend flux, error
+        scale and additive floor are integrated out for every dataset, and the
+        source flux is integrated too except for the datasets named in
+        ``sampled_flux`` (the ones a ``theta_star`` relation needs), whose
+        ``Fs_<dataset>`` stay sampled parameters.
         """
 
-        from .photometry import _PhotometricNoise, _SourcePhotometry
+        from .photometry import (
+            PhotometricNoiseConfig,
+            _PhotometricNoise,
+            _SourcePhotometry,
+        )
 
         if self.data is None:
             raise RuntimeError("model.photometry() requires configured Event data")
@@ -210,15 +233,53 @@ class BayesModel:
         if self._photometry_spec is not None:
             raise RuntimeError("photometry has already been configured")
         names = tuple(self.dataset_names)
-        source = _SourcePhotometry(reference)
+        source = _SourcePhotometry(
+            reference,
+            flux_parameterization=flux_parameterization,
+        )
         source.validate(names)
+        if isinstance(noise, str) and noise.lower() == "marginal":
+            sampled = tuple(str(name) for name in (sampled_flux or ()))
+            unknown = [name for name in sampled if name not in names]
+            if unknown:
+                raise ValueError(
+                    "sampled_flux datasets are not present: " + ", ".join(unknown)
+                )
+            self._photometry_spec = {
+                "source": source,
+                "noise": None,
+                "marginal": True,
+                "sampled_flux": sampled,
+            }
+            return self
+        if sampled_flux is not None:
+            raise TypeError("sampled_flux is only used with noise='marginal'")
+        if noise is None:
+            noise_config = PhotometricNoiseConfig()
+        elif isinstance(noise, PhotometricNoiseConfig):
+            noise_config = noise
+        elif isinstance(noise, str):
+            noise_config = PhotometricNoiseConfig(noise)
+        else:
+            raise TypeError(
+                "noise must be None, a string, or PhotometricNoiseConfig"
+            )
         self._photometry_spec = {
             "source": source,
-            # Marker: Gaussian assembly consumes explicit log_k parameters;
+            # Marker: Gaussian assembly consumes explicit noise parameters;
             # unlike the profile route it must not silently create a prior.
-            "noise": _PhotometricNoise(scale_prior="explicit"),
+            "noise": _PhotometricNoise(noise_config, explicit=True),
         }
         return self
+
+    @property
+    def _flux_dataset_names(self):
+        """Datasets whose ``Fs`` is a sampled parameter of the light-curve model."""
+
+        spec = self._photometry_spec
+        if spec is not None and spec.get("marginal"):
+            return list(spec["sampled_flux"])
+        return self.dataset_names
 
     def theta_star(self, relation=None, *, name="theta_star", provider_owned=False):
         """Add a sampled angular source radius and a supplied relation.
@@ -285,7 +346,7 @@ class BayesModel:
             component = _ThetaStarTerm(
                 selected,
                 name=name,
-                dataset_names=self.dataset_names,
+                dataset_names=self._flux_dataset_names,
             )
             self._terms.append(
                 _ObjectTerm(component, priority=110, label="theta_star_relation")
@@ -390,15 +451,23 @@ class BayesModel:
         self._terms.append(_CallableTerm(fn, priority=priority, label="factor"))
         return fn
 
-    def galactic_prior(self, provider, *, priority=200):
+    def galactic_prior(
+        self, provider, *, physical_adapter=None, priority=200, derived_priors=None
+    ):
         """Activate the physical/Galactic model route.
 
         ``provider`` must expose ``names`` and a pure ``log_density(values)``
-        method.  The provider is evaluated as part of the HMC target after
-        all physical model values have been decoded.  Calling this method is
-        intentionally an early declaration: the complete GAPMOE-style route
-        is checked at compilation, once photometry, the conditional
-        ``theta_star`` relation, and the likelihood have been assembled.
+        method.  If ``physical_adapter`` is supplied, it owns the named
+        sampler/light-curve-to-physical map and its Jacobian; the provider is
+        evaluated only on the resulting final physical values.  This keeps a
+        GAPMOE-backed provider as a density service rather than a second
+        parameterization layer.  Calling this method is intentionally an
+        early declaration: the complete route is checked at compilation, once
+        photometry, the conditional ``theta_star`` relation, and the
+        likelihood have been assembled.
+
+        ``derived_priors`` maps names of decoded physical quantities (adapter
+        outputs, e.g. ``"orbital_radi"``) to priors evaluated on them.
         """
 
         from .galactic import _GalacticPriorTerm
@@ -411,8 +480,19 @@ class BayesModel:
                 "galactic_prior requires likelihood('gaussian'); profile "
                 "likelihoods cannot carry the physical Galactic route"
             )
-        term = _GalacticPriorTerm(provider, priority=priority)
+        term = _GalacticPriorTerm(
+            provider,
+            physical_adapter=physical_adapter,
+            priority=priority,
+            derived_priors=derived_priors,
+        )
         self._galactic_prior_term = term
+        if physical_adapter is not None:
+            # An adapted Galactic state can be outside physical support before
+            # the provider or the photometric likelihood is evaluated.  Register
+            # that cheap support predicate as a target-level guard so invalid
+            # HMC proposals do not run the expensive downstream terms.
+            self.guard(term.support)
         self._terms.append(
             _ObjectTerm(term, priority=priority, label="galactic_prior")
         )
@@ -435,8 +515,10 @@ class BayesModel:
             raise ValueError("GAPMOE-owned theta_star requires model.theta_star(provider_owned=True)")
         if not provider_owns_theta and getattr(self, "_theta_star_provider_owned", False):
             raise ValueError("provider-owned theta_star was requested but provider does not own it")
-        if provider_meta["mode"] == "conditional":
-            flux_names = [f"Fs_{dataset}" for dataset in self.dataset_names]
+        if provider_meta["mode"] == "conditional" and getattr(self, "_flux_integrated", False):
+            pass
+        elif provider_meta["mode"] == "conditional":
+            flux_names = [f"Fs_{dataset}" for dataset in self._flux_dataset_names]
             priors = {parameter.name: parameter.prior for parameter in self._parameters}
             improper = [name for name in flux_names if name not in priors or type(priors[name]).__name__ in {"LogFlat", "Flat"}]
             if improper:
@@ -444,7 +526,7 @@ class BayesModel:
         else:
             from .priors import CmdFluxSupport
 
-            expected_fluxes = {f"Fs_{dataset}" for dataset in self.dataset_names}
+            expected_fluxes = {f"Fs_{dataset}" for dataset in self._flux_dataset_names}
             calibrated_fluxes = set(self._galactic_prior_term.calibration_flux_names)
             if calibrated_fluxes != expected_fluxes:
                 raise ValueError(
@@ -467,10 +549,10 @@ class BayesModel:
                 "galactic_prior requires model.photometry(reference='<dataset>')"
             )
         likelihood = getattr(self._pending_light_curve, "likelihood", None)
-        if likelihood != "gaussian":
+        if likelihood not in {"gaussian", "marginal"}:
             raise ValueError(
                 "galactic_prior requires likelihood('gaussian') with joint "
-                "source and blend fluxes"
+                "source and blend fluxes, or likelihood('marginal')"
             )
 
     def likelihood(self, arg=None, *, priority=100, **options):
@@ -503,9 +585,10 @@ class BayesModel:
                     f"gp likelihood with kernel={kernel!r} is reserved but its "
                     "HMC implementation has not been migrated yet"
                 )
-            if name not in {"profile", "gaussian"}:
+            if name not in {"profile", "gaussian", "marginal"}:
                 raise ValueError(
-                    "likelihood must be 'profile', 'gaussian', 'student_t', or 'gp'"
+                    "likelihood must be 'profile', 'gaussian', 'marginal', "
+                    "'student_t', or 'gp'"
                 )
             if "base" in options:
                 raise TypeError(
@@ -523,9 +606,67 @@ class BayesModel:
                     raise RuntimeError("the model already has a light-curve likelihood")
                 built = factory(likelihood=name, data=self.data, **options)
             else:
-                from .lightcurve import LightCurveLikelihood
+                from .lightcurve import (
+                    LightCurveLikelihood,
+                    MarginalLightCurveLikelihood,
+                )
                 photometry = self._photometry_spec
-                if name == "profile":
+                if name == "marginal":
+                    if photometry is None or not photometry.get("marginal"):
+                        raise ValueError(
+                            "likelihood('marginal') requires "
+                            "model.photometry(reference=..., noise='marginal')"
+                        )
+                    sampled = tuple(photometry["sampled_flux"])
+                    integrate = options.get("flux_nodes") is not None
+                    declared = set(self.param_names) | set(self._fixed)
+                    missing = [f"Fs_{item}" for item in sampled
+                               if f"Fs_{item}" not in declared and not integrate]
+                    if missing:
+                        raise ValueError(
+                            "marginal likelihood requires explicit priors or "
+                            "fixed values for: " + ", ".join(missing)
+                        )
+                    stray = sorted(
+                        f"{prefix}_{dataset}"
+                        for dataset in self.dataset_names
+                        for prefix in ("Fs", "Fb")
+                        if f"{prefix}_{dataset}" in declared
+                        and not (prefix == "Fs" and dataset in sampled and not integrate)
+                    )
+                    if stray:
+                        raise ValueError(
+                            "marginal likelihood integrates these fluxes out; "
+                            "do not declare them: " + ", ".join(stray)
+                        )
+                    if integrate:
+                        from .theta import _ThetaStarTerm
+
+                        theta = [
+                            item for item in self._terms
+                            if isinstance(getattr(item, "component", None),
+                                          _ThetaStarTerm)
+                        ]
+                        if len(theta) != 1:
+                            raise ValueError(
+                                "flux_nodes requires model.theta_star(relation) "
+                                "before likelihood('marginal')"
+                            )
+                        # The relation term moves into the likelihood, which
+                        # integrates the sampled fluxes jointly with it.
+                        self._terms.remove(theta[0])
+                        options["theta_term"] = theta[0].component
+                        self._flux_integrated = True
+                    built = MarginalLightCurveLikelihood(
+                        self.data,
+                        sampled_flux=sampled,
+                        engine=self.engine,
+                        microlensing=self.microlensing,
+                        numerics=self.numerics,
+                        curves=self._microlensing_terms(),
+                        **options,
+                    )
+                elif name == "profile":
                     if photometry is not None and photometry["source"] is not None:
                         raise ValueError(
                             "profile likelihoods do not use joint photometry; "
@@ -558,11 +699,19 @@ class BayesModel:
                             "joint Gaussian likelihoods require "
                             "model.photometry(reference='<dataset>')"
                         )
+                    if photometry.get("marginal"):
+                        raise ValueError(
+                            "model.photometry(noise='marginal') requires "
+                            "likelihood('marginal')"
+                        )
                     source = photometry["source"]
-                    required = tuple(
+                    flux_required = tuple(
                         f"{prefix}_{dataset}"
                         for dataset in self.dataset_names
-                        for prefix in ("Fs", "Fb", "log_k")
+                        for prefix in ("Fs", "Fb")
+                    )
+                    required = flux_required + photometry["noise"].required_parameters(
+                        self.dataset_names
                     )
                     declared = set(self.param_names) | set(self._fixed)
                     missing = [item for item in required if item not in declared]
@@ -576,6 +725,10 @@ class BayesModel:
                         "names": tuple(
                             f"Fs_{dataset}" for dataset in self.dataset_names
                         ),
+                        "flux_parameterization": source.flux_parameterization,
+                        "blend_names": tuple(
+                            f"Fb_{dataset}" for dataset in self.dataset_names
+                        ),
                     }
                     built = LightCurveLikelihood(
                         self.data,
@@ -584,6 +737,7 @@ class BayesModel:
                         numerics=self.numerics,
                         likelihood=name,
                         reference=source.reference,
+                        flux_parameterization=source.flux_parameterization,
                         _noise=photometry["noise"],
                         curves=self._microlensing_terms(),
                     )
@@ -606,6 +760,12 @@ class BayesModel:
             self._source_flux_chart = {
                 "reference": f"Fs_{component.reference}",
                 "names": tuple(f"Fs_{dataset.name}" for dataset in component.data),
+                "flux_parameterization": getattr(
+                    component, "flux_parameterization", "baseline_source"
+                ),
+                "blend_names": tuple(
+                    f"Fb_{dataset.name}" for dataset in component.data
+                ),
             }
         self._terms.append(_ObjectTerm(component, priority=priority))
         return component
@@ -621,6 +781,26 @@ class BayesModel:
     def dimension(self):
         return self.n_params()
 
+    def _default_orbit_priors(self, parameterization):
+        """Flat priors for undeclared orbit-adapter sampler coordinates.
+
+        With a Galactic prior the physical density lives on the decoded
+        coordinates: p(DS, mu, ...) comes from the Galactic density and the
+        eccentricity prior from the adapter's own Jacobian, which is already in
+        the decoded log-determinant.  Any additional prior on the raw orbit
+        coordinates would be counted twice, so the default is flat.
+        """
+
+        adapter = getattr(parameterization, "orbit_adapter", None)
+        if adapter is None or self._galactic_prior_term is None:
+            return
+        from .priors import Flat
+
+        declared = {item.name for item in self._parameters} | set(self._fixed)
+        for name in adapter.sampler_coordinate_names:
+            if name not in declared:
+                self._parameters.append(_Parameter(name, Flat()))
+
     def compile(
         self,
         *,
@@ -632,6 +812,7 @@ class BayesModel:
         from .target import CompiledTarget
 
         self._validate_configuration()
+        self._default_orbit_priors(parameterization)
         if self._microlensing_curves is not None:
             self._microlensing_terms()
         if initial_values is not None and not isinstance(initial_values, Mapping):
@@ -647,12 +828,24 @@ class BayesModel:
             jit=jit,
         )
 
-    def nuts(self, config=None, *, init_param=None, **options):
-        from .hmc import NUTS
+    @property
+    def inference(self):
+        """Unified optimization, approximation, and sampling interface."""
 
-        if init_param is not None:
-            options["init_param"] = init_param
-        return NUTS(self, config=config, **options).run()
+        if self._inference_interface is None:
+            from .inference import Inference
+
+            self._inference_interface = Inference(self)
+        return self._inference_interface
+
+    def nuts(self, config=None, *, init_param=None, **options):
+        """Compatibility shortcut for :meth:`model.inference.nuts`."""
+
+        return self.inference.nuts(
+            config=config,
+            init_param=init_param,
+            **options,
+        )
 
     sample = nuts
 

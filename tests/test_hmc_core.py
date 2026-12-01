@@ -142,6 +142,10 @@ def test_lb_logpolar_chart_is_single_turn_and_has_the_correct_jacobian():
 def test_integer_hmc_configuration_is_validated_before_numpyro():
     with pytest.raises(ValueError, match="max_tree_depth must be an integer"):
         moasarc.hmc.NUTSConfig(max_tree_depth=10.5)
+    with pytest.raises(ValueError, match="step_size must be positive"):
+        moasarc.hmc.NUTSConfig(step_size=0.0)
+    with pytest.raises(ValueError, match="potential_evaluation"):
+        moasarc.hmc.NUTSConfig(potential_evaluation="unknown")
     with pytest.raises(ValueError, match="conditional_harmonics"):
         moasarc.ParameterizationConfig(conditional_harmonics=3.5)
 
@@ -218,8 +222,171 @@ def test_numpyro_nuts_smoke():
         parameterization=moasarc.ParameterizationConfig(parallax="direct"),
     )
     assert result.samples["x"].shape == (1, 40)
+    assert result.adaptation["available"] is True
+    assert result.adaptation["source"] == "numpyro.last_state.adapt_state"
+    assert result.adaptation["step_size"] > 0.0
+    inverse_mass = np.asarray(result.adaptation["inverse_mass_matrix"])
+    mass = np.asarray(result.adaptation["mass_matrix"])
+    assert inverse_mass.shape == (1, 1)
+    np.testing.assert_allclose(mass @ inverse_mass, np.eye(1), rtol=0.0, atol=1e-12)
     assert result.attempts[-1].target.decode(
         result.attempts[-1].target.initial_position
     )["x"] == pytest.approx(1.0)
     assert abs(float(np.mean(result.samples["x"])) - 1.5) < 0.25
+    assert result.divergences == 0
+
+
+def test_callback_potential_reuses_compiled_value_and_gradient():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 1.5) / 0.3) ** 2
+
+    target = model.compile()
+    position = jnp.asarray([0.25], dtype=jnp.float64)
+    value, gradient = jax.value_and_grad(target.callback_potential_fn)(position)
+    expected_value, expected_gradient = target.value_and_grad(position)
+    assert float(value) == pytest.approx(float(-expected_value), rel=0.0, abs=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(gradient),
+        np.asarray(-expected_gradient),
+        rtol=0.0,
+        atol=1e-12,
+    )
+
+
+def test_numpyro_nuts_can_use_the_inline_potential_explicitly():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 1.5) / 0.3) ** 2
+
+    result = model.nuts(
+        init_param={"x": 1.0},
+        num_warmup=4,
+        num_samples=4,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        potential_evaluation="inline",
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    assert result.samples["x"].shape == (1, 4)
+    assert result.divergences == 0
+
+
+def test_numpyro_nuts_accepts_a_fixed_diagonal_inverse_mass_matrix():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 1.5) / 0.3) ** 2
+
+    config = moasarc.hmc.NUTSConfig(
+        num_warmup=8,
+        num_samples=8,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        step_size=0.05,
+        inverse_mass_matrix=np.asarray([0.25]),
+        adapt_mass_matrix=False,
+    )
+    assert not config.inverse_mass_matrix.flags.writeable
+    result = moasarc.hmc.NUTS(model, config=config).run()
+    assert result.samples["x"].shape == (1, 8)
+
+
+def test_dense_inverse_mass_matrix_requires_dense_mass():
+    with pytest.raises(ValueError, match="dense_mass=True"):
+        moasarc.hmc.NUTSConfig(
+            inverse_mass_matrix=np.eye(2),
+            dense_mass=False,
+        )
+
+
+def test_numpyro_progress_is_tee_logged(tmp_path):
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 1.5) / 0.3) ** 2
+
+    progress_log = tmp_path / "nested" / "nuts.log"
+    result = model.nuts(
+        init_param={"x": 1.0},
+        num_warmup=2,
+        num_samples=2,
+        num_chains=1,
+        progress_bar=True,
+        progress_log_path=progress_log,
+        max_retries=0,
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    assert result.diagnostics["potential_evaluation"] == "callback"
+    assert "[moasarc] role=production" in progress_log.read_text()
+
+
+def test_multi_step_integrator_keeps_the_exact_posterior():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 0.05))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 0.1) / 0.3) ** 2
+
+    result = model.nuts(
+        init_param={"x": 0.0},
+        num_warmup=300,
+        num_samples=600,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        multi_step=8,
+        multi_step_slow_terms=("likelihood",),
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    x = np.asarray(result.samples["x"]).ravel()
+    precision = 1 / 0.05**2 + 1 / 0.3**2
+    mean = (0.1 / 0.3**2) / precision
+    assert abs(x.mean() - mean) < 0.01
+    assert abs(x.std() / precision**-0.5 - 1.0) < 0.2
+    assert result.divergences == 0
+
+
+def test_multi_step_validation():
+    with pytest.raises(ValueError, match="multi_step"):
+        moasarc.hmc.NUTSConfig(multi_step=1)
+
+
+def test_multi_step_auto_plan_is_measured_and_keeps_the_posterior():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0.0, 0.05))
+
+    @model.likelihood
+    def likelihood(x):
+        return -0.5 * ((x - 0.1) / 0.3) ** 2
+
+    result = model.nuts(
+        init_param={"x": 0.0},
+        num_warmup=200,
+        num_samples=400,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        multi_step="auto",
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    plan = result.attempts[-1].adaptation["multi_step_plan"]
+    assert plan["substeps"] >= 1
+    assert {item["slow_terms"][0] if item["slow_terms"] else None
+            for item in plan["candidates"]} >= {None, "likelihood"}
+    x = np.asarray(result.samples["x"]).ravel()
+    assert abs(x.mean() - 0.0027) < 0.01
     assert result.divergences == 0

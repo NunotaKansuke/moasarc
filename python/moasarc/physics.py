@@ -38,9 +38,10 @@ class Numerics:
     Ordinary finite/point evaluation uses the explicit whole-curve batch
     route. ``tol``, ``reltol`` and ``grad_tol`` configure its error targets;
     ``strict`` and ``warn_on_uncertified`` default to False when unset.
-    ``execution='auto'`` retains the legacy route for explicitly requested
-    inverse-ray controls or adaptive prediction. ``batch`` rejects those
-    controls; ``legacy`` explicitly selects compatibility behavior. The
+    ``execution='auto'`` retains the legacy route only for explicitly requested
+    legacy inverse-ray controls; adaptive VBM routing remains a differentiable
+    batch target. ``batch`` rejects those legacy-only controls; ``legacy``
+    explicitly selects compatibility behavior. The
     explicit ``prepared`` (alias ``warmup``) route calibrates an engine-owned
     fixed execution plan at compile time; unsupported plans report a no-op or
     fallback without changing the numerical target. Conflicting settings are

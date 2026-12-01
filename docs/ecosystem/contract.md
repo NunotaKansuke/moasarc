@@ -47,8 +47,9 @@ M1 covers a static binary lens and one circular source. Annual or terrestrial
 parallax, satellite motion, lens orbital motion, xallarap, binary sources,
 triple lenses, and higher derivatives are out of scope. Time-dependent source
 position and separation therefore come only from the seven public physical
-parameters below. Uniform sources use autodiff-vbm; fixed linear or
-square-root limb darkening uses lcbinint's algebraic-boundary route.
+parameters below. Uniform sources use autodiff-vbm. By default, fixed linear or
+square-root limb darkening uses lcbinint's route; an explicit `engine="vbm"`
+uses the LD-capable autodiff-vbm linear-LD route when `d=0`.
 
 The public Bayesian boundary nevertheless requires an explicit
 `microlensing=MicrolensModel(...)` on every `BayesModel`. Higher-order switches
@@ -282,10 +283,18 @@ value_jacobian_f64_v1(same inputs)
       status[N], method[N], diagnostics[N,K])
 ```
 
-Autodiff-vbm requires `c=d=0`; lcbinint consumes fixed `c,d`. An implementation
+The LD-capable autodiff-vbm route consumes fixed linear `c` with `d=0`; its
+additional native `a1` derivative lane is contracted away because the source
+profile is dataset-fixed at the MOASARC boundary. LCBININT consumes fixed
+`c,d` and remains the route for two-coefficient profiles. An implementation
 may use attributes for static plan fields, but their values remain part of the
 plan identity. Buffer order, dtype, shape, and semantic outputs cannot be
 changed without a target-version bump.
+
+MOASARC also accepts the newer autodiff-vbm public trajectory API
+(`binary_mag_from_trajectory` and `binary_mag_gradient_report`) when the
+legacy internal M1 symbols are absent. This is a backend compatibility route;
+the public MOASARC geometry order and fixed-mask/JVP contract are unchanged.
 
 One ordinary curve evaluation issues exactly one `forward` native custom call.
 One JVP/value-and-gradient curve evaluation issues exactly one
@@ -439,7 +448,12 @@ log target(y) = log p_phys(Fs=exp(y)) + y + all non-prior factors.
 The `+y` is the MOASARC sampler-chart Jacobian. It is not part of a GAPMOE
 event-rate or CMD factor. The current source-flux ratio chart has determinant
 `product_b Fs_b`; the same rule applies jointly and the determinant is added
-once, independent of which dataset is the reference.
+once, independent of which dataset is the reference. The default
+`flux_parameterization="baseline_source"` chart uses `Fbase=Fs+Fb` as the
+baseline coordinate and decodes `Fb=Fbase-Fs`; its `(Fs,Fbase)` to `(Fs,Fb)`
+map has unit determinant, so no additional physical Jacobian is introduced.
+The explicit `flux_parameterization="independent"` value is retained only for
+compatibility with old targets.
 
 GAPMOE's public meanings are distinct:
 
@@ -564,8 +578,11 @@ core names `(t0,tE,u0,rho)`. Parallax routes additionally require
 `(piEN,piEE)` and immutable `vEarth`; these are outside M1.
 
 GAPMOE does not currently supply priors for M1 `alpha`, `s`, `q`, `Fs_*`,
-`Fb_*`, or `log_k_*`. MOASARC must declare them separately unless an explicit
-future provider capability says it owns one. Sampled limb-darkening
+`Fb_*`, or `log_k_*`. For the raw-error absolute-ratio route, the equivalent
+explicit noise names are `error_scale_*` and `error_floor_ratio_*`; they are
+still MOASARC sampler parameters with caller-owned priors. MOASARC must
+declare them separately unless an explicit future provider capability says it
+owns one. Sampled limb-darkening
 coefficients, parallax, lens orbital motion, xallarap, binary sources, triple
 lenses, GP/student-t noise, and source-selection uncertainty are unsupported by
 the M1 target. Fixed `c,d` are engine configuration, not inferred variables.

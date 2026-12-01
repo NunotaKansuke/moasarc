@@ -1,5 +1,49 @@
 # Ecosystem execution status
 
+## Current: unified circular/Kepler orbit-adapter target route — 2026-09-25
+
+`CircularOrbitPhysicalAdapter` and the new independent
+`KeplerOrbitPhysicalAdapter` now implement a common raw-context decode
+contract. `ParameterizationConfig(orbit="circular"/"kepler",
+orbit_adapter=...)` routes raw priors, adapter-derived physical orbit values,
+and the adapter-owned orbit Jacobian through `CompiledTarget`; `model.nuts()`
+uses that same route without a caller-written target closure. Circular output
+is `(g1,g2,g3)`. Kepler uses `(DS_raw,q1,q2,a1,a2)` and outputs
+`(g1,g2,g3,lom_szs,lom_ar)`.
+
+The Kepler chart supports explicit thermal, uniform-e (`sqrt(e)` natural
+coordinates), and bounded rayleigh/direct eccentricity modes. The e=0 map is
+continuous with the q circular algebra and `lom_ar=1`; MOASARC's existing
+Kepler geometry now has a deterministic circular-pivot basis and finite
+reverse gradients. Epoch mismatch with `MicrolensModel.t_ref` is rejected.
+
+Focused gate: **37 passed** (`test_kepler_orbit_adapter.py`, circular adapter,
+velocity chart, and HMC core). The broader API/geometry run is **66 passed, 2
+failed** on the pre-existing roundoff-level VBM exact-array assertions; no new
+orbit failure was observed. Full-suite acceptance and real-data HMC remain
+out of scope for this slice. See
+[the unified pipeline contract](orbit-adapter-pipeline.md).
+
+## Current: MB21333 velocity-stereographic orbit chart — 2026-09-25
+
+The reusable `velocity_stereographic` chart is now present in MOASARC. It
+samples `(DS_raw, z_v1, z_v2)`, maps to the old manual ratio block, and adds
+the JAX autodiff `log|det d(old)/d(new)|` term exactly once. The new
+`CircularOrbitPhysicalAdapter` now connects that block to physical
+`(g1,g2,g3)` and the ordered GAPMOE circular interface without importing a
+likelihood or duplicating GAPMOE's physical Jacobian. DS raw affine context,
+MB21333 constants, theta-star scatter ownership, coordinate orders and runtime
+provenance are explicit metadata. The chart is an independent family:
+`linear` remains available, `q` remains reserved, and Kepler/eccentricity
+vectors are not included. Focused coverage is in
+`tests/test_velocity_stereographic.py` and
+`tests/test_circular_orbit_adapter.py`; the latter includes an independent
+old-algebra golden comparison and optional GAPMOE physical-output check.
+The focused chart/adapter gate is **17 passed**. The full canonical MOASARC
+suite is **169 passed, 7 failed**; all seven failures remain the pre-existing
+autodiff-vbm native exactness/provenance checks (roundoff-level equality and a
+native hash), not orbit/adapter regressions.
+
 ## Current: API and branch organization — 2026-09-09
 
 The higher-order geometry and engine connection is now at a deliberate

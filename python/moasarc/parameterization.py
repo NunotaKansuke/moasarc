@@ -4,6 +4,10 @@ Users describe physical parameters and priors.  moasarc owns the sampler
 coordinates: scalar support transforms are selected from the prior and
 coupled microlensing charts are selected by :class:`ParameterizationConfig`.
 There is intentionally no public arbitrary-reparameterization callback.
+The MB21333-compatible ``velocity_stereographic`` block is the one explicit
+three-coordinate orbit hook. Its event-side circular physical adapter lives in
+``moasarc.orbit_physics`` so this sampler layer does not own a likelihood or a
+GAPMOE physical Jacobian.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from .priors import Flat, LogFlat, LogNormal, LogUniform, Normal, Uniform
+from .orbit import VELOCITY_STEREOGRAPHIC, VelocityStereographicOrbitChart
 
 
 _PARALLAX_NAMES = ("piEN", "piEE")
@@ -26,22 +31,65 @@ class ParameterizationConfig:
 
     ``parallax='auto'`` starts from a direct pilot and permits the NUTS runner
     to fit and select an ``lb_conditional`` chart when the pilot has a
-    ring-like parallax posterior.  ``orbit`` is reserved for the built-in
-    circular-LOM chart family; scalar parameters remain automatic.
+    ring-like parallax posterior.  ``orbit`` selects an orbit-coordinate
+    family; ``velocity_stereographic`` is a reusable coordinate hook for the
+    MB21333 chart and does not replace the existing ``q`` reservation.
+    ``timescale_invariants`` samples ``log tE``, ``tE*u0``, ``log(tE*rho)`` and
+    ``log(tE*q)`` in place of ``tE``, ``u0``, ``rho`` and ``q``; the physical
+    priors are still evaluated on the decoded values and the chart Jacobian is
+    included, so the target density is unchanged.
     """
 
     parallax: str = "auto"
     orbit: str = "auto"
     conditional_harmonics: int = 5
+    orbit_chart: VelocityStereographicOrbitChart | None = None
+    orbit_adapter: Any = None
+    timescale_invariants: bool = False
 
     def __post_init__(self):
+        if not isinstance(self.timescale_invariants, bool):
+            raise TypeError("timescale_invariants must be a bool")
         if self.parallax not in {"auto", "direct", "lb_logpolar", "lb_conditional"}:
             raise ValueError(
                 "parallax must be 'auto', 'direct', 'lb_logpolar', or "
                 "'lb_conditional'"
             )
-        if self.orbit not in {"auto", "linear", "q"}:
-            raise ValueError("orbit must be 'auto', 'linear', or 'q'")
+        if self.orbit not in {
+            "auto", "linear", "q", VELOCITY_STEREOGRAPHIC, "circular", "kepler"
+        }:
+            raise ValueError(
+                "orbit must be 'auto', 'linear', 'q', 'circular', 'kepler', or "
+                "'velocity_stereographic'"
+            )
+        if self.orbit_chart is not None and not isinstance(
+            self.orbit_chart, VelocityStereographicOrbitChart
+        ):
+            raise TypeError("orbit_chart must be a VelocityStereographicOrbitChart")
+        if self.orbit == VELOCITY_STEREOGRAPHIC and self.orbit_chart is None:
+            object.__setattr__(
+                self,
+                "orbit_chart",
+                VelocityStereographicOrbitChart(),
+            )
+        if self.orbit != VELOCITY_STEREOGRAPHIC and self.orbit_chart is not None:
+            raise ValueError(
+                "orbit_chart is only valid with orbit='velocity_stereographic'"
+            )
+        if self.orbit in {"circular", "kepler", "q"} and self.orbit_adapter is None:
+            raise ValueError(
+                f"orbit={self.orbit!r} requires an explicit orbit_adapter"
+            )
+        if self.orbit not in {"circular", "kepler", "q"} and self.orbit_adapter is not None:
+            raise ValueError(
+                "orbit_adapter is only valid with orbit='circular', 'kepler' or 'q'"
+            )
+        if self.orbit_adapter is not None:
+            kind = getattr(self.orbit_adapter, "kind", None)
+            if kind != self.orbit:
+                raise ValueError(
+                    f"orbit_adapter kind {kind!r} does not match orbit={self.orbit!r}"
+                )
         if (
             isinstance(self.conditional_harmonics, bool)
             or int(self.conditional_harmonics) != self.conditional_harmonics
@@ -180,6 +228,67 @@ class _LogBlock(_Block):
         return result
 
 
+class _TimescaleInvariantBlock(_Block):
+    """``log tE``, ``tE*u0``, ``log(tE*rho)``, ``log(tE*q)`` sampler chart.
+
+    ``u0``, ``rho`` and ``q`` degenerate with ``tE`` along the light-curve
+    valley, but their products with ``tE`` are well constrained.  With
+    ``a=log tE, b=tE*u0, c=log(tE*rho), d=log(tE*q)`` the decoded values are
+    ``tE=e^a, u0=b e^-a, rho=e^(c-a), q=e^(d-a)``.  The map is triangular, so
+    ``|d(tE,u0,rho,q)/d(a,b,c,d)| = rho*q`` and the density of the physical
+    priors transforms exactly (a flat ``u0`` prior becomes ``e^-a`` in ``b``).
+    The coordinates are unbounded; any box support of the physical priors acts
+    as a hard wall.  ``u0``, ``rho`` and ``q`` are optional members.
+    """
+
+    _LABELS = {
+        "tE": "z_log_tE",
+        "u0": "z_tE_u0",
+        "rho": "z_log_tE_rho",
+        "q": "z_log_tE_q",
+    }
+
+    def __init__(self, names):
+        names = tuple(names)
+        if not names or names[0] != "tE":
+            raise ValueError("timescale invariants require tE first")
+        self.names = names
+        self.coordinate_names = tuple(self._LABELS[name] for name in names)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        log_tE = coordinates[0]
+        values = {"tE": jnp.exp(log_tE)}
+        logdet = jnp.asarray(0.0, dtype=coordinates.dtype)
+        for position, name in enumerate(self.names[1:], start=1):
+            coordinate = coordinates[position]
+            if name == "u0":
+                values["u0"] = coordinate * jnp.exp(-log_tE)
+            else:
+                log_value = coordinate - log_tE
+                values[name] = jnp.exp(log_value)
+                logdet = logdet + log_value
+        return values, logdet
+
+    def encode(self, values):
+        tE = float(values["tE"])
+        if not math.isfinite(tE) or tE <= 0.0:
+            raise ValueError("initial tE must be finite and positive")
+        encoded = [math.log(tE)]
+        for name in self.names[1:]:
+            value = float(values[name])
+            if not math.isfinite(value):
+                raise ValueError(f"initial {name} must be finite")
+            if name == "u0":
+                encoded.append(tE * value)
+                continue
+            if value <= 0.0:
+                raise ValueError(f"initial {name} must be positive")
+            encoded.append(math.log(tE * value))
+        return np.asarray(encoded)
+
+
 class _SourceFluxRatioBlock(_Block):
     """Positive source fluxes represented by a reference and log ratios."""
 
@@ -260,6 +369,118 @@ class _SourceFluxRatioBlock(_Block):
             "reference": self.reference_name,
             "log_reference_center": self.log_reference_center,
             "log_ratio_centers": dict(self.log_ratio_centers),
+        }
+
+
+class _SourceBaselineBlock(_Block):
+    """Joint source/baseline chart with physical ``Fb`` outputs.
+
+    The physical light-curve model remains
+
+    ``F = Fs * A + Fb``.
+
+    The sampler instead carries one source-flux ratio chart and one
+    baseline-flux coordinate per dataset.  Decoding applies
+
+    ``Fbase = Fs + Fb`` and returns ``Fb = Fbase - Fs``.
+
+    The transformation has unit determinant from ``(Fs, Fbase)`` to
+    ``(Fs, Fb)``; only the source-ratio Jacobian and the explicit affine
+    baseline scales contribute to the chart log determinant.
+    """
+
+    def __init__(self, source_names, reference_name, blend_names, initial, parameters):
+        self.source_block = _SourceFluxRatioBlock(
+            source_names, reference_name, initial
+        )
+        self.source_names = tuple(source_names)
+        self.blend_names = tuple(blend_names)
+        if len(self.source_names) != len(self.blend_names):
+            raise ValueError(
+                "baseline_source chart requires one blend flux per source flux"
+            )
+        if any(
+            not name.startswith("Fs_") or name[3:] != blend[3:]
+            for name, blend in zip(self.source_names, self.blend_names)
+        ):
+            raise ValueError(
+                "baseline_source chart source/blend names must match by dataset"
+            )
+
+        parameter_by_name = {parameter.name: parameter for parameter in parameters}
+        missing = [name for name in self.blend_names if name not in parameter_by_name]
+        if missing:
+            raise ValueError(
+                "baseline_source chart requires sampled blend parameters: "
+                + ", ".join(missing)
+            )
+
+        self.baseline_centers = {}
+        self.baseline_scales = {}
+        for source_name, blend_name in zip(self.source_names, self.blend_names):
+            source = float(initial[source_name])
+            blend = float(initial[blend_name])
+            center = source + blend
+            if not math.isfinite(center):
+                raise ValueError(
+                    f"initial baseline {blend_name!r} must be finite"
+                )
+            prior = parameter_by_name[blend_name].prior
+            scale = getattr(prior, "sigma", 1.0)
+            scale = float(scale)
+            if not math.isfinite(scale) or scale <= 0.0:
+                scale = 1.0
+            self.baseline_centers[blend_name] = center
+            self.baseline_scales[blend_name] = scale
+
+        self.names = self.source_names + self.blend_names
+        self.baseline_coordinate_names = tuple(
+            f"z_Fbase_{blend_name[3:]}" for blend_name in self.blend_names
+        )
+        self.coordinate_names = (
+            self.source_block.coordinate_names + self.baseline_coordinate_names
+        )
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        source_dimension = self.source_block.dimension
+        source_values, logdet = self.source_block.decode(
+            coordinates[:source_dimension]
+        )
+        values = dict(source_values)
+        for index, (source_name, blend_name) in enumerate(
+            zip(self.source_names, self.blend_names)
+        ):
+            scale = self.baseline_scales[blend_name]
+            baseline = (
+                self.baseline_centers[blend_name]
+                + scale * coordinates[source_dimension + index]
+            )
+            values[blend_name] = baseline - values[source_name]
+            logdet = logdet + jnp.log(jnp.asarray(abs(scale), dtype=coordinates.dtype))
+        return values, logdet
+
+    def encode(self, values):
+        source_coordinates = self.source_block.encode(values)
+        baseline_coordinates = []
+        for source_name, blend_name in zip(self.source_names, self.blend_names):
+            baseline = float(values[source_name]) + float(values[blend_name])
+            center = self.baseline_centers[blend_name]
+            scale = self.baseline_scales[blend_name]
+            if not math.isfinite(baseline):
+                raise ValueError(f"initial baseline {blend_name!r} must be finite")
+            baseline_coordinates.append((baseline - center) / scale)
+        return np.concatenate((source_coordinates, np.asarray(baseline_coordinates)))
+
+    def metadata(self):
+        return {
+            "kind": "source_baseline",
+            "physical": list(self.names),
+            "source": self.source_block.metadata(),
+            "baseline_names": list(self.blend_names),
+            "baseline_centers": dict(self.baseline_centers),
+            "baseline_scales": dict(self.baseline_scales),
         }
 
 
@@ -491,18 +712,132 @@ class _LBConditionalBlock(_Block):
         return self.model.metadata()
 
 
+class _VelocityStereographicBlock(_Block):
+    """Coupled block for a target written in old manual orbit coordinates."""
+
+    def __init__(self, chart: VelocityStereographicOrbitChart):
+        self.chart = chart
+        self.names = tuple(chart.old_coordinate_order)
+        self.coordinate_names = tuple(chart.coordinate_order)
+
+    def decode(self, coordinates):
+        old = self.chart.decode(coordinates)
+        return dict(zip(self.names, old)), self.chart.log_abs_det_jacobian(coordinates)
+
+    def encode(self, values):
+        old = np.asarray([values[name] for name in self.names], dtype=float)
+        return np.asarray(self.chart.encode(old), dtype=float)
+
+    def metadata(self):
+        result = self.chart.metadata()
+        result["kind"] = "velocity_stereographic_orbit"
+        result["physical_names"] = list(self.names)
+        return result
+
+
+class _OrbitRawBlock(_Block):
+    """Raw scalar-prior block followed by an adapter-owned derived map."""
+
+    def __init__(self, parameters, initial):
+        self._blocks = tuple(_scalar_block(parameter) for parameter in parameters)
+        self.names = tuple(parameter.name for parameter in parameters)
+        self.coordinate_names = tuple(
+            name for block in self._blocks for name in block.coordinate_names
+        )
+        self._initial = dict(initial)
+
+    @property
+    def dimension(self):
+        return sum(block.dimension for block in self._blocks)
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        values = {}
+        logdet = jnp.asarray(0.0, dtype=jnp.asarray(coordinates).dtype)
+        offset = 0
+        for block in self._blocks:
+            decoded, block_logdet = block.decode(
+                coordinates[offset:offset + block.dimension]
+            )
+            values.update(decoded)
+            logdet = logdet + block_logdet
+            offset += block.dimension
+        return values, logdet
+
+    def encode(self, values):
+        return np.concatenate([block.encode(values) for block in self._blocks])
+
+    def metadata(self):
+        return {
+            "kind": "orbit_raw",
+            "physical": list(self.names),
+            "coordinate_names": list(self.coordinate_names),
+            "blocks": [block.metadata() for block in self._blocks],
+        }
+
+
+class _OrbitAdapterBlock(_Block):
+    """Adapter route whose scalar block emits raw values for post-decode use."""
+
+    def __init__(self, adapter, raw_block):
+        self.adapter = adapter
+        self.raw_block = raw_block
+        self.names = tuple(raw_block.names)
+        self.coordinate_names = tuple(raw_block.coordinate_names)
+
+    @property
+    def dimension(self):
+        return self.raw_block.dimension
+
+    def decode(self, coordinates):
+        return self.raw_block.decode(coordinates)
+
+    def encode(self, values):
+        return self.raw_block.encode(values)
+
+    def metadata(self):
+        result = self.adapter.metadata()
+        result["kind"] = "orbit_adapter"
+        result["raw_block"] = self.raw_block.metadata()
+        return result
+
+
 class ParameterizationPlan:
     """Concrete built-in mapping from sampler coordinates to physical values."""
 
-    def __init__(self, parameters, blocks, initial_values, config):
+    def __init__(
+        self,
+        parameters,
+        blocks,
+        initial_values,
+        config,
+        *,
+        orbit_chart=None,
+        orbit_adapter=None,
+    ):
         self.parameters = tuple(parameters)
         self.blocks = tuple(blocks)
         self.config = config
+        self.orbit_chart = orbit_chart
+        self.orbit_adapter = orbit_adapter
         self._initial_values = dict(initial_values)
         self.coordinate_names = tuple(
             name for block in self.blocks for name in block.coordinate_names
         )
         self.physical_names = tuple(parameter.name for parameter in self.parameters)
+        self.derived_names = tuple(
+            getattr(orbit_adapter, "physical_output_names", ())
+            if orbit_adapter is not None else ()
+        )
+        if set(self.physical_names) & set(self.derived_names):
+            raise ValueError(
+                "orbit adapter derived outputs cannot also be independently sampled: "
+                + ", ".join(sorted(set(self.physical_names) & set(self.derived_names)))
+            )
+        self.output_names = self.physical_names + tuple(
+            name for name in self.derived_names if name not in self.physical_names
+        )
         if len(self.coordinate_names) != len(self.physical_names):
             raise RuntimeError("parameterization changed target dimension")
 
@@ -510,7 +845,7 @@ class ParameterizationPlan:
     def dimension(self):
         return len(self.coordinate_names)
 
-    def decode(self, position):
+    def decode(self, position, *, context=None):
         import jax.numpy as jnp
 
         position = jnp.asarray(position)
@@ -529,6 +864,18 @@ class ParameterizationPlan:
             values.update(decoded)
             logdet = logdet + block_logdet
             offset += block.dimension
+        if self.orbit_adapter is not None:
+            adapter_context = dict(context or {})
+            adapter_context.update(values)
+            # The adapter evaluates a finite stabilized branch for invalid
+            # physical contexts and returns ``-inf`` through its validity
+            # mask.  This keeps reverse-mode gradients out of NaN intermediates
+            # while preserving the target's hard support contract.
+            derived, adapter_logdet = self.orbit_adapter.decode_values(
+                adapter_context, safe=True
+            )
+            values.update(derived)
+            logdet = logdet + adapter_logdet
         return values, logdet
 
     def encode(self, values: Mapping[str, float]):
@@ -541,13 +888,27 @@ class ParameterizationPlan:
         return self.encode({})
 
     def metadata(self):
-        return {
+        result = {
             "coordinate_names": list(self.coordinate_names),
             "physical_names": list(self.physical_names),
+            "derived_names": list(self.derived_names),
+            "output_names": list(self.output_names),
             "parallax": self.config.parallax,
             "orbit": self.config.orbit,
             "blocks": [block.metadata() for block in self.blocks],
         }
+        if self.orbit_chart is not None:
+            result["orbit_chart"] = self.orbit_chart.metadata()
+        if self.orbit_adapter is not None:
+            result["orbit_adapter"] = self.orbit_adapter.metadata()
+        return result
+
+    def compose_orbit_target(self, old_target):
+        """Compose an old-coordinate target when a velocity chart is selected."""
+
+        if self.orbit_chart is None:
+            return old_target
+        return self.orbit_chart.compose_target(old_target)
 
 
 def _prior_initial(prior):
@@ -617,11 +978,8 @@ def build_parameterization(
     """Build the concrete plan selected by moasarc's supported options."""
 
     parameters = tuple(parameters)
-    if config.orbit == "q":
-        raise NotImplementedError(
-            "the built-in circular-LOM q chart is the next migration slice; "
-            "use orbit='auto' or 'linear' for the current HMC core"
-        )
+    orbit_chart = config.orbit_chart
+    orbit_adapter = config.orbit_adapter
     names = [parameter.name for parameter in parameters]
     initial = {parameter.name: _prior_initial(parameter.prior) for parameter in parameters}
     if initial_values:
@@ -646,9 +1004,29 @@ def build_parameterization(
     skipped = set()
     source_flux_names = ()
     source_flux_reference = None
+    source_flux_parameterization = "baseline_source"
+    source_flux_blend_names = ()
     if source_flux_chart is not None:
         source_flux_names = tuple(source_flux_chart["names"])
         source_flux_reference = str(source_flux_chart["reference"])
+        source_flux_parameterization = str(
+            source_flux_chart.get("flux_parameterization", "baseline_source")
+        ).lower()
+        source_flux_blend_names = tuple(
+            source_flux_chart.get(
+                "blend_names",
+                tuple(
+                    f"Fb_{name[3:]}"
+                    for name in source_flux_names
+                    if name.startswith("Fs_")
+                ),
+            )
+        )
+        if source_flux_parameterization not in {"independent", "baseline_source"}:
+            raise ValueError(
+                "source flux parameterization must be 'independent' or "
+                "'baseline_source'"
+            )
         missing = [name for name in source_flux_names if name not in names]
         if missing:
             raise ValueError(
@@ -669,16 +1047,112 @@ def build_parameterization(
                 raise ValueError(
                     f"source flux {name!r} must use a log-domain prior"
                 )
+        if source_flux_parameterization == "baseline_source":
+            missing_blends = [
+                name for name in source_flux_blend_names if name not in names
+            ]
+            if missing_blends:
+                raise ValueError(
+                    "baseline_source chart requires sampled blend parameters: "
+                    + ", ".join(missing_blends)
+                )
+            if len(source_flux_blend_names) != len(source_flux_names):
+                raise ValueError(
+                    "baseline_source chart requires one blend parameter per "
+                    "source flux"
+                )
+    velocity_chart_names = set()
+    if config.orbit == VELOCITY_STEREOGRAPHIC:
+        if orbit_chart is None:
+            raise RuntimeError("velocity_stereographic requires an orbit chart")
+        velocity_chart_names = set(orbit_chart.old_coordinate_order)
+        missing = sorted(velocity_chart_names - set(names))
+        if missing:
+            raise ValueError(
+                "velocity_stereographic target coordinates are missing: "
+                + ", ".join(missing)
+                + "; use chart.compose_target() for a target whose old orbit "
+                "coordinates are produced by a separate physical adapter"
+            )
+    adapter_raw_names = set()
+    adapter_inserted = False
+    if orbit_adapter is not None:
+        adapter_raw_names = set(orbit_adapter.sampler_coordinate_names)
+        missing = sorted(adapter_raw_names - set(names))
+        if missing:
+            raise ValueError(
+                f"{config.orbit} orbit adapter raw coordinates are missing: "
+                + ", ".join(missing)
+            )
+        derived = set(getattr(orbit_adapter, "physical_output_names", ()))
+        duplicate = sorted(derived & set(names))
+        if duplicate:
+            raise ValueError(
+                "orbit adapter outputs must be derived, not independently sampled: "
+                + ", ".join(duplicate)
+            )
+        if config.orbit == "circular" and not hasattr(orbit_adapter, "chart"):
+            raise TypeError("circular orbit adapter must expose its velocity chart")
+    chart_inserted = False
+    if config.timescale_invariants:
+        if "tE" not in names:
+            raise ValueError("timescale_invariants requires a tE parameter")
+        invariant_names = tuple(
+            name for name in ("tE", "u0", "rho", "q") if name in names
+        )
+    else:
+        invariant_names = ()
     for parameter in parameters:
         if parameter.name in skipped:
             continue
+        if invariant_names and parameter.name == invariant_names[0]:
+            blocks.append(_TimescaleInvariantBlock(invariant_names))
+            skipped.update(invariant_names)
+            continue
+        if orbit_adapter is not None and parameter.name in adapter_raw_names:
+            first_raw = orbit_adapter.sampler_coordinate_names[0]
+            if parameter.name != first_raw:
+                continue
+            raw_parameters = [
+                next(item for item in parameters if item.name == raw_name)
+                for raw_name in orbit_adapter.sampler_coordinate_names
+            ]
+            if config.orbit == "circular":
+                raw_block = _VelocityStereographicBlock(orbit_adapter.chart)
+            else:
+                raw_block = _OrbitRawBlock(raw_parameters, initial)
+            blocks.append(_OrbitAdapterBlock(orbit_adapter, raw_block))
+            skipped.update(adapter_raw_names)
+            adapter_inserted = True
+            continue
+        if (
+            config.orbit == VELOCITY_STEREOGRAPHIC
+            and parameter.name == orbit_chart.old_coordinate_order[0]
+        ):
+            blocks.append(_VelocityStereographicBlock(orbit_chart))
+            skipped.update(velocity_chart_names)
+            chart_inserted = True
+            continue
         if parameter.name in source_flux_names:
-            blocks.append(
-                _SourceFluxRatioBlock(
-                    source_flux_names, source_flux_reference, initial
+            if source_flux_parameterization == "baseline_source":
+                blocks.append(
+                    _SourceBaselineBlock(
+                        source_flux_names,
+                        source_flux_reference,
+                        source_flux_blend_names,
+                        initial,
+                        parameters,
+                    )
                 )
-            )
-            skipped.update(source_flux_names)
+                skipped.update(source_flux_names)
+                skipped.update(source_flux_blend_names)
+            else:
+                blocks.append(
+                    _SourceFluxRatioBlock(
+                        source_flux_names, source_flux_reference, initial
+                    )
+                )
+                skipped.update(source_flux_names)
             continue
         if parameter.name == "piEN" and parallax != "direct":
             if parallax == "lb_logpolar":
@@ -696,12 +1170,26 @@ def build_parameterization(
             continue
         blocks.append(_scalar_block(parameter))
 
+    if config.orbit == VELOCITY_STEREOGRAPHIC and not chart_inserted:
+        raise RuntimeError("velocity_stereographic orbit block was not inserted")
+    if orbit_adapter is not None and not adapter_inserted:
+        raise RuntimeError(f"{config.orbit} orbit adapter block was not inserted")
     concrete = ParameterizationConfig(
         parallax=parallax,
         orbit=config.orbit,
         conditional_harmonics=config.conditional_harmonics,
+        orbit_chart=orbit_chart,
+        orbit_adapter=orbit_adapter,
+        timescale_invariants=config.timescale_invariants,
     )
-    return ParameterizationPlan(parameters, blocks, initial, concrete)
+    return ParameterizationPlan(
+        parameters,
+        blocks,
+        initial,
+        concrete,
+        orbit_chart=orbit_chart,
+        orbit_adapter=orbit_adapter,
+    )
 
 
 def _fourier_design(phi, harmonics):
@@ -821,6 +1309,7 @@ def galactic_tangent_basis(ra_deg, dec_deg):
 
 
 __all__ = [
+    "VELOCITY_STEREOGRAPHIC",
     "ConditionalParallaxModel",
     "ParameterizationConfig",
     "ParameterizationPlan",

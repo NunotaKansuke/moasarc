@@ -41,7 +41,9 @@ fallback、batch 編成、diagnostics である。低レベル engine は渡さ�
 固定された数値方針を実行する。engine の native module を通常 API に漏らさない。
 
 `engine="auto"` は uniform source なら VBM、limb darkening があれば LCBININT を
-選び、compile 時に固定する。`execution="prepared"` は LCBININT では route plan、
+選び、compile 時に固定する。明示的な `engine="vbm"` では、LD対応版
+autodiff-vbmを使う場合に linear limb darkening (`d=0`) も選択できる。
+`execution="prepared"` は LCBININT では route plan、
 VBM では `jit_only` であり、どちらも通常の `auto`／`batch` の数値 target を変更しない。
 
 ## 統合 branch の正本

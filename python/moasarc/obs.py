@@ -78,7 +78,14 @@ class Site:
 
 
 class LightCurveData:
-    """One photometric dataset with error renormalization metadata."""
+    """One photometric dataset with error renormalization metadata.
+
+    ``flux_err`` is the quoted error supplied by the caller.  In addition to
+    the legacy fixed ``effective_flux_err`` array, keep a dimensionless copy
+    relative to the geometric-mean quoted error.  The latter lets a joint
+    likelihood infer an absolute error scale and an additive-floor fraction
+    without mixing the flux units of different datasets.
+    """
 
     def __init__(
         self,
@@ -113,6 +120,10 @@ class LightCurveData:
             raise ValueError("emin must be finite and non-negative")
         if np.any(~np.isfinite(self.flux_err)) or np.any(self.flux_err <= 0.0):
             raise ValueError("flux errors must be finite and positive")
+        self.error_reference = float(np.exp(np.mean(np.log(self.flux_err))))
+        self.normalized_flux_err = np.ascontiguousarray(
+            self.flux_err / self.error_reference
+        )
         self.effective_flux_err = self.k * np.sqrt(
             self.flux_err**2 + self.emin**2
         )

@@ -34,7 +34,7 @@ model.prior("Fb_KMTA", moasarc.Normal(0.0, 5.0))
 model.fixed("log_k_KMTA", 0.0)
 model.likelihood("gaussian")
 
-result = model.nuts(
+result = model.inference.nuts(
     num_warmup=1000,
     num_samples=1000,
     num_chains=4,
@@ -42,6 +42,71 @@ result = model.nuts(
 
 physical_samples = result.samples
 ```
+
+Inference procedures live under one model-bound namespace:
+
+```python
+mode = model.inference.optimize()          # full posterior, L-BFGS-B
+fit = model.inference.least_squares()      # residual chi-square, TRF by default
+approx = model.inference.pathfinder()      # L-BFGS path Gaussian approximation
+result = model.inference.nuts(init="pathfinder")
+```
+
+An already compiled target can be optimized and handed to Pathfinder without
+recompilation or chart conversion:
+
+```python
+target = model.compile()
+mode = model.inference.optimize(target=target)
+approx = model.inference.pathfinder(target=target, initial_position=mode)
+```
+
+`initial_position` is a sampler-coordinate vector or an
+`OptimizationResult` from the same target.
+
+For a target that has already been compiled (for example after a Fisher
+metric or legacy-chain transport step), pass it back to Pathfinder together
+with a covariance in that target's sampler-coordinate order.  This avoids a
+second `model.compile()` and carries the metric into the L-BFGS Gaussian:
+
+```python
+target = model.compile()
+approx = model.inference.pathfinder(
+    target=target,
+    initial_covariance=transported_covariance,
+    num_paths=1,
+    num_draws=64,
+)
+result = model.inference.nuts(init=approx)
+```
+
+`initial_covariance` accepts a diagonal vector, a dense positive-semidefinite
+matrix, or an object exposing `.covariance`.  It must use the same sampler
+coordinate order as `target`; Pathfinder regularizes its eigenvalues to the
+configured bounds before applying L-BFGS history updates.
+
+Path starts are controlled by `PathfinderConfig.start_strategy`.  The default
+`"auto"` uses the compiled target's initial position exactly for a single path
+and for the first path of a multi-path run; later paths use covariance-shaped
+jitter when an initial covariance is supplied.  Use `"center"` to start every
+path at the initial position, or `"jitter"` to request jitter for every path.
+With no covariance, jitter falls back to sampler-coordinate independent noise.
+
+`optimize()` and `pathfinder()` operate on the same sampler-coordinate
+`CompiledTarget` used by NUTS, including physical priors and exact chart
+Jacobians. `least_squares()` is deliberately different: it minimizes only the
+standardized residual vector exposed by the likelihood and therefore excludes
+priors, chart Jacobians, and Gaussian normalization terms. Its supported
+backends are SciPy `trf` and `lm`.
+
+Multi-path Pathfinder runs independent L-BFGS trajectories, selects a local
+Gaussian on each path by a Monte Carlo ELBO estimate, and importance-resamples
+from their mixture. The returned sampler-coordinate draws can initialize
+separate NUTS chains without collapsing them to one mode, and the approximate
+covariance seeds the NUTS warmup metric unless the caller supplies one.
+Single-path
+Pathfinder returns direct draws from its selected Gaussian. `model.nuts()` and
+`model.sample()` remain compatibility shortcuts for `model.inference.nuts()`.
 
 `model.prior(name, distribution)` declares a sampled physical quantity and
 its prior.  The HMC support transform and any coupled parameterization are
@@ -54,7 +119,7 @@ those parameters or change their priors. A mapping is useful for a locally
 optimized non-linear reference model:
 
 ```python
-result = model.nuts(
+result = model.inference.nuts(
     init_param={
         "t0": 9481.6,
         "tE": 17.8,
@@ -75,8 +140,8 @@ The public model always uses physical VBM coordinates
 
 | selection | behavior |
 | --- | --- |
-| `engine="auto"` | uniform source uses `vbm`; limb-darkened source uses `lcbinint` |
-| `engine="vbm"` | force autodiff-vbm; rejects non-zero limb darkening |
+| `engine="auto"` | uniform or unspecified source uses `vbm`; limb-darkened source uses `lcbinint` |
+| `engine="vbm"` | force autodiff-vbm; supports fixed linear limb darkening when the LD-capable build is installed |
 | `engine="lcbinint"` | force lcbinint for uniform or limb-darkened sources |
 
 For an `Event`, automatic selection is made independently for each dataset and
@@ -86,6 +151,22 @@ explicit whole-curve batch route for both engines, including through
 `BayesModel.predict`, likelihoods and HMC. This changes the default numerical
 target from the historical wrappers; use `Numerics(execution="legacy")` for
 explicit compatibility. It does not change physical coordinates or priors.
+
+The VBM adapter accepts both the ecosystem M1 native ABI and newer
+`autodiff_vbm.binary_mag_from_trajectory` builds. For fixed linear limb
+darkening it additionally requires the matching
+`binary_mag_limb_darkening_from_trajectory` API; two-coefficient profiles
+remain on LCBININT.
+
+For the normal `engine="auto"`/LCBININT limb-darkened route, the native
+trajectory dispatcher chooses `point_source`, `hexadecapole`, or an
+inverse-ray finite-source method independently at each epoch. The ordinary
+batch path therefore does not force the complete light curve through finite
+source integration. Explicit `engine="vbm"` linear-LD freezes VBM's own
+point/finite criterion once at preparation and reuses that mask throughout
+the HMC target. VBM's LD ABI has no hexadecapole branch, so its finite rows
+use the finite-contour LD integrator; use `auto`/LCBININT when hexadecapole or
+inverse-ray routes are desired.
 
 Configure the normal route without importing either native library:
 
@@ -135,11 +216,12 @@ an alias). `BayesModel.compile(initial_values=...)` or `model.prepare(values)`
 calibrates one LCBININT route plan and shares it between prediction and
 likelihood. The plan is accepted only after value and geometry-Jacobian checks;
 otherwise the report says why it was rejected and the ordinary algebraic route
-continues. VBM reports `jit_only` because its current ABI has no separate route
-calibration. Dynamic lens separation (`s(t)`) is not forced through a static
-plan: finite-source orbital batches use LCBININT's native trajectory
-dispatcher, while point-only batches keep the point plan. This route remains
-opt-in and must pass the same value and geometry-Jacobian gate.
+continues. VBM uniform-source preparation remains `jit_only`; its linear-LD
+adapter now reports a frozen point/finite route plan. Dynamic lens separation
+(`s(t)`) is not forced through a static plan: finite-source orbital batches use
+LCBININT's native trajectory dispatcher, while point-only batches keep the
+point plan. This route remains opt-in and must pass the same value and
+geometry-Jacobian gate.
 
 When the optional LCBININT JAX extension is built, point-source groups use a
 batched native FFI with the engine's existing warm-start root cache; developer
@@ -206,10 +288,43 @@ renormalization belongs to `LightCurveData`. The joint residual multiplier is
 represented by `log_k_<dataset>`; declare its prior explicitly or fix it to zero
 to retain the quoted errors. No implicit improper flux/noise prior is inserted.
 
-The physical samples contain every `Fs_<dataset>`. Internally, HMC uses
-`log(Fs_reference)` and `log(Fs_i/Fs_reference)` with the exact Jacobian. Blend fluxes are
-sampled jointly as ordinary physical parameters. The removed `flux=` option
-and `flux_all` shortcut are rejected explicitly.
+For raw quoted errors, the joint likelihood also supports the explicit
+absolute-scale/ratio chart:
+
+```python
+model.photometry(reference="MOA_Red", noise="absolute_ratio")
+model.prior("error_scale_MOA_Red", moasarc.LogFlat())
+model.prior("error_floor_ratio_MOA_Red", moasarc.HalfCauchy(1.0))
+model.likelihood("gaussian")
+```
+
+For each dataset `d`, MOASARC defines
+
+```text
+sigma_star = geometric_mean(quoted_flux_err)
+A_d = error_scale_d = K_d * sigma_star
+r_d = error_floor_ratio_d = S_d / A_d
+sigma_eff_i = A_d * sqrt((sigma_i/sigma_star)^2 + r_d^2)
+```
+
+Thus the physical values recovered by
+`LightCurveLikelihood.noise_parameters(values)` are
+`k = error_scale / sigma_star` and `S = error_scale * error_floor_ratio`.
+The `emin` stored on `LightCurveData` remains the legacy fixed-data
+quadrature floor and is not the sampled `S` in this route. The raw quoted
+error array must therefore be passed without reapplying a historical
+`.norm` correction.
+
+The physical samples contain every `Fs_<dataset>` and `Fb_<dataset>`. Internally,
+HMC uses `log(Fs_reference)` and `log(Fs_i/Fs_reference)` with the exact
+Jacobian. By default, MOASARC uses the better-conditioned
+`flux_parameterization="baseline_source"` chart: it samples `Fbase=Fs+Fb`
+and returns the physical `Fb=Fbase-Fs`; the likelihood is algebraically
+evaluated as `Fbase + Fs*(A-1)`. The blend-prior density remains evaluated on
+physical `Fb`, and the affine chart Jacobian is included exactly once. The
+explicit `flux_parameterization="independent"` value remains only as a
+compatibility escape hatch. The removed `flux=` option and `flux_all` shortcut
+are rejected explicitly.
 
 `student_t` and `gp` are reserved joint-posterior families. Their numerical
 implementations are not migrated yet and currently fail explicitly. GP kernel
@@ -327,6 +442,48 @@ config = moasarc.hmc.NUTSConfig(
 )
 result = model.nuts(config=config)
 ```
+
+An optional `NUTSConfig.inverse_mass_matrix` supplies an initial NumPyro
+inverse mass matrix in the compiled sampler-coordinate order. A one-dimensional
+array is diagonal; a dense array requires `dense_mass=True`. MOASARC validates
+the dimension and positive definiteness at the NUTS boundary. Set
+`adapt_mass_matrix=False` only when the supplied metric is deliberately fixed;
+otherwise it is used as the warmup initial metric and can be adapted.
+
+An optional `NUTSConfig.fisher_metric` estimates an initial local metric at the
+actual HMC starting point. The estimate is the regularized observed posterior
+information, `-Hessian(log_density)`, in sampler coordinates; it includes the
+declared prior and sampler Jacobian and is not an expected per-observation
+Fisher estimate. If a backend has no second-order AD rule, `derivative_method`
+`"auto"` falls back to central finite differences of the supported first
+gradient, recording the method and step in the metadata. Negative or weak
+eigenvalues are clipped to a documented positive interval. Use
+`moasarc.estimate_fisher_covariance(target)` when the estimate must be
+inspected or persisted explicitly. The resulting initial metric and
+eigenspectrum are stored in `result.adaptation["initial_metric"]`. The option
+is off by default and does not change the target or its Jacobian.
+
+For high-dimensional photometric targets, `NUTSConfig.potential_evaluation`
+defaults to `"callback"`. This evaluates NumPyro's potential through the
+already compiled `CompiledTarget.value_and_grad` and keeps the large likelihood
+outside the dynamic NUTS compilation graph. The callback returns the exact
+target value and gradient; it is not a finite-difference approximation. The
+previous inlined path remains available as `potential_evaluation="inline"` for
+compatibility benchmarks. The callback path uses reverse-mode gradients and is
+best paired with the default sequential chain method.
+
+The independent MB21333 velocity-direction orbit chart is available as
+`orbit="velocity_stereographic"`; see the
+[chart contract](docs/ecosystem/velocity-stereographic-chart.md) for its
+`(DS_raw, z_v1, z_v2)` order, old-ratio boundary, and Jacobian convention.
+The existing `q` chart remains reserved and is not replaced.
+
+For circular-orbit integrations, `moasarc.CircularOrbitPhysicalAdapter` maps
+the old chart block plus the seven-coordinate lens `theta`, a realized
+`theta_star`, and parallax to physical
+`(g1,g2,g3)` and GAPMOE's ordered light-curve interface. It records the
+event-side DS raw calibration and adds only the chart/gamma coordinate terms;
+GAPMOE remains responsible for its LC-to-physical Jacobian.
 
 With `parallax="auto"`, moasarc can run a direct pilot, detect a ring-like
 posterior, fit the event-local periodic `m(phi)` / `s(phi)` model, and rerun
