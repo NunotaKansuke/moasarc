@@ -12,6 +12,8 @@ T = np.array([-.02, 0., .02])
 def test_native_cache_keys_cover_geometry_tolerances_profile_and_policy():
     import lcbinint._lcbinint as native
     api = native._jax_ir
+    if not hasattr(api, "reset_geometry_cache"):
+        pytest.skip("the integration ABI exposes worker cache counters")
     api.reset_geometry_cache(False)
     plan = EvaluationPlan()
     def evaluate(p=P, plan=plan):
@@ -48,6 +50,8 @@ def test_native_cache_is_bounded_and_reset_reaches_worker_threads():
     from concurrent.futures import ThreadPoolExecutor
     import lcbinint._lcbinint as native
     api = native._jax_ir
+    if not hasattr(api, "reset_geometry_cache"):
+        pytest.skip("the integration ABI exposes worker cache counters")
     api.reset_geometry_cache(True)
     def run(_):
         result = NativeM1Batch.value_jacobian_f64_v1('lcbinint', P, T, EvaluationPlan())

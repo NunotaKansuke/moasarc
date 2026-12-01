@@ -46,7 +46,10 @@ def test_linear_limb_darkening_uses_finite_source_routes(execution):
     )
     curve = model._microlensing_terms()[0].curve
     report = model.prepare(PARAMETERS)["MOA_R"]
-    if execution == "prepared":
+    experiment = curve.configuration()["abi_version"] == "lcbinint-algebraic-batch-v2"
+    if experiment:
+        assert report.status == ("jit_only" if execution == "prepared" else "not_requested")
+    elif execution == "prepared":
         assert report.status == "prepared"
         assert "point_source" in report.methods
         assert "hexadecapole" in report.methods
@@ -79,7 +82,10 @@ def test_linear_limb_darkening_uses_finite_source_routes(execution):
         _data().time, PARAMETERS
     )
     assert np.isfinite(np.asarray(prediction)).all()
-    if execution == "prepared":
+    if experiment:
+        assert np.all(np.isin(np.asarray(diagnostics["status"]), [2, 3]))
+        assert np.isnan(diagnostics["gradient_error"]).all()
+    elif execution == "prepared":
         assert np.all(np.asarray(diagnostics["status"]) == 0)
     else:
         assert np.all(np.asarray(diagnostics["status"]) == 3)
@@ -145,7 +151,8 @@ def test_uniform_batch_curve_uses_ordinary_pipeline_for_finite_values_and_gradie
         numerics=moasarc.Numerics(execution="batch", finite_source="finite"),
     )
     curve = model._microlensing_terms()[0].curve
-    assert curve.configuration()["value_route"] == "ordinary-routed-pipeline"
+    experiment = curve.configuration()["abi_version"] == "lcbinint-algebraic-batch-v2"
+    assert curve.configuration()["value_route"] == ("algebraic-boundary" if experiment else "ordinary-routed-pipeline")
 
     magnification = np.asarray(curve.magnification(times, values))
     assert np.isfinite(magnification).all()
@@ -153,8 +160,8 @@ def test_uniform_batch_curve_uses_ordinary_pipeline_for_finite_values_and_gradie
     diagnostic_value, diagnostics = curve.evaluate_with_diagnostics(times, values)
     np.testing.assert_array_equal(np.asarray(diagnostic_value), magnification)
     assert np.isfinite(np.asarray(diagnostic_value)).all()
-    assert np.all(np.asarray(diagnostics["status"]) == 3)
-    assert np.all(np.asarray(diagnostics["fallback_used"]))
+    assert np.all(np.asarray(diagnostics["status"]) == (2 if experiment else 3))
+    assert np.all(np.asarray(diagnostics["fallback_used"]) == (not experiment))
 
     value, gradient = jax.value_and_grad(
         lambda t0: jnp.sum(curve.magnification(times, {**values, "t0": t0}))
@@ -192,8 +199,16 @@ def test_uniform_ordinary_pipeline_chunks_long_dataset():
 def test_fixed_route_matches_ordinary_lcbinint_linear_dispatcher():
     lcbinint = pytest.importorskip("lcbinint")
     times = _data().time
+    from lcbinint_jax import cpp_backend
+    options = dict(tol=1e-4, reltol=1e-4)
+    if not hasattr(cpp_backend, "binary_algebraic_boundary_batch_value_jacobian_ffi"):
+        # The experiment FFI uses radial integration. Match the reference
+        # chart explicitly since its Python LightCurve defaults to angular.
+        options.update(coordinates="vbm", finite_source_backend="algebraic_boundary",
+                       binary_integration_chart="radial", finite_source_tol=1e-4,
+                       finite_source_reltol=1e-4)
     reference_curve = lcbinint.LightCurve(
-        options=lcbinint.Options(tol=1.0e-4, reltol=1.0e-4),
+        options=lcbinint.Options(**options),
         limb_darkening=lcbinint.LimbDarkening.linear(0.55845),
     )
     reference = np.asarray(reference_curve(times, PARAMETERS))

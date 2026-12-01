@@ -13,7 +13,12 @@ checkout. The experiment batch ABI tested with both implementations comes from
 `experiment/algebraic_boundary` at `eaace99a`. It supports per-epoch separation,
 uniform or linear limb darkening, and a fixed point/finite mask. It returns
 convergence and support flags. Numerical gradient-error estimates are unavailable
-on this ABI. The older integration ABI remains supported.
+on this ABI. The JAX batch and C++ direct interfaces use the upstream native
+routing defaults. The experiment Python LightCurve also offers the fixed-angle
+chart and defaults to it for COM/VBM binaries. MOASARC continues to compute
+its own observer trajectory with linear ephemeris interpolation. Standalone
+LCBININT LightCurve uses Hermite interpolation on the experiment branch.
+The older integration ABI remains supported.
 
 Two self-contained packages retain the other model conventions and their history:
 

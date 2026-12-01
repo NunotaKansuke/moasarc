@@ -710,7 +710,7 @@ def _lcbinint_experiment_geometry(geometry, plan, *, jacobian):
                 (-dx, -dy, drho if use_radius else jnp.zeros_like(drho), -dq / q**2, ds), axis=1
             ))
     if plan.strict:
-        value = jnp.where(status == 0, value, jnp.nan)
+        value = jnp.where(status == _STATUS_CODES["VALUE_UNCERTIFIED"], jnp.nan, value)
         gradient = jnp.where(status[:, None] == 0, gradient, jnp.nan)
     error = jnp.full_like(x, jnp.nan)
     unavailable = jnp.full(x.shape, _UNAVAILABLE, dtype=jnp.int32)
@@ -1364,6 +1364,7 @@ class _BatchCurve:
         # dispatcher directly, so it cannot accidentally become all-finite.
         self._requires_finite_route_plan = bool(
             self.name == "lcbinint"
+            and plan.integrator_id != "lcbinint-algebraic-batch-v2"
             and any(float(value) != 0.0 for value in plan.fixed_limb_darkening)
             and self._preparation_policy == "prepared"
         )
@@ -1581,12 +1582,6 @@ class _BatchCurve:
             and not force
         ):
             return self._preparation_report
-        if self._plan.integrator_id == "lcbinint-algebraic-batch-v2":
-            self._preparation_report = no_op_report(
-                self.name, self._preparation_policy, status="jit_only",
-                reason="the experiment ABI routes epochs within each native batch",
-            )
-            return self._preparation_report
         if times is None:
             times = self.geometry.times
         if times is None:
@@ -1633,6 +1628,24 @@ class _BatchCurve:
                 reused=True,
                 calls=self._preparation_calls,
             )
+            return self._preparation_report
+
+        if self._plan.integrator_id == "lcbinint-algebraic-batch-v2" and (
+            self._dynamic_separation or self._plan.finite_mask != "all_false"
+        ):
+            # Static point-only models can reuse the fixed point plan below.
+            # The experiment finite/dynamic dispatcher chooses routes per call.
+            from ._preparation import PreparationReport
+
+            started = time.perf_counter()
+            self._evaluate(jnp.asarray(times, dtype=jnp.float64), *theta).block_until_ready()
+            self._preparation_report = PreparationReport(
+                self.name, self._preparation_policy, "jit_only", None,
+                elapsed_seconds=time.perf_counter() - started, calls=self._preparation_calls,
+                geometry_fingerprint=fingerprint,
+                reason="experiment ABI routes finite or moving-lens epochs per native call",
+            )
+            self._prepared_geometry = arrays
             return self._preparation_report
 
         if self.name == "vbm":

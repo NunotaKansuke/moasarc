@@ -1,4 +1,7 @@
 """Geometry ownership, native agreement, chain rule and preparation budgets."""
+import json
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -92,20 +95,15 @@ def test_high_order_missing_parameter_fails_before_sampling():
 
 
 @pytest.mark.parametrize('engine', ['vbm', 'lcbinint'])
-def test_high_order_ad_uses_one_native_jacobian_and_no_forward(engine):
+def test_high_order_ad_uses_one_native_jacobian_and_no_forward(engine, native_counter):
+    counts = native_counter(engine)
     model = moasarc.BayesModel(event=event(), engine=engine,
         microlensing=moasarc.MicrolensModel(parallax=True,orbital_motion='circular',t_ref=9500.2))
     f = jax.jit(jax.value_and_grad(lambda pi: model.predict(dict(P,piEN=pi))['I'].magnification.sum()))
     jax.block_until_ready(f(.1))
-    if engine == 'vbm':
-        from autodiff_vbm._kernel import native_contract_call_counters as counts
-        counts(reset=True)
-    else:
-        from lcbinint_jax import algebraic_boundary_batch_call_counters as counts
-        from lcbinint_jax import reset_algebraic_boundary_batch_call_counters
-        reset_algebraic_boundary_batch_call_counters()
+    before = counts()
     jax.block_until_ready(f(.11))
-    assert counts() == {'forward':0, 'jacobian':1}
+    assert counts() == {'forward': before['forward'], 'jacobian': before['jacobian'] + 1}
 
 
 def test_prepared_sky_cannot_silently_change():
@@ -124,6 +122,20 @@ def test_prepared_observation_times_cannot_silently_change():
         model.predict(P)
 
 
+def _check_linear_native_reference(site, times, actual, native):
+    # MOASARC owns the trajectory and retains linear observer interpolation.
+    # The experiment LightCurve switched its observer ephemeris to Hermite.
+    from lcbinint_jax import cpp_backend
+
+    fixture = json.loads((Path(__file__).parent / "data/linear_parallax_geometry.json").read_text())
+    reference = fixture[site]
+    np.testing.assert_array_equal(times, reference["t"])
+    for row, name in enumerate(("source_x", "source_y")):
+        np.testing.assert_allclose(actual[row], -np.asarray(reference[name]), atol=2e-12, rtol=2e-12)
+        if hasattr(cpp_backend, "binary_algebraic_boundary_batch_value_jacobian_ffi"):
+            np.testing.assert_allclose(actual[row], -np.asarray(getattr(native, name)), atol=2e-12, rtol=2e-12)
+
+
 def test_prepared_parallax_matches_independent_native_geometry():
     import lcbinint as lc
     times = np.array([9470., 9500.2, 9530.])
@@ -135,8 +147,7 @@ def test_prepared_parallax_matches_independent_native_geometry():
         site=lc.obs.Site('ground', -29., -70.7),
         options=lc.Options(coordinates='vbm')).finite_source_geometry(times,
             {name:P[name] for name in geometry.names})
-    np.testing.assert_allclose(actual[0], -np.asarray(native.source_x), atol=2e-12, rtol=2e-12)
-    np.testing.assert_allclose(actual[1], -np.asarray(native.source_y), atol=2e-12, rtol=2e-12)
+    _check_linear_native_reference("ground", times, actual, native)
 
 
 def test_prepared_parallax_rejects_observation_time_derivatives():
@@ -176,8 +187,7 @@ def test_space_site_preparation_matches_native_and_validates_coverage():
     native = lc.LightCurve(model=lc.Model(parallax=True,terrestrial=True,
         sky=lc.obs.SkyCoord(267.,-34.),t_ref=9500.2),site=lc.obs.Site('space',table),
         options=lc.Options(coordinates='vbm')).finite_source_geometry(T,{n:P[n] for n in g.names})
-    np.testing.assert_allclose(actual[0],-np.asarray(native.source_x),atol=2e-12,rtol=2e-12)
-    np.testing.assert_allclose(actual[1],-np.asarray(native.source_y),atol=2e-12,rtol=2e-12)
+    _check_linear_native_reference("space", T, actual, native)
     with pytest.raises(ValueError,match='outside space ephemeris'):
         PreparedGeometry(config,times=T+100,sky=event().sky,site=moasarc.Site('space',table))
 

@@ -12,10 +12,13 @@ PHYSICAL=dict(t0=0.,tE=1.,u0=.2,alpha=.3,s=1.2,q=.1,rho=.01)
 # VBM carries derivatives and has no gradient budget; only lcbinint certifies.
 @pytest.mark.parametrize('engine', ['lcbinint'])
 def test_default_retains_uncertified_gradient_and_opt_in_warning(engine):
+    from lcbinint_jax import cpp_backend
+    experiment = not hasattr(cpp_backend, "binary_algebraic_boundary_batch_value_jacobian_ffi")
+    epochs = np.array([5.0 if experiment else 0.0])
     plan=moasarc.EvaluationPlan(gradient_atol=1e-30)
     assert plan.strict is False and plan.warn_on_uncertified is False
     def evaluate(selected):
-        return moasarc.compile_m1_curve(engine,PHYSICAL,np.array([0.]),selected).native(True)
+        return moasarc.compile_m1_curve(engine,PHYSICAL,epochs,selected).native(True)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         approximate=evaluate(plan)
@@ -26,7 +29,10 @@ def test_default_retains_uncertified_gradient_and_opt_in_warning(engine):
     assert int(strict.status[0]) == 3
     np.testing.assert_array_equal(strict.A,approximate.A)
     assert np.isnan(strict.J_geom).all()
-    assert strict.gradient_error[0] > plan.gradient_atol
+    if strict.metadata["abi_version"] == "lcbinint-algebraic-batch-v2":
+        assert np.isnan(strict.gradient_error[0])
+    else:
+        assert strict.gradient_error[0] > plan.gradient_atol
     reporting=replace(plan,warn_on_uncertified=True)
     assert reporting.plan_hash() == plan.plan_hash()
     with pytest.warns(RuntimeWarning,match='GRAD_UNCERTIFIED'):
@@ -36,7 +42,7 @@ def test_default_retains_uncertified_gradient_and_opt_in_warning(engine):
     # Warning callbacks must work at runtime under JIT, not only at tracing.
     @jax.jit
     def compiled(t0):
-        return moasarc.compile_m1_curve(engine,{**PHYSICAL,'t0':t0},jnp.array([0.]),reporting).value()
+        return moasarc.compile_m1_curve(engine,{**PHYSICAL,'t0':t0},jnp.asarray(epochs),reporting).value()
     with pytest.warns(RuntimeWarning,match='GRAD_UNCERTIFIED'):
         jax.jvp(compiled,(jnp.array(0.),),(jnp.array(1.),))[1].block_until_ready()
         jax.effects_barrier()

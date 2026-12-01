@@ -55,7 +55,7 @@ def test_lcbinint_point_preparation_installs_one_fixed_plan_and_jvp():
     assert reused.calls == 2
 
 
-def test_prepared_valid_route_does_not_eagerly_run_algebraic_fallback():
+def test_prepared_valid_route_does_not_eagerly_run_algebraic_fallback(native_counter):
     """A certified plan must not pay for both branches of a JAX where."""
 
     model = moasarc.BayesModel(
@@ -69,16 +69,11 @@ def test_prepared_valid_route_does_not_eagerly_run_algebraic_fallback():
     curve = model._microlensing_terms()[0].curve
     model.prepare(P)
 
-    from lcbinint_jax import (
-        algebraic_boundary_batch_call_counters,
-        reset_algebraic_boundary_batch_call_counters,
-    )
-
-    reset_algebraic_boundary_batch_call_counters()
+    counters = native_counter("lcbinint")
     result = curve.magnification(data().time, P)
     result.block_until_ready()
     assert np.isfinite(np.asarray(result)).all()
-    assert algebraic_boundary_batch_call_counters() == {
+    assert counters() == {
         "forward": 0,
         "jacobian": 0,
     }
@@ -110,8 +105,11 @@ def test_orbit_with_changing_separation_uses_native_trajectory_route():
     )
     values = {**P, "g1": 0.02, "g2": 0.01, "g3": 0.01}
     report = model.prepare(values)["I"]
-    assert report.status == "prepared"
-    assert report.methods == ("trajectory_dispatch", "trajectory_dispatch")
+    if model.engine_diagnostics()["datasets"]["I"]["abi_version"] == "lcbinint-algebraic-batch-v2":
+        assert report.status == "jit_only"
+    else:
+        assert report.status == "prepared"
+        assert report.methods == ("trajectory_dispatch", "trajectory_dispatch")
     assert np.isfinite(model.predict(values)["I"].magnification).all()
 
 
@@ -129,8 +127,11 @@ def test_orbit_point_route_keeps_point_source_plan_and_geometry_jvp():
     curve = model._microlensing_terms()[0].curve
     values = {**P, "g1": 0.02, "g2": 0.01, "g3": 0.01}
     report = model.prepare(values)["I"]
-    assert report.status == "prepared"
-    assert report.methods == ("point_source", "point_source")
+    if curve.configuration()["abi_version"] == "lcbinint-algebraic-batch-v2":
+        assert report.status == "jit_only"
+    else:
+        assert report.status == "prepared"
+        assert report.methods == ("point_source", "point_source")
     value, gradient = jax.jit(
         jax.value_and_grad(
             lambda t0: curve.magnification(
