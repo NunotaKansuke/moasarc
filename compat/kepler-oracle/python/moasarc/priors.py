@@ -1,0 +1,178 @@
+"""Backend-neutral one-dimensional priors.
+
+Priors live in physical parameter space.  A :class:`~moasarc.BayesModel` may use a
+different optimizer-space coordinate and adds that coordinate transform's
+Jacobian exactly once.
+"""
+
+from __future__ import annotations
+
+import math
+
+
+class Prior:
+    """Small protocol implemented by all built-in priors."""
+
+    optimizer_transform = "identity"
+
+    def bounds(self):
+        raise NotImplementedError
+
+    def log_prob(self, value):
+        raise NotImplementedError
+
+    def jax_log_prob(self, value):
+        """JAX-compatible physical-space log density.
+
+        HMC targets require this method to remain differentiable for traced
+        scalar inputs.  Custom priors may implement the same small protocol.
+        """
+        raise NotImplementedError
+
+
+class Flat(Prior):
+    """Improper flat prior on the real line.
+
+    This is appropriate for samplers whose posterior is made proper by other
+    terms.  It deliberately has no finite optimisation bounds; bounded global
+    optimisers should therefore receive explicit bounds from their caller.
+    """
+
+    def bounds(self):
+        return -math.inf, math.inf
+
+    def log_prob(self, value):
+        value = float(value)
+        return 0.0 if math.isfinite(value) else float("-inf")
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        return jnp.where(jnp.isfinite(value), 0.0, -jnp.inf)
+
+
+class LogFlat(Prior):
+    """Improper log-uniform prior on positive values, without box support.
+
+    With the default log optimiser transform its ``-log(value)`` density and
+    transform Jacobian cancel.  This retains the usual scale-invariant
+    parameterization while removing artificial lower and upper cutoffs.
+    """
+
+    optimizer_transform = "log"
+
+    def bounds(self):
+        return 0.0, math.inf
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value) or value <= 0.0:
+            return float("-inf")
+        return -math.log(value)
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        safe = jnp.where(value > 0.0, value, 1.0)
+        density = -jnp.log(safe)
+        valid = jnp.isfinite(value) & (value > 0.0)
+        return jnp.where(valid, density, -jnp.inf)
+
+
+class Uniform(Prior):
+    """Uniform density on the closed interval ``[lower, upper]``."""
+
+    def __init__(self, lower=-1.0e15, upper=1.0e15):
+        self.lower = float(lower)
+        self.upper = float(upper)
+        if not (math.isfinite(self.lower) and math.isfinite(self.upper)):
+            raise ValueError("Uniform bounds must be finite")
+        if not self.lower < self.upper:
+            raise ValueError("Uniform upper bound must exceed lower bound")
+        self._log_norm = -math.log(self.upper - self.lower)
+
+    def bounds(self):
+        return self.lower, self.upper
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value) or value < self.lower or value > self.upper:
+            return float("-inf")
+        return self._log_norm
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        valid = jnp.isfinite(value) & (value >= self.lower) & (value <= self.upper)
+        return jnp.where(valid, self._log_norm, -jnp.inf)
+
+
+class Normal(Prior):
+    """Normal density, with finite optimizer bounds at ``mean ± 10 sigma``."""
+
+    def __init__(self, mean, sigma):
+        self.mean = float(mean)
+        self.sigma = float(sigma)
+        if not math.isfinite(self.mean):
+            raise ValueError("Normal mean must be finite")
+        if not math.isfinite(self.sigma) or self.sigma <= 0.0:
+            raise ValueError("Normal sigma must be finite and positive")
+        self._log_norm = -math.log(self.sigma) - 0.5 * math.log(2.0 * math.pi)
+
+    def bounds(self):
+        return self.mean - 10.0 * self.sigma, self.mean + 10.0 * self.sigma
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value):
+            return float("-inf")
+        z = (value - self.mean) / self.sigma
+        return self._log_norm - 0.5 * z * z
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        z = (value - self.mean) / self.sigma
+        density = self._log_norm - 0.5 * z * z
+        return jnp.where(jnp.isfinite(value), density, -jnp.inf)
+
+
+class LogUniform(Prior):
+    """Jeffreys density on a positive interval, sampled in log coordinates."""
+
+    optimizer_transform = "log"
+
+    def __init__(self, lower, upper):
+        self.lower = float(lower)
+        self.upper = float(upper)
+        if not (math.isfinite(self.lower) and math.isfinite(self.upper)):
+            raise ValueError("LogUniform bounds must be finite")
+        if self.lower <= 0.0:
+            raise ValueError("LogUniform lower bound must be positive")
+        if not self.lower < self.upper:
+            raise ValueError("LogUniform upper bound must exceed lower bound")
+        self._log_norm = -math.log(math.log(self.upper / self.lower))
+
+    def bounds(self):
+        return self.lower, self.upper
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value) or value < self.lower or value > self.upper:
+            return float("-inf")
+        return self._log_norm - math.log(value)
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        safe = jnp.where(value > 0.0, value, 1.0)
+        density = self._log_norm - jnp.log(safe)
+        valid = (
+            jnp.isfinite(value)
+            & (value >= self.lower)
+            & (value <= self.upper)
+        )
+        return jnp.where(valid, density, -jnp.inf)
+
+
+__all__ = ["Prior", "Flat", "LogFlat", "Uniform", "Normal", "LogUniform"]

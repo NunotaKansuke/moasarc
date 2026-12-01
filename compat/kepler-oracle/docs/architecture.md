@@ -1,0 +1,171 @@
+# HMC-first architecture
+
+## Contract
+
+The stable public contract is physical-space model construction:
+
+```text
+Event + MicrolensModel + physical parameters + priors + differentiable terms
+                              |
+                              v
+                  ParameterizationPlan
+                              |
+                    decode + exact log|J|
+                              |
+                              v
+                       CompiledTarget
+                  log_density / value_and_grad
+                              |
+                              v
+                        NumPyro NUTS
+```
+
+The user does not provide arbitrary reparameterization functions.  moasarc
+maintains a finite set of tested chart families and records the selected chart
+and coefficients with every result.
+
+## Model layer
+
+`BayesModel` owns physical parameter declarations, fixed values, guards, and
+ordered HMC terms. It is the Bayesian model builder, not the observational data
+object or the deterministic curve calculator. A callable term receives named
+physical values. Built-in components expose a clean `log_density(values)`
+contract.
+
+`Event` owns observed datasets and event metadata. `MicrolensModel` owns the
+physical curve calculation, the lens/source choices, and higher-order effect
+switches. It provides magnification/flux predictions for plotting and
+diagnostics without priors or a likelihood. `BayesModel.predict()` is the
+convenient access point to that deterministic calculation.
+
+All microlensing configuration stays in one object, using the LCBINT-style
+`lens="..."` and `source="..."` choices alongside `parallax`,
+`orbital_motion`, `xallarap`, and `t_ref`. Effect coefficients are still
+ordinary `BayesModel` parameters and priors; the physical model does not
+own their Bayesian declarations.
+
+Photometric calibration already present in `LightCurveData` (`k` and `emin`)
+stays in the data layer. Latent source/blend fluxes and conditional Bayesian
+quantities such as `theta_star` are configured on `BayesModel` through
+`photometry()` and `theta_star()`. The latter samples a
+positive `theta_star` coordinate and adds a library-owned
+`p(theta_star | source_flux)` relation; it does not accept a separate user
+prior. `StellarModel` is a library facade for constructing the callable passed
+to `theta_star()`; it is not an object attached to `BayesModel`. Its
+surface-brightness builder accepts a user callback for dataset-specific
+calibration and dereddening, while
+`StellarModel.surface_brightness_relation()` remains a pure dereddened
+colour--magnitude formula. This leaves room for future
+stellar-model builders such as isochrones without making the Bayesian model
+depend on one fixed calibration scheme.
+
+Priors are densities in physical space.  Each built-in prior supplies a
+`jax_log_prob` implementation.  The HMC compiler adds the sampler-to-physical
+Jacobian exactly once.
+
+`model.prior(name, distribution)` is the user-facing declaration for one
+sampled physical quantity and its prior.  It does not select an HMC
+parameterization.  Additional joint density terms use `model.factor(...)`.
+
+`model.nuts(init_param={...})` accepts optional user-supplied physical starting
+values for one NUTS run. These values apply to sampled parameters, do not fix
+parameters or alter their priors, and are support-validated before sampling.
+For a joint photometric likelihood, source and blend fluxes are initialized by
+a weighted two-coefficient linear fit at this physical model. The initial
+snapshot is frozen when the target is compiled.
+
+## Parameterization layer
+
+`ParameterizationPlan` is composed of internal blocks.  Scalar blocks derive
+their support transform from the prior.  Coupled blocks can replace several
+physical parameters while preserving the same physical target.
+
+Implemented coupled parallax blocks:
+
+- `direct`: independent scalar support charts for `piEN`, `piEE`.
+- `lb_logpolar`: smooth local Galactic tangent-plane log-polar chart.
+- `lb_conditional`: finite-angle logistic coordinate plus an angle-conditioned
+  whitened log radius, with the exact Jacobian from the MB21333 handoff.
+
+`lb_conditional` coefficients are fitted from pilot samples and are never
+silently reused across events.
+
+## NUTS orchestration
+
+`model.nuts()` delegates to the internal NUTS runner, which performs these
+stages when parallax is automatic:
+
+1. Compile and gradient-check a direct target.
+2. Run a short direct pilot.
+3. Detect whether the radius stays away from zero and the angular support is
+   ring-like.
+4. Fit periodic Fourier models for conditional log-radius mean and scale.
+5. Compile and gradient-check the new target.
+6. Run production NUTS.
+7. Retry at a higher target acceptance when the divergence fraction exceeds
+   the configured threshold.
+
+Every attempt remains attached to `HMCResult`; the selected production attempt
+contains physical samples, sampler coordinates, extra fields, parameter
+diagnostics, and parameterization metadata.
+
+## Magnification and photometry
+
+`Engine` freezes backend selection before the target is traced. Automatic
+selection is dataset-local: uniform sources use autodiff-vbm and non-zero limb
+darkening uses lcbinint. Both adapters consume the same physical VBM coordinate
+convention, and backend-specific option objects never enter the public model.
+
+`model.likelihood("profile")` defines the lightweight Gaussian profile target:
+source and blend fluxes are solved together by weighted linear least squares at
+each evaluation and are not posterior dimensions.
+
+`model.photometry(reference=...)` configures the source-flux reference and
+`model.likelihood("gaussian")` defines the physical joint target. It samples
+every source and blend flux. The parameterization compiler replaces independent
+source-flux coordinates with one log reference flux plus log ratios to the
+reference,
+while retaining individual physical `Fs` priors and adding the exact Jacobian.
+The distinction is part of the likelihood family; there is no independent
+flux-mode switch or analytic-marginalization public path.
+
+Joint Gaussian models also sample an unbounded residual scale by default. Its
+physical quantity is `k`, represented internally by `log_k_<dataset>` with a
+flat prior; this is flat-in-log `k`. The residual-noise configuration is not a
+public API yet.
+
+The default vbm route forces a fixed finite-source mask so a
+parameter-dependent point/finite branch cannot introduce a discontinuity into
+an HMC trajectory. `student_t` and `gp` are reserved joint families; GP kernel
+selection is an option of the GP likelihood rather than an engine concern.
+
+## Galactic physical route
+
+`model.galactic_prior(provider)` is the early switch into the physical/Galactic
+model route. The provider contract is intentionally narrow: it exposes
+`names`, an iterable of model-parameter names, and
+`log_density(values)`, which returns one scalar density from the decoded
+physical-value mapping. The provider can therefore use `Fs_<dataset>`,
+`theta_star`, and explicitly declared physical parameters without seeing
+sampler coordinates.
+
+The declaration is allowed before the rest of the model is assembled. At
+compile time it requires joint source/blend photometry, an explicit
+`@model.theta_star` relation, and `likelihood("gaussian")`; profile likelihood
+is deliberately incompatible with this route. The adapter is the HMC boundary
+for a GAPMOE-style provider. It does not yet implement the concrete GAPMOE
+source-grid or Galactic population calculation itself.
+
+## Migration boundaries
+
+The pre-refresh C++ `Problem`, DE/ensemble samplers, lcbinint router, LAPS/SMC
+experiments, process pool, and Roman fixtures live on
+`legacy-pre-hmc-refresh`.  They are not dependencies of the new package.
+
+The next production components are:
+
+1. Annual-parallax and circular-orbit engine adapters.
+2. Source-magnified common SHO-GP.
+3. Built-in circular-LOM `q` chart at a fixed reference epoch.
+4. Concrete GAPMOE source-grid smoothing and Galactic population provider.
+5. Checkpoints and an immutable scientific-run manifest.

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moasarc"
+version = "0.2.0a0"
+description = "HMC-first microlensing model construction"
+requires-python = ">=3.10"
+dependencies = [
+    "jax>=0.4.30",
+    "numpy>=1.24",
+    "numpyro>=0.15",
+]
+
+[project.optional-dependencies]
+diagnostics = ["arviz>=0.18"]
+test = ["pytest>=8"]
+all = ["arviz>=0.18", "pytest>=8"]
+
+[tool.setuptools]
+package-dir = {"" = "python"}
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = [
+    "slow: end-to-end runs (real data, live NUTS); opt in with -m slow",
+]
