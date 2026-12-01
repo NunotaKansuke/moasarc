@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import moasarc
+from moasarc._orbits import kepler_orbital_motion
 
 
 def _theta():
@@ -223,6 +224,33 @@ def test_kepler_derived_block_connects_to_moasarc_geometry_at_circular_pivot():
     value, gradient = jax.value_and_grad(evaluate)(
         jnp.asarray((0.2, 0.0, 0.0, 0.0, 0.0), dtype=jnp.float64)
     )
+    assert np.isfinite(float(value))
+    assert np.isfinite(np.asarray(gradient)).all()
+
+
+def test_kepler_propagation_has_finite_value_and_gradient_at_exact_circular_state():
+    times = jnp.asarray((9487.0, 9488.0, 9489.0), dtype=jnp.float64)
+    circular_ar = 1.0 - 1.0e-8  # the kernel adds the matching branch epsilon
+
+    def evaluate(point):
+        state = kepler_orbital_motion(
+            times,
+            point[0], point[1], point[2], point[3], point[4], point[5], point[6],
+            9488.0,
+        )
+        return jnp.sum(state.separation + state.angle + state.line_of_sight_separation)
+
+    point = jnp.asarray((1.2, 0.3, 0.0, 0.01, 0.0, 0.0, circular_ar), dtype=jnp.float64)
+    value, gradient = jax.value_and_grad(evaluate)(point)
+    state = kepler_orbital_motion(
+        times, point[0], point[1], point[2], point[3], point[4], point[5], point[6],
+        9488.0,
+    )
+    np.testing.assert_allclose(np.asarray(state.separation), 1.2, rtol=0.0, atol=2e-10)
+    np.testing.assert_allclose(
+        np.asarray(state.angle), np.asarray((0.29, 0.3, 0.31)), rtol=0.0, atol=2e-10
+    )
+    np.testing.assert_allclose(np.asarray(state.line_of_sight_separation), 0.0, atol=2e-10)
     assert np.isfinite(float(value))
     assert np.isfinite(np.asarray(gradient)).all()
 

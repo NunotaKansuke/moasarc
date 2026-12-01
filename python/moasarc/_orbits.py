@@ -14,12 +14,6 @@ _PI = np.pi
 _DEGREE_TO_RADIAN = _PI / 180.0
 _RJD_ORIGIN = 2450000.0
 _BRANCH_EPS = 1.0e-8
-# ``x_axis_unscaled`` has units of angular-rate squared.  An absolute
-# threshold in those units incorrectly turns slow but genuinely eccentric
-# Kepler states into the circular pivot (OB171630 has e~8e-5 while
-# |x_axis_unscaled|~4e-9).  The circular fallback is only for the numerical
-# e=0 singularity, so its threshold must scale with the rate norm.
-_KEPLER_ECCENTRICITY_REL_EPS = 1.0e-12
 
 
 class OrbitalState(NamedTuple):
@@ -164,6 +158,72 @@ def circular_orbital_motion(
     )
 
 
+@jax.custom_jvp
+def _solve_kepler_difference(mean_anomaly, r0_over_a, sigma0_over_sqrta):
+    """Solve the Danby ``delta-E`` equation without an eccentricity angle.
+
+    The usual ``(e, omega, nu)`` construction first normalizes the LRL vector
+    and is singular at ``e=0``.  In the reference-state form the elliptic
+    equation is instead
+
+    ``M = dE - (1-r0/a) sin(dE) + sigma0/sqrt(a) (1-cos(dE))``.
+
+    Its circular limit is simply ``dE=M``.  The custom JVP differentiates the
+    implicit equation itself rather than the fixed Newton iteration.
+    """
+
+    # The correction to ``dE=M`` is bounded by |A|+2|B|.  A bracket around
+    # M therefore contains the unique root whenever the state is elliptic;
+    # the safeguarded Newton step preserves the speed of Newton while avoiding
+    # the occasional runaway step for long/high-eccentricity trajectories.
+    bracket_width = jnp.abs(1.0 - r0_over_a) + 2.0 * jnp.abs(sigma0_over_sqrta) + 1.0
+    lower = mean_anomaly - bracket_width
+    upper = mean_anomaly + bracket_width
+
+    def body(_, state):
+        d_e, lower, upper = state
+        sin_de, cos_de = jnp.sin(d_e), jnp.cos(d_e)
+        residual = (
+            d_e - (1.0 - r0_over_a) * sin_de
+            + sigma0_over_sqrta * (1.0 - cos_de)
+            - mean_anomaly
+        )
+        derivative = (
+            1.0 - (1.0 - r0_over_a) * cos_de
+            + sigma0_over_sqrta * sin_de
+        )
+        lower = jnp.where(residual < 0.0, d_e, lower)
+        upper = jnp.where(residual > 0.0, d_e, upper)
+        candidate = d_e - residual / derivative
+        candidate = jnp.where(
+            (candidate >= lower) & (candidate <= upper),
+            candidate,
+            0.5 * (lower + upper),
+        )
+        return candidate, lower, upper
+
+    return jax.lax.fori_loop(
+        0, 32, body, (mean_anomaly, lower, upper)
+    )[0]
+
+
+@_solve_kepler_difference.defjvp
+def _solve_kepler_difference_jvp(primals, tangents):
+    mean_anomaly, r0_over_a, sigma0_over_sqrta = primals
+    d_mean, d_r0_over_a, d_sigma = tangents
+    d_e = _solve_kepler_difference(mean_anomaly, r0_over_a, sigma0_over_sqrta)
+    sin_de, cos_de = jnp.sin(d_e), jnp.cos(d_e)
+    denominator = (
+        1.0 - (1.0 - r0_over_a) * cos_de
+        + sigma0_over_sqrta * sin_de
+    )
+    d_d_e = (
+        d_mean - sin_de * d_r0_over_a
+        - (1.0 - cos_de) * d_sigma
+    ) / denominator
+    return d_e, d_d_e
+
+
 def kepler_orbital_motion(
     time,
     separation,
@@ -175,100 +235,88 @@ def kepler_orbital_motion(
     semimajor_axis_ratio,
     reference_time,
 ):
-    """Match lcbinint's bound Kepler orbit defined by its reference state."""
+    """Propagate a bound Kepler state through a Cartesian reference state.
 
-    time = jnp.asarray(time)
-    ar = semimajor_axis_ratio + _BRANCH_EPS
-    szs = line_of_sight_ratio
+    ``r0`` and ``v0`` are reconstructed directly from the natural MOASARC
+    coordinates and propagated with the elliptic f/g equations.  This is
+    algebraically equivalent to the former LRL-unit-vector implementation
+    away from the circular limit, but does not form ``A/|A|``.  Therefore the
+    value and autodiff path remain finite when the eccentricity vector is
+    exactly zero.
+    """
+
+    dtype = jnp.result_type(
+        time, separation, angle, w1, w2, w3,
+        line_of_sight_ratio, semimajor_axis_ratio, reference_time,
+    )
+    time = jnp.asarray(time, dtype=dtype)
+    separation = jnp.asarray(separation, dtype=dtype)
+    angle = jnp.asarray(angle, dtype=dtype)
+    w1 = jnp.asarray(w1, dtype=dtype)
+    w2 = jnp.asarray(w2, dtype=dtype)
+    w3 = jnp.asarray(w3, dtype=dtype)
+    szs = jnp.asarray(line_of_sight_ratio, dtype=dtype)
+    ar = jnp.asarray(semimajor_axis_ratio, dtype=dtype) + _BRANCH_EPS
+    reference_time = jnp.asarray(reference_time, dtype=dtype)
+    tiny = jnp.finfo(dtype).tiny
+
     smix = 1.0 + szs * szs
     sqsmix = _safe_sqrt(smix)
-    w11 = w1 * w1
-    w22 = w2 * w2
-    w33 = w3 * w3
-    w12 = w11 + w22
-    wt2 = w12 + w33
-    arm1 = ar - 1.0
+    wt2 = w1 * w1 + w2 * w2 + w3 * w3
     arm2 = 2.0 * ar - 1.0
-    mean_motion = _safe_sqrt(wt2 / arm2 / smix) / ar
 
-    z_axis = _normalize(jnp.asarray((-szs * w2, szs * w1 - w3, w2)))
-    x_axis_unscaled = jnp.asarray(
-        (
-            -ar * w11 + arm1 * w22 - arm2 * szs * w1 * w3 + arm1 * w33,
-            -arm2 * w2 * (w1 + szs * w3),
-            arm1 * szs * w12 - arm2 * w1 * w3 - ar * szs * w33,
-        )
+    ca, sa = jnp.cos(angle), jnp.sin(angle)
+    r0 = separation * jnp.stack((ca, sa, szs), axis=-1)
+    v0 = separation * jnp.stack(
+        (w1 * ca - w2 * sa, w1 * sa + w2 * ca, w3), axis=-1
     )
-    # At the circular, zero-rate pivot the Laplace--Runge--Lenz direction is
-    # undefined even though the projected circular orbit is perfectly valid.
-    # Choose a deterministic in-plane fallback instead of creating 0/0; the
-    # fallback is selected with a finite denominator so reverse-mode AD also
-    # remains finite at the exact e=0 point.
-    x_norm_squared = jnp.sum(x_axis_unscaled * x_axis_unscaled)
-    rate_scale = jnp.maximum(wt2, jnp.finfo(wt2.dtype).tiny)
-    circular_threshold = (
-        _KEPLER_ECCENTRICITY_REL_EPS * rate_scale
-    ) ** 2
-    has_eccentricity = x_norm_squared > circular_threshold
-    x_norm_safe = _safe_sqrt(jnp.where(has_eccentricity,
-                                       x_norm_squared, 1.0))
-    x_norm = jnp.where(has_eccentricity,
-                       x_norm_safe, 0.0)
-    x_axis_candidate = x_axis_unscaled / x_norm_safe
-    x_axis_fallback = jnp.asarray((1.0, 0.0, 0.0), dtype=x_axis_unscaled.dtype)
-    x_axis = jnp.where(
-        has_eccentricity[..., None],
-        x_axis_candidate,
-        x_axis_fallback,
-    )
-    eccentricity = x_norm / (ar * sqsmix * jnp.maximum(wt2, _BRANCH_EPS))
-    y_axis = jnp.cross(z_axis, x_axis)
+    r0_norm = jnp.sqrt(jnp.sum(r0 * r0, axis=-1))
+    r0_den = jnp.maximum(r0_norm, tiny)
 
-    conu = (x_axis[0] + x_axis[2] * szs) / sqsmix
-    cos_e0 = jnp.clip(
-        (conu + eccentricity) / (1.0 + eccentricity * conu),
-        -1.0,
-        1.0,
+    # This is n^2 a^3 after substituting
+    # a=ar*separation*sqrt(1+szs^2) and the natural-coordinate definition of n.
+    gm = wt2 * ar * separation**3 * sqsmix / arm2
+    gm_den = jnp.maximum(gm, tiny)
+    alpha_inv = 2.0 / r0_den - jnp.sum(v0 * v0, axis=-1) / gm_den
+    alpha_inv_den = jnp.maximum(alpha_inv, tiny)
+    semimajor_axis = 1.0 / alpha_inv_den
+    mean_motion = jnp.sqrt(gm_den) * alpha_inv_den**1.5
+    sigma0 = jnp.sum(r0 * v0, axis=-1) / jnp.sqrt(gm_den)
+    mean_anomaly = mean_motion * (time - reference_time)
+    delta_e = _solve_kepler_difference(
+        mean_anomaly,
+        r0_norm * alpha_inv_den,
+        sigma0 * jnp.sqrt(alpha_inv_den),
     )
-    sign = jnp.where(y_axis[0] + y_axis[2] * szs > 0.0, 1.0, -1.0)
-    sin_e0_squared = jnp.maximum(1.0 - cos_e0 * cos_e0, 0.0)
-    sin_e0_safe = _safe_sqrt(jnp.where(
-        sin_e0_squared > _BRANCH_EPS**2, sin_e0_squared, 1.0
-    ))
-    sin_e0 = jnp.where(
-        sin_e0_squared > _BRANCH_EPS**2, sin_e0_safe, 0.0
-    ) * sign
-    # atan2 is regular at (sin_e0, cos_e0)=(0,1), whereas arccos has an
-    # infinite derivative at the circular limit.
-    e0 = jnp.arctan2(sin_e0, cos_e0)
-    time_periapsis = reference_time - (
-        e0 - eccentricity * sin_e0
-    ) / mean_motion
-    semimajor_axis = ar * separation * sqsmix
 
-    mean_anomaly = mean_motion * (time - time_periapsis)
-    eccentric_anomaly = _solve_kepler(mean_anomaly, eccentricity)
-    r0 = semimajor_axis * (jnp.cos(eccentric_anomaly) - eccentricity)
-    r1 = (
-        semimajor_axis
-        * _safe_sqrt(1.0 - eccentricity * eccentricity)
-        * jnp.sin(eccentric_anomaly)
-    )
-    position = r0[..., None] * x_axis + r1[..., None] * y_axis
-    projected_separation = _safe_sqrt(
-        position[..., 0] * position[..., 0]
-        + position[..., 1] * position[..., 1]
-    )
-    projected_angle = angle + jnp.arctan2(position[..., 1], position[..., 0])
+    f = 1.0 - (semimajor_axis / r0_den) * (1.0 - jnp.cos(delta_e))
+    g = (time - reference_time) + (jnp.sin(delta_e) - delta_e) / mean_motion
+    position = f[..., None] * r0 + g[..., None] * v0
+
+    projected_squared = position[..., 0] ** 2 + position[..., 1] ** 2
+    projected_separation = _safe_sqrt(projected_squared)
+    cross_xy = r0[..., 0] * position[..., 1] - r0[..., 1] * position[..., 0]
+    dot_xy = r0[..., 0] * position[..., 0] + r0[..., 1] * position[..., 1]
+    projected_angle = angle + jnp.arctan2(cross_xy, dot_xy)
+
+    # No normalization by |A| is used for the validity check either.
+    h = jnp.cross(r0, v0)
+    eccentricity_vector = jnp.cross(v0, h) / gm_den[..., None] - r0 / r0_den[..., None]
+    eccentricity_squared = jnp.sum(eccentricity_vector * eccentricity_vector, axis=-1)
+    finite_inputs = jnp.all(jnp.isfinite(jnp.stack(
+        (separation, angle, w1, w2, w3, szs, semimajor_axis_ratio), axis=-1
+    )))
     valid_geometry = (
-        jnp.isfinite(mean_motion)
+        finite_inputs
+        & jnp.isfinite(gm)
+        & (gm > 0.0)
+        & jnp.isfinite(alpha_inv)
+        & (alpha_inv > 0.0)
+        & jnp.isfinite(mean_motion)
         & (mean_motion > 0.0)
-        & jnp.all(jnp.isfinite(z_axis))
-        & jnp.isfinite(x_norm)
-        & (x_norm >= 0.0)
-        & jnp.isfinite(eccentricity)
-        & (eccentricity >= 0.0)
-        & (eccentricity < 1.0)
+        & jnp.isfinite(eccentricity_squared)
+        & (eccentricity_squared >= 0.0)
+        & (eccentricity_squared < 1.0)
         & (semimajor_axis_ratio > 0.5)
     )
     valid = (
