@@ -1,0 +1,108 @@
+{
+  "description": "Authoritative physical truth for the fast Roman planetary binary-lens GULLS fixture. The source atmosphere is GULLS catalogue star 1162. The catalogue lens (2230) supplies only blended-field photometry; the physical lens below is defined by the microlensing closure relations and gapmoe's Kepler mapping.",
+  "constants": {
+    "kappa_mas_per_msun": 8.1429,
+    "g_au3_per_msun_day2": 0.0002959122082855911,
+    "earth_masses_per_solar_mass": 332946.0787
+  },
+  "vbm_binary_light_curve_kepler": {
+    "description": "Canonical VBMicrolensing BinaryLightCurveKepler state at t0. Logarithms are natural, alpha is radians, and w1/w2/w3 are per day. This phase-space state is authoritative for the Kepler trajectory used by GULLS and moasarc.",
+    "simulation_zero_jd": 2461447.0,
+    "simulation_t0_day": 215.0,
+    "vbm_time_origin_jd": 2450000.0,
+    "vbm_fit_t0_jd": 2461662.0,
+    "vbm_fit_t0_reduced_jd": 11662.0,
+    "parameter_order": [
+      "log_s",
+      "log_q",
+      "u0",
+      "alpha_rad",
+      "log_rho",
+      "log_tE_days",
+      "t0_reduced_jd",
+      "piEN",
+      "piEE",
+      "w1_per_day",
+      "w2_per_day",
+      "w3_per_day",
+      "sz_over_s",
+      "a_over_r"
+    ],
+    "values": [
+      0.19885085874516517,
+      -6.907755278982137,
+      0.03,
+      0.1832595714594046,
+      -6.319968614080018,
+      3.4011973816621555,
+      11662.0,
+      0.12,
+      -0.08,
+      0.000007030743672,
+      -0.000004999275539,
+      -0.004119826095,
+      0.26962203,
+      1.1061229
+    ]
+  },
+  "source": {
+    "catalogue_id": 1162,
+    "distance_kpc": 8.9893,
+    "radius_rsun": 0.487794,
+    "teff_k": 4117.6763,
+    "logg_cgs": 4.7527395,
+    "feh_dex": 0.0,
+    "theta_star_mas": 0.000252352244,
+    "magnitudes": {
+      "F087": 26.2683,
+      "F146": 22.8908,
+      "F213": 21.3381
+    },
+    "linear_limb_darkening": {
+      "F087": 0.511650621,
+      "F146": 0.407200474,
+      "F213": 0.321603086
+    }
+  },
+  "lens_system": {
+    "total_mass_msun": 0.1193778895867335,
+    "host_mass_msun": 0.11925863095577773,
+    "distance_kpc": 7.606721702834279,
+    "pi_rel_mas": 0.020219310116008887,
+    "theta_e_mas": 0.14019569111111113,
+    "pi_e": 0.14422205101855956,
+    "pi_e_n": 0.12,
+    "pi_e_e": -0.08,
+    "mu_rel_geo_masyr": 1.706882539277778,
+    "mu_rel_hel_n_masyr": 1.4346785790001855,
+    "mu_rel_hel_e_masyr": -0.961256885368378,
+    "t_e_days": 30.0,
+    "physical_einstein_radius_au": 1.0664296071010675
+  },
+  "planet": {
+    "mass_ratio": 0.001,
+    "mass_mearth": 39.706693527854334,
+    "semimajor_axis_au": 1.490506061649716,
+    "period_years": 5.266701096915444,
+    "eccentricity": 0.27477775094861734,
+    "inclination_deg": 90.06949455868399,
+    "longitude_ascending_node_ne_deg": 135.79119520051145,
+    "argument_periapsis_deg": 250.19121949004958,
+    "true_anomaly_deg_at_t0": 274.7193805700808,
+    "mean_anomaly_deg_at_t0": 305.1886832513845,
+    "separation_theta_e_at_t0": 1.22,
+    "projected_separation_au_at_t0": 1.3010441206633023,
+    "vbm_kepler": {
+      "alpha0_deg": 10.5,
+      "w1_per_day": 0.000007030743672,
+      "w2_per_day": -0.000004999275539,
+      "w3_per_day": -0.004119826095,
+      "sz_over_s": 0.26962203,
+      "a_over_r": 1.1061229
+    }
+  },
+  "finite_source": {
+    "rho": 0.0018,
+    "relation": "rho = theta_star / theta_e"
+  }
+}
