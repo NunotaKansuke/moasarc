@@ -1,7 +1,19 @@
 # API と repository／branch の正本
 
-2026-09-09 時点の統合用メモ。ここでは、利用者が触る API、engine 間の
-責務、統合用 branch と元 checkout の扱いを一つにまとめる。
+## 2026-12-02 統合後の開発先
+
+| 実装 | 開発先 | 照合用の版 |
+| --- | --- | --- |
+| JAX | MOASARC `main` の `python/moasarc` | pure_cpp の `imported/moasarc/python/moasarc` に同じソースを収録 |
+| C++ | pure_cpp `main` | `imported/SOURCES.md` に依存元のコミットを記録 |
+| LCBININT | `experiment/algebraic_boundary` | 両実装の検証に使った版は `eaace99a` |
+
+MOASARC の `eco-system/integration` はこの統合時点で `main` と同じコミットを指す。
+旧 Kepler/GP API は `compat/kepler-oracle`、LAPS/PSK は `compat/laps-hybrid` に
+各開発線のツリーを収録した。C++ の既存の回帰用データは旧 Kepler/GP API に対応する。
+エンジンごとの制約と実行方法はルートの [README](../../README.md) にある。
+
+以下は 2026-09-09 の統合記録。
 
 ## 利用者向け API の層
 
@@ -46,7 +58,7 @@ autodiff-vbmを使う場合に linear limb darkening (`d=0`) も選択できる�
 `execution="prepared"` は LCBININT では route plan、
 VBM では `jit_only` であり、どちらも通常の `auto`／`batch` の数値 target を変更しない。
 
-## 統合 branch の正本
+## 2026-09-09 の統合 branch
 
 | repo | 統合用 branch | 現在の用途 |
 | --- | --- | --- |
@@ -60,7 +72,7 @@ VBM では `jit_only` であり、どちらも通常の `auto`／`batch` の数�
 `/rogue1_8/nunota/{moasarc,lcbinint,autodiff-vbm,gapmoe}` はユーザーの作業用で、
 dirty 状態を含めて自動整理しない。
 
-## 今回の cleanup
+## 2026-09-09 の cleanup
 
 clean かつ統合 branch から到達可能だった一時 task worktree／branch を削除した。
 
