@@ -101,3 +101,14 @@ def test_public_cadence_two_bands_with_joint_fluxes_and_warmup():
     result = cadence.sample(warmup=8, draws=6, seed=1, max_tree_depth=2)
     assert np.unique(result["step_size"]).size == 1
     assert np.isfinite(result["exact_logp"]).all()
+    mixed = model.prepare_cadence(
+        [{"t0": 0.002}], proposal_engine="vbm",
+        proposal_numerics=m.Numerics(tol=1e-4, reltol=1e-4),
+    )
+    assert set(mixed.proposal_engines.values()) == {"vbm"}
+    for baseline, alternative in zip(cadence.bands, mixed.bands):
+        np.testing.assert_array_equal(baseline.nodes, alternative.nodes)
+    assert np.isfinite(mixed.value_and_grad(z)[1]).all()
+    draws = mixed.sample(warmup=8, draws=6, seed=1, max_tree_depth=2)
+    np.testing.assert_allclose(draws["exact_logp"],
+                               [cadence.full.log_density(q) for q in draws["position"]])

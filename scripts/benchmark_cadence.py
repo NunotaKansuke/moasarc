@@ -23,6 +23,11 @@ def main():
         metavar="DIRECTORY",
         help="write the same synthetic data and a purecpp_nuts config, then exit",
     )
+    parser.add_argument("--proposal-engine", choices=("lcbinint", "vbm"))
+    parser.add_argument("--proposal-tol", type=float)
+    parser.add_argument("--cadence-tolerance", type=float, default=3e-6)
+    parser.add_argument("--profile-nodes", action="store_true",
+                        help="time exact magnification gradients on retained and omitted epochs")
     args = parser.parse_args()
     if args.caustic:
         p.update(u0=0.1, alpha=0.6, s=1.05, rho=0.003)
@@ -70,10 +75,42 @@ def main():
     model.fixed("log_k_I", 0.0)
     model.likelihood("gaussian")
     start = perf_counter()
-    c = model.prepare_cadence([dict(t0=-0.003), dict(t0=0.003)])
+    node_numerics = None
+    if args.proposal_tol is not None:
+        node_numerics = m.Numerics(tol=args.proposal_tol, reltol=args.proposal_tol)
+    c = model.prepare_cadence(
+        [dict(t0=-0.003), dict(t0=0.003)], tolerance=args.cadence_tolerance,
+        proposal_engine=args.proposal_engine,
+        proposal_numerics=node_numerics,
+    )
     prepare = perf_counter() - start
     z = jnp.asarray(c.full.initial_position)
     report = dict(exposures=len(t), nodes=len(c.bands[0].nodes), prepare_s=prepare)
+    if args.profile_nodes:
+        def summed_magnification(t0, epochs):
+            return m.magnification(epochs, {**p, "t0": t0}, engine="lcbinint",
+                                   numerics=numerics).sum()
+
+        gradient = jax.jit(jax.value_and_grad(summed_magnification))
+        def median_ms(fn, arguments, repeats):
+            jax.block_until_ready(fn(*arguments))
+            elapsed = []
+            for _ in range(repeats):
+                start = perf_counter()
+                jax.block_until_ready(fn(*arguments))
+                elapsed.append(1000 * (perf_counter() - start))
+            return float(np.median(elapsed))
+
+        kept = c.bands[0].nodes
+        epochs = np.arange(len(t))
+        for label, indices in [("kept", kept), ("omitted", np.setdiff1d(epochs, kept)),
+                               ("all", epochs)]:
+            if len(indices):
+                report[label + "_mag_grad_ms"] = median_ms(
+                    gradient, (p["t0"], jnp.asarray(t[indices])), 9)
+        report["full_logp_ms"] = median_ms(c.full.log_density, (z,), 15)
+        print(json.dumps(report, indent=2))
+        return
     for name, fn in [("full", c.full.value_and_grad), ("approx", c.value_and_grad)]:
         jax.block_until_ready(fn(z))
         start = perf_counter()

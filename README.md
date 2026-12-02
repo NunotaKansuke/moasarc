@@ -475,6 +475,13 @@ chain = cadence.sample(warmup=100, draws=500, seed=7, max_tree_depth=8)
 physical = cadence.full.decode_samples(chain["position"])
 ```
 
+For caustic crossings with a full lcbinint target, use
+`proposal_engine="vbm"` and optionally
+`proposal_numerics=moasarc.Numerics(tol=1e-4, reltol=1e-4)` in
+`prepare_cadence`. Pilots and the outer correction use the original model and
+its numerical settings. Check correction probabilities and movement for each
+event when changing the node solver.
+
 Supply pilot dictionaries in physical model parameters. The initial point is
 included automatically. Each dataset gets its own representative epochs and
 weighted Gaussian sufficient statistics. Rebuild for each event. The tolerance

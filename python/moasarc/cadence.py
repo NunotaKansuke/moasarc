@@ -127,7 +127,7 @@ class _Band:
 class PhotometricCadence:
     """One frozen proposal for a compiled target and its identical sampler chart."""
 
-    def __init__(self, model, pilots, tolerance, compile_options):
+    def __init__(self, model, pilots, tolerance, compile_options, proposal_engine=None, proposal_numerics=None):
         lc = model._pending_light_curve
         if not isinstance(lc, LightCurveLikelihood):
             raise ValueError(
@@ -166,8 +166,11 @@ class PhotometricCadence:
                 )
             )
         terms = model.microlensing.curves(
-            event, engine=model.engine, numerics=model.numerics
+            event,
+            engine=model.engine if proposal_engine is None else proposal_engine,
+            numerics=model.numerics if proposal_numerics is None else proposal_numerics,
         )
+        self.proposal_engines = {t.data.name: t.curve.name for t in terms}
         for term in terms:
             if hasattr(term.curve, "prepare"):
                 term.curve.prepare(initial, times=term.data.time)
