@@ -152,3 +152,24 @@ def test_higher_order_legacy_route_is_rejected_explicitly():
             numerics=moasarc.Numerics(execution="legacy"),
         )[0]
         model._microlensing_terms()
+
+
+def test_kepler_cadence_rebuilds_parallax_at_node_epochs():
+    name, t_ref = EVENTS[0]
+    time = t_ref + np.linspace(-1, 1, 129)
+    data = moasarc.LightCurveData(time, np.ones_like(time), .05*np.ones_like(time), name=name)
+    event = moasarc.Event(sky=moasarc.SkyCoord(267., -34.)).add(data)
+    model, physical = _kepler_model(name, t_ref, data=event)
+    cadence = model.prepare_cadence(
+        initial_values={**physical, f"Fs_{name}": 1.7, f"Fb_{name}": .3},
+        parameterization=moasarc.ParameterizationConfig(parallax="direct", orbit="linear"),
+    )
+    z = cadence.full.initial_position
+    assert len(cadence.bands[0].nodes) < len(time)
+    full, full_grad = cadence.full.value_and_grad(z)
+    approx, approx_grad = cadence.value_and_grad(z)
+    # Pilot residual bound gives |delta log L| <= tol * sum |full residual|.
+    a = np.asarray(model.predict(physical)[name].magnification)
+    residual = (data.flux - (1.7*a + .3))/.05
+    assert abs(float(full-approx)) <= 3e-6*np.abs(residual).sum() + 1e-8
+    assert np.isfinite(approx_grad).all() and np.isfinite(full_grad).all()

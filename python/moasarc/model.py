@@ -838,6 +838,15 @@ class BayesModel:
             self._inference_interface = Inference(self)
         return self._inference_interface
 
+    def prepare_cadence(self, pilots=(), tolerance=3e-6, **compile_options):
+        """Freeze photometric interpolation using physical pilot dictionaries.
+
+        The compiled initial position is always included among the pilots.
+        Call the returned object's sample() for exact-density corrected NUTS.
+        """
+        from .cadence import PhotometricCadence
+        return PhotometricCadence(self, pilots, tolerance, compile_options)
+
     def nuts(self, config=None, *, init_param=None, **options):
         """Compatibility shortcut for :meth:`model.inference.nuts`."""
 

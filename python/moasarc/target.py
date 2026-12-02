@@ -390,7 +390,7 @@ class CompiledTarget:
     def term_labels(self):
         return tuple(label for _priority, label, _term in self._terms)
 
-    def _build_log_density(self, keep=None):
+    def _build_log_density(self, keep=None, *, replacements=None):
         import jax
         import jax.numpy as jnp
 
@@ -398,7 +398,8 @@ class CompiledTarget:
         fixed = self._fixed
         guards = self._guards
         terms = tuple(
-            item for item in self._terms if keep is None or keep(item[1])
+            (priority, label, (replacements or {}).get(label, term))
+            for priority, label, term in self._terms if keep is None or keep(label)
         )
         parameterization = self.parameterization
 

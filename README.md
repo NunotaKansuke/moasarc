@@ -466,6 +466,26 @@ config = moasarc.hmc.NUTSConfig(
 result = model.nuts(config=config)
 ```
 
+For a Gaussian or profile photometric likelihood, a single chain can use
+observation-time interpolation during NUTS and a full-data MH correction.
+
+```python
+cadence = model.prepare_cadence(pilots=[best_fit], tolerance=3e-6)
+chain = cadence.sample(warmup=100, draws=500, seed=7, max_tree_depth=8)
+physical = cadence.full.decode_samples(chain["position"])
+```
+
+Supply pilot dictionaries in physical model parameters. The initial point is
+included automatically. Each dataset gets its own representative epochs and
+weighted Gaussian sufficient statistics. Rebuild for each event. The tolerance
+is measured in photometric sigma at the pilots. A fitted additive error floor
+is held at the first pilot in the proposal and evaluated at its current value
+in the full likelihood. The outer correction assumes a reversible proposal with
+support covering the full target. Inspect `exact_logp - approx_logp`,
+`correction_prob`, `moved` and inner `accept_stat`. To benchmark the full and
+corrected chains with the same engine, run `scripts/benchmark_cadence.py`
+with the project Python environment, optionally passing `--caustic`.
+
 An optional `NUTSConfig.inverse_mass_matrix` supplies an initial NumPyro
 inverse mass matrix in the compiled sampler-coordinate order. A one-dimensional
 array is diagonal; a dense array requires `dense_mass=True`. MOASARC validates
