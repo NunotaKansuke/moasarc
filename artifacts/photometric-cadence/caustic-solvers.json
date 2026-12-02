@@ -1,0 +1,277 @@
+{
+  "source": {
+    "moasarc": "4df581c",
+    "pure_cpp": "2f09553"
+  },
+  "host": "rogue1, Intel Xeon Gold 6530, one pinned logical CPU per run (float64)",
+  "target": "Same full lcbinint photometric targets as benchmark.json, grid built on the full solver at 3e-6 sigma.",
+  "jax_config": "scripts/benchmark_cadence.py --caustic [--proposal-engine ENGINE --proposal-tol TOL]. Seed 36, same fixed tuning, 8 warmup and 64 timed transitions. --profile-nodes for the fixed-point cost split.",
+  "jax_profile": {
+    "exposures": 1024,
+    "nodes": 296,
+    "prepare_s": 0.3080857169989031,
+    "kept_mag_grad_ms": 107.78243601089343,
+    "omitted_mag_grad_ms": 9.737351996591315,
+    "all_mag_grad_ms": 116.83616798836738,
+    "full_logp_ms": 37.114025006303564
+  },
+  "jax_grid_sweep": [
+    {
+      "tolerance": 3e-06,
+      "exposures": 1024,
+      "nodes": 296,
+      "prepare_s": 0.30370181100443006,
+      "full_gradient_ms": 116.94813474605326,
+      "approx_gradient_ms": 110.02045525674475,
+      "heldout_delta": [
+        2.6843277737498283e-05,
+        2.5418165023438632e-05,
+        2.5679939426481724e-05,
+        -9.292969480156898e-06
+      ]
+    },
+    {
+      "tolerance": 0.003,
+      "exposures": 1024,
+      "nodes": 200,
+      "prepare_s": 0.2340195440046955,
+      "full_gradient_ms": 117.27886875451077,
+      "approx_gradient_ms": 102.6902487501502,
+      "heldout_delta": [
+        -0.012171164155006409,
+        -0.00030590369715355337,
+        0.00456671389110852,
+        0.013089141342788935
+      ]
+    },
+    {
+      "tolerance": 0.03,
+      "exposures": 1024,
+      "nodes": 176,
+      "prepare_s": 0.2369196030194871,
+      "full_gradient_ms": 116.88562799827196,
+      "approx_gradient_ms": 101.732704002643,
+      "heldout_delta": [
+        0.031737170880660415,
+        -0.052408308038138784,
+        -0.1173944191832561,
+        -0.3183429380878806
+      ]
+    },
+    {
+      "tolerance": 0.1,
+      "exposures": 1024,
+      "nodes": 168,
+      "prepare_s": 0.22995558599359356,
+      "full_gradient_ms": 117.05657474522013,
+      "approx_gradient_ms": 101.62712600140367,
+      "heldout_delta": [
+        0.030055002309381962,
+        0.24653516116086394,
+        0.36039284637081437,
+        0.5936018542852253
+      ]
+    },
+    {
+      "tolerance": 0.3,
+      "exposures": 1024,
+      "nodes": 168,
+      "prepare_s": 0.1847218910115771,
+      "full_gradient_ms": 117.26966974674724,
+      "approx_gradient_ms": 102.07889950106619,
+      "heldout_delta": [
+        0.030055002309381962,
+        0.24653516116086394,
+        0.36039284637081437,
+        0.5936018542852253
+      ]
+    }
+  ],
+  "jax": {
+    "strict_same_engine": {
+      "exposures": 1024,
+      "nodes": 296,
+      "prepare_s": 0.3075694259896409,
+      "full_gradient_ms": 117.03804143995512,
+      "approx_gradient_ms": 107.94313872000203,
+      "heldout_delta": [
+        2.6843277737498283e-05,
+        2.5418165023438632e-05,
+        2.5679939426481724e-05,
+        -9.292969480156898e-06
+      ],
+      "full_step_ms": 896.2105117161627,
+      "corrected_step_ms": 856.5660617964568,
+      "full_steps": 7.71875,
+      "corrected_steps": 7.71875,
+      "full_divergences": 0,
+      "corrected_divergences": 0,
+      "correction_prob": 0.9999999834221645,
+      "moved": 57,
+      "full_evaluations": 57,
+      "accept_stat": 0.6810039769122826
+    },
+    "same_engine_1e3": {
+      "exposures": 1024,
+      "nodes": 296,
+      "prepare_s": 0.3056671899976209,
+      "full_gradient_ms": 116.97642149985768,
+      "approx_gradient_ms": 85.84354876016732,
+      "heldout_delta": [
+        -0.9784283903427422,
+        7.919608664320549,
+        0.06342982612841297,
+        8.197843504603952
+      ],
+      "full_step_ms": 895.3705645626542,
+      "corrected_step_ms": 695.940390515716,
+      "full_steps": 7.71875,
+      "corrected_steps": 7.71875,
+      "full_divergences": 0,
+      "corrected_divergences": 0,
+      "correction_prob": 0.9766169840050294,
+      "moved": 56,
+      "full_evaluations": 57,
+      "accept_stat": 0.6741305689598431
+    },
+    "vbm_1e5": {
+      "exposures": 1024,
+      "nodes": 296,
+      "prepare_s": 0.30656994800665416,
+      "full_gradient_ms": 117.07736200012732,
+      "approx_gradient_ms": 67.04743405978661,
+      "heldout_delta": [
+        -4.138752499828115,
+        -0.20678249867341947,
+        -0.25251180374471005,
+        -0.4465495010372251
+      ],
+      "full_step_ms": 893.5949595311286,
+      "corrected_step_ms": 554.270876875762,
+      "full_steps": 7.71875,
+      "corrected_steps": 7.71875,
+      "full_divergences": 0,
+      "corrected_divergences": 0,
+      "correction_prob": 0.9979420724684529,
+      "moved": 57,
+      "full_evaluations": 57,
+      "accept_stat": 0.681194867382307
+    },
+    "vbm_1e4": {
+      "exposures": 1024,
+      "nodes": 296,
+      "prepare_s": 0.3081990020000376,
+      "full_gradient_ms": 117.02232925978024,
+      "approx_gradient_ms": 37.84130039974116,
+      "heldout_delta": [
+        -31.193415111629292,
+        -1.7320819594606292,
+        -3.203507037687814,
+        -8.44835068588145
+      ],
+      "full_step_ms": 895.0771973777591,
+      "corrected_step_ms": 341.12925123281457,
+      "full_steps": 7.71875,
+      "corrected_steps": 8.0,
+      "full_divergences": 0,
+      "corrected_divergences": 0,
+      "correction_prob": 0.9850065175602729,
+      "moved": 55,
+      "full_evaluations": 55,
+      "accept_stat": 0.6803254374810681
+    },
+    "vbm_1e3": {
+      "exposures": 1024,
+      "nodes": 296,
+      "prepare_s": 0.3152588079974521,
+      "full_gradient_ms": 117.21014705952257,
+      "approx_gradient_ms": 21.934639399987645,
+      "heldout_delta": [
+        -59.95879306667484,
+        -3.775275196239818,
+        -52.7208694525325,
+        -377.5785874761641
+      ],
+      "full_step_ms": 895.8966646546287,
+      "corrected_step_ms": 203.75497379518492,
+      "full_steps": 7.71875,
+      "corrected_steps": 7.71875,
+      "full_divergences": 0,
+      "corrected_divergences": 0,
+      "correction_prob": 0.9009914633799705,
+      "moved": 51,
+      "full_evaluations": 55,
+      "accept_stat": 0.6650230557084615
+    }
+  },
+  "native_config": "purecpp_nuts configs/synth_caustic.cfg 1 12 24 123 threads=1 whitening=initial_diagonal max_depth=4. Add cadence_tolerance=3e-6 for cadence, cadence_engine=vbm vbm_tol=TOL vbm_reltol=TOL for VBM, or cadence_mu_rtol=0.001 for cheaper lcbinint. Wall times include warmup and sampling, exclude setup. All cadence runs used 528/900 exposures.",
+  "native": {
+    "full": {
+      "wall_s": 116.1,
+      "setup_s": 6.29,
+      "mean_steps": 14.666666666666666,
+      "post_warmup_divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0
+    },
+    "strict_same_engine": {
+      "wall_s": 121.46,
+      "setup_s": 6.53,
+      "mean_steps": 14.666666666666666,
+      "post_warmup_divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0,
+      "moved": 24,
+      "mean_correction_prob": 0.9999991031810801,
+      "retained_delta_range": [
+        -1.6934636732912622e-06,
+        2.5796734917094e-06
+      ],
+      "full_calls_including_initialization": 36,
+      "full_wall_s": 8.157
+    },
+    "same_engine_1e3": {
+      "wall_s": 114.17,
+      "setup_s": 6.53,
+      "mean_steps": 14.666666666666666,
+      "post_warmup_divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0,
+      "moved": 24,
+      "mean_correction_prob": 0.995787761135002,
+      "retained_delta_range": [
+        0.022929166705580428,
+        0.05530236638696806
+      ]
+    },
+    "vbm_1e4": {
+      "wall_s": 42.4,
+      "setup_s": 6.59,
+      "mean_steps": 15,
+      "post_warmup_divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0,
+      "moved": 24,
+      "mean_correction_prob": 0.9959952125491593,
+      "retained_delta_range": [
+        -0.006520473463751841,
+        0.01943603946983785
+      ]
+    },
+    "vbm_1e3": {
+      "wall_s": 27.58,
+      "setup_s": 6.52,
+      "mean_steps": 14.666666666666666,
+      "post_warmup_divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0,
+      "moved": 24,
+      "mean_correction_prob": 0.97489085288612,
+      "retained_delta_range": [
+        -0.04267679323129414,
+        0.13507154156013712
+      ]
+    }
+  },
+  "diagnostics": "JAX heldout_delta evaluated at t0 offsets [-.005,-.001,.001,.005] days with other initial values. Mean correction probability includes self-proposals. Short synthetic chains measure speed, not converged ESS."
+}
