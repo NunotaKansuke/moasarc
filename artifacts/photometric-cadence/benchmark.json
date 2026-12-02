@@ -1,0 +1,124 @@
+{
+  "host": "rogue1",
+  "cpu": "INTEL(R) XEON(R) GOLD 6530",
+  "threads": 1,
+  "precision": "float64",
+  "pilot_tolerance_sigma": 3e-06,
+  "engine": "lcbinint experiment/algebraic_boundary eaace99a",
+  "jax": "0.6.2",
+  "numpyro": "0.19.0",
+  "jax_measurement": "50 synchronized gradient evaluations, 8 pre-timing transitions, 64 measured draws, fixed tuning. Seed 36. Commands: python scripts/benchmark_cadence.py [--caustic].",
+  "jax_regular": {
+    "exposures": 1024,
+    "nodes": 104,
+    "prepare_s": 0.18528515700018033,
+    "full_gradient_ms": 10.17918319965247,
+    "approx_gradient_ms": 1.4727360795950517,
+    "heldout_delta": [
+      -1.4306104276329279e-05,
+      -1.4139492122922093e-05,
+      -1.4071260920900386e-05,
+      -1.3926349311077502e-05
+    ],
+    "full_step_ms": 135.6185291260772,
+    "corrected_step_ms": 29.480827705810952,
+    "full_steps": 13.3125,
+    "corrected_steps": 13.3125,
+    "full_divergences": 0,
+    "corrected_divergences": 0,
+    "correction_prob": 0.9999997177865841,
+    "moved": 64,
+    "full_evaluations": 64,
+    "accept_stat": 0.9856479929805342
+  },
+  "jax_caustic": {
+    "exposures": 1024,
+    "nodes": 296,
+    "prepare_s": 0.3075694259896409,
+    "full_gradient_ms": 117.03804143995512,
+    "approx_gradient_ms": 107.94313872000203,
+    "heldout_delta": [
+      2.6843277737498283e-05,
+      2.5418165023438632e-05,
+      2.5679939426481724e-05,
+      -9.292969480156898e-06
+    ],
+    "full_step_ms": 896.2105117161627,
+    "corrected_step_ms": 856.5660617964568,
+    "full_steps": 7.71875,
+    "corrected_steps": 7.71875,
+    "full_divergences": 0,
+    "corrected_divergences": 0,
+    "correction_prob": 0.9999999834221645,
+    "moved": 57,
+    "full_evaluations": 57,
+    "accept_stat": 0.6810039769122826
+  },
+  "native_measurement": "Wall time after preparation, includes 12 warmup transitions and sampling. Seed 123. Compare within each event. Add cadence_tolerance=3e-6 for corrected sampling.",
+  "native_regular_command": "python scripts/benchmark_cadence.py --write-native DIR && purecpp_nuts DIR/event.cfg 1 12 32 123",
+  "native_caustic_command": "purecpp_nuts configs/synth_caustic.cfg 1 12 24 123 threads=1 whitening=initial_diagonal max_depth=4",
+  "native_regular": {
+    "full": {
+      "setup_s": 0.14,
+      "warmup_and_sampling_s": 5.32,
+      "draws": 32,
+      "steps_per_saved_draw": 12.75,
+      "divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0
+    },
+    "corrected": {
+      "setup_s": 0.15,
+      "warmup_and_sampling_s": 0.99,
+      "draws": 32,
+      "steps_per_saved_draw": 12.75,
+      "divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0,
+      "nodes": 104,
+      "delta_range": [
+        -3.4147797123296186e-06,
+        7.909288797236513e-06
+      ],
+      "moved": 32,
+      "correction_prob": 0.9999984626553898
+    }
+  },
+  "native_caustic": {
+    "full": {
+      "setup_s": 6.3,
+      "warmup_and_sampling_s": 116.19,
+      "draws": 24,
+      "steps_per_saved_draw": 14.666666666666666,
+      "divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0
+    },
+    "corrected": {
+      "setup_s": 6.53,
+      "warmup_and_sampling_s": 121.71,
+      "draws": 24,
+      "steps_per_saved_draw": 14.666666666666666,
+      "divergences": 0,
+      "warmup_divergences": 1,
+      "failed_epochs": 0,
+      "nodes": 528,
+      "delta_range": [
+        -1.6934636732912622e-06,
+        2.5796734917094e-06
+      ],
+      "moved": 24,
+      "correction_prob": 0.9999991031810801
+    }
+  },
+  "source_commits": {
+    "moasarc": "f93dc6f",
+    "pure_cpp": "ffd9d36"
+  },
+  "timing_notes": "JAX timed on logical CPU 22. Separate native comparisons used CPU 24 (regular) and CPU 18 (caustic). Neither includes grid preparation. Native full correction computes the existing value and gradient together.",
+  "verification": {
+    "moasarc": "51 passed (cadence, hmc_core, lightcurve, kepler_photometric_smoke)",
+    "pure_cpp": "test_caustic_crossing and test_nuts passed",
+    "vendored_jax": "4 cadence tests passed"
+  }
+}
