@@ -565,3 +565,63 @@ The complete pre-refresh implementation is preserved on the
 python -m pip install -e '.[test]'
 python -m pytest -q tests/test_hmc_core.py
 ```
+
+### Full-rank SVI and event-specific cadence
+
+The Roman RMDC26 full-rank Gaussian fit is available on the model's compiled
+sampler coordinates. The fit uses the full log density and its first gradient.
+The reported ELBO improvement compares the fitted Gaussian with the initial
+Gaussian on fresh paired batches. Physical samples come from decoding draws
+through the same target.
+
+```python
+target = model.compile()
+mode = model.inference.optimize(target=target)
+metric = moasarc.estimate_fisher_covariance(target, position=mode.sampler_position)
+guide = model.inference.svi(target=target, initial_position=mode,
+                            initial_covariance=metric, seed=12)
+posterior = model.inference.nuts(target=target, init=guide)
+```
+
+For Gaussian photometry, the guide can also initialize a corrected cadence
+chain. Physical pilots around distinct candidate trajectories help resolve
+caustic structure. Set `max_gap` in days to split observing windows and
+use `share_nodes=True` for compatible pointwise bands with fitted floors.
+A separate proposal engine or looser proposal tolerance affects node costs.
+The outer acceptance step evaluates the original full photometric target.
+
+```python
+cadence = model.prepare_cadence(target=target, pilots=[mode.init_param],
+                               max_gap=0.12, proposal_engine="vbm")
+chart = moasarc.AffinePreconditioner.from_inverse_mass_matrix(guide.mean, guide.covariance)
+draws = cadence.sample(warmup=100, draws=500, seed=12, preconditioner=chart,
+                       initial_position=guide.initial_positions(1))
+```
+
+For orbital events with sharp far-wing gradients, an optional
+`farfield=moasarc.FarFieldProposal(u_cut=4, width=0.5, origin="frame")`
+smoothly blends the binary curve into a point lens between separations 4 and
+4.5 in Einstein-radius units at the proposal nodes. Choose the origin
+appropriate for the engine frame. The OB171630 sigmoid blend is available
+with `transition="sigmoid"` and its event-specific width. Compare correction probabilities, actual
+moves, divergences, tree depth, ESS and elapsed time on the event of interest.
+
+Existing native photometry configs run from the same Python package through
+`moasarc.native.nuts(config_path, executable=driver_path, num_chains=4,
+num_warmup=200, num_samples=500, cadence_tolerance=3e-6)`. The installed
+`purecpp_nuts` executable owns the native posterior and sampler. The result
+contains physical samples and transition diagnostics indexed by chain and
+draw, plus the exact command and driver log. Use the experiment's specific
+driver when reproducing a run with a custom LCBININT build.
+
+The native driver's `--serve-target` option (pure_cpp commit `8fc10e8`) keeps its full likelihood and
+whitening transform available to the same full-rank SVI optimizer. The
+config sets the whitening policy. With `whitening regularized_mode`, zero
+and the identity covariance in the native coordinates represent the initial
+mode-based Fisher approximation. The native driver's diagnostics go to stderr.
+
+```python
+with moasarc.native.target(config_path, executable=driver_path) as target:
+    guide = target.svi(num_steps=160, seed=12)
+physical_draws = guide.samples
+```

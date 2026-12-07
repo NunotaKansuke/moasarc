@@ -1,6 +1,7 @@
 """HMC-first microlensing model construction."""
 
 from . import obs
+from . import native
 from . import dist
 from . import stellar
 from .engines import (
@@ -25,7 +26,10 @@ from .inference import (
     PathfinderConfig,
     PathfinderPath,
     PathfinderResult,
+    SVIConfig,
+    SVIResult,
 )
+from .cadence import FarFieldProposal
 from .campaign import (
     ChainWorker,
     IndependentChainConfig,
@@ -110,6 +114,7 @@ __all__ = [
     "Flat",
     "AffinePreconditioner",
     "FisherCovariance",
+    "FarFieldProposal",
     "FisherMetricConfig",
     "HalfCauchy",
     "Cauchy",
@@ -146,6 +151,8 @@ __all__ = [
     "PathfinderConfig",
     "PathfinderPath",
     "PathfinderResult",
+    "SVIConfig",
+    "SVIResult",
     "VELOCITY_STEREOGRAPHIC",
     "Prior",
     "Site",
@@ -157,6 +164,7 @@ __all__ = [
     "VelocityStereographicOrbitChart",
     "inverse_stereographic_velocity",
     "obs",
+    "native",
     "stellar",
     "velocity_stereographic_log_abs_det_jacobian",
     "velocity_to_stereographic",

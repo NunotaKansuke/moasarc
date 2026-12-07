@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from .target import CompiledTarget, _call_named
+from .variational import SVIConfig, SVIResult, _fit_gaussian
 
 
 def _readonly(value, *, ndim=None):
@@ -1240,6 +1241,68 @@ class Inference:
             diagnostics=diagnostics,
         )
 
+    def svi(
+        self,
+        config: SVIConfig | None = None,
+        *,
+        target: CompiledTarget | None = None,
+        initial_position=None,
+        initial_covariance=None,
+        initial_values=None,
+        parameterization="auto",
+        conditional_parallax=None,
+        jit=True,
+        **options,
+    ):
+        """Fit a full-rank Gaussian to the compiled sampler density.
+
+        Seed with an optimization result or a sampler-coordinate position and
+        covariance. The fit uses only first derivatives of the full target.
+        """
+        if config is not None and options:
+            raise TypeError("provide SVIConfig or keyword options, not both")
+        config = config or SVIConfig(**options)
+        if not isinstance(config, SVIConfig):
+            raise TypeError("config must be SVIConfig")
+        self._enable_x64(config.x64)
+        if isinstance(initial_position, OptimizationResult):
+            if target is not None and target is not initial_position.target:
+                raise ValueError("optimization result belongs to a different compiled target")
+            target = initial_position.target
+            initial_position = initial_position.sampler_position
+        if target is None:
+            target = self._compile(
+                initial_values=initial_values,
+                parameterization=parameterization,
+                conditional_parallax=conditional_parallax,
+                jit=jit,
+            )
+        else:
+            if not isinstance(target, CompiledTarget):
+                raise TypeError("target must be a compiled CompiledTarget")
+            if target.model is not self.model:
+                raise ValueError("target belongs to a different BayesModel")
+            if initial_values is not None or conditional_parallax is not None:
+                raise TypeError("initial_values and conditional_parallax are fixed by a precompiled target")
+            if parameterization != "auto" and parameterization != target.parameterization:
+                raise TypeError("parameterization is fixed by a precompiled target; omit it")
+        if target.dimension == 0:
+            raise ValueError("SVI requires at least one sampled coordinate")
+        center = np.asarray(
+            target.initial_position if initial_position is None else initial_position,
+            dtype=float,
+        )
+        if center.shape != (target.dimension,) or not np.all(np.isfinite(center)):
+            raise ValueError("initial_position must be a finite vector in target coordinates")
+        covariance = (
+            np.eye(target.dimension)
+            if initial_covariance is None
+            else _coerce_initial_covariance(
+                initial_covariance, target.dimension, config, target.coordinate_names
+            )
+        )
+        return _fit_gaussian(target, center, covariance, config)
+
     def nuts(
         self,
         config=None,
@@ -1250,7 +1313,7 @@ class Inference:
         target: CompiledTarget | None = None,
         **options,
     ):
-        """Run NUTS, optionally initialized by optimization or Pathfinder.
+        """Run NUTS, optionally initialized by optimization, Pathfinder, or SVI.
 
         ``target`` runs NUTS on an already compiled target (its chart and
         initial values are fixed) and is also handed to a string initializer.
@@ -1269,9 +1332,15 @@ class Inference:
             nuts_config = replace(nuts_config, init_param=init_param)
         initializer_options = dict(initializer_options or {})
         if target is not None:
+            if not isinstance(target, CompiledTarget):
+                raise TypeError("target must be a compiled CompiledTarget")
+            if target.model is not self.model:
+                raise ValueError("target belongs to a different BayesModel")
             if nuts_config.init_param:
                 raise TypeError("target cannot be combined with init_param")
-            initializer_options.setdefault("target", target)
+            if initializer_options.get("target", target) is not target:
+                raise ValueError("initializer target differs from the supplied compiled target")
+            initializer_options["target"] = target
         if init is None:
             return NUTS(
                 self.model if target is None else target, config=nuts_config
@@ -1322,17 +1391,31 @@ class Inference:
                     initialized = self.pathfinder(
                         **pathfinder_options,
                     )
+            elif name == "svi":
+                if initializer_options.get("config") is None:
+                    initializer_options.setdefault("num_draws", max(nuts_config.num_chains, 128))
+                    initializer_options.setdefault("seed", nuts_config.seed)
+                if initializer_options.get("target") is None and not isinstance(
+                    initializer_options.get("initial_position"), OptimizationResult
+                ):
+                    initializer_options.setdefault("initial_values", nuts_config.init_param or None)
+                    initializer_options.setdefault("parameterization", nuts_config.parameterization)
+                elif nuts_config.init_param:
+                    raise TypeError("a precompiled SVI target cannot be combined with NUTS init_param")
+                initialized = self.svi(**initializer_options)
             else:
-                raise ValueError("init must be 'optimize', 'pathfinder', or a result")
-        elif isinstance(init, (OptimizationResult, PathfinderResult)):
+                raise ValueError("init must be 'optimize', 'pathfinder', 'svi', or a result")
+        elif isinstance(init, (OptimizationResult, PathfinderResult, SVIResult)):
             initialized = init
         else:
             raise TypeError(
-                "init must be 'optimize', 'pathfinder', OptimizationResult, "
-                "PathfinderResult, or None"
+                "init must be 'optimize', 'pathfinder', 'svi', OptimizationResult, "
+                "PathfinderResult, SVIResult, or None"
             )
-        if initialized.target.model is not self.model:
+        if getattr(initialized.target, "model", None) is not self.model:
             raise ValueError("initializer result belongs to a different BayesModel")
+        if target is not None and initialized.target is not target:
+            raise ValueError("initializer result belongs to a different compiled target")
         if isinstance(initialized, OptimizationResult):
             initial_positions = initialized.sampler_position
             initial_metric = nuts_config.inverse_mass_matrix
@@ -1356,8 +1439,11 @@ class Inference:
         result = NUTS(initialized.target, config=prepared_config).run()
         result.initializer = initialized
         result.diagnostics["initializer"] = type(initialized).__name__
-        if isinstance(initialized, PathfinderResult):
-            result.diagnostics["initializer_metric"] = "pathfinder_covariance"
+        if nuts_config.inverse_mass_matrix is None and nuts_config.fisher_metric is None:
+            if isinstance(initialized, PathfinderResult):
+                result.diagnostics["initializer_metric"] = "pathfinder_covariance"
+            elif isinstance(initialized, SVIResult):
+                result.diagnostics["initializer_metric"] = "svi_covariance"
         return result
 
 
@@ -1370,4 +1456,6 @@ __all__ = [
     "PathfinderConfig",
     "PathfinderPath",
     "PathfinderResult",
+    "SVIConfig",
+    "SVIResult",
 ]

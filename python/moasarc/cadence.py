@@ -1,5 +1,6 @@
 """Observation-time compression and full-density corrected photometric NUTS."""
 
+from dataclasses import dataclass
 from time import perf_counter
 
 import jax
@@ -153,7 +154,9 @@ class _Band:
         return values[f"error_scale_{self.name}"]
 
     def log_density(self, curve, time, p):
-        mag = curve.magnification(time, p)
+        return self.magnification_log_density(curve.magnification(time, p), p)
+
+    def magnification_log_density(self, mag, p):
         if self.pointwise:
             rows = jnp.sum(self.row_weights * mag[self.row_nodes], axis=1)
             return self.pointwise_log_density(rows, p)
@@ -179,12 +182,63 @@ class _Band:
         return -0.5 * (jnp.sum(residual**2) + self.log_norm) - self.n * jnp.log(scale)
 
 
+@dataclass(frozen=True)
+class FarFieldProposal:
+    """Blend binary and point-lens magnification at the proposal nodes."""
+
+    u_cut: float = 4.0
+    width: float = 0.5
+    origin: str = "frame"
+    transition: str = "smoothstep"
+
+    def __post_init__(self):
+        if not all(np.isfinite(x) and x > 0 for x in (self.u_cut, self.width)):
+            raise ValueError("u_cut and width must be finite and positive")
+        if self.transition not in {"smoothstep", "sigmoid"}:
+            raise ValueError("transition must be smoothstep or sigmoid")
+        if self.origin not in {"frame", "cm_plus", "cm_minus", "primary_plus", "primary_minus"}:
+            raise ValueError("unknown far-field origin")
+
+    def magnification(self, term, values):
+        time = jnp.asarray(term.data.time)
+        geometry = term.curve.geometry
+        x, y, _, q, sep = geometry.evaluate(time, *geometry.pack(values))
+        offset = 0.0
+        if self.origin.startswith("cm_"):
+            offset = sep * q / (1 + q)
+        elif self.origin.startswith("primary_"):
+            offset = sep / (1 + q)
+        if self.origin.endswith("_minus"):
+            offset = -offset
+        squared = (x - offset)**2 + y**2
+        if self.transition == "sigmoid":
+            # OB171630's soft switch. At exact alignment the PSPL term
+            # is singular, so use the binary solution there.
+            aligned = squared == 0
+            u = jnp.sqrt(jnp.where(aligned, 1.0, squared))
+            pspl = (u**2 + 2) / (u * jnp.sqrt(u**2 + 4))
+            weight = jnp.where(aligned, 0.0, jax.nn.sigmoid((u - self.u_cut) / self.width))
+            binary = term.curve.magnification(time, values)
+            return binary + weight * (pspl - binary)
+        # Confine the PSPL approximation to the wings. The smoothstep
+        # has zero first derivative at both ends of the transition.
+        u = jnp.sqrt(jnp.maximum(squared, self.u_cut**2))
+        t = jnp.clip((u - self.u_cut) / self.width, 0., 1.)
+        weight = t**2 * (3 - 2*t)
+        pspl = (u**2 + 2) / (u * jnp.sqrt(u**2 + 4))
+        def blended():
+            binary = term.curve.magnification(time, values)
+            return binary + weight * (pspl - binary)
+
+        return jax.lax.cond(jnp.all(t >= 1), lambda: pspl, blended)
+
+
 class PhotometricCadence:
     """One frozen proposal for a compiled target and its identical sampler chart."""
 
     def __init__(
         self, model, pilots, tolerance, compile_options, proposal_engine=None,
-        proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256,
+        proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256, *, target=None, farfield=None,
     ):
         lc = model._pending_light_curve
         if not isinstance(lc, LightCurveLikelihood):
@@ -198,7 +252,15 @@ class PhotometricCadence:
         if int(block_rows) != block_rows or block_rows < 8:
             raise ValueError("block_rows must be an integer >= 8")
         block_rows = int(block_rows)
-        self.full = model.compile(**compile_options)
+        from .target import CompiledTarget
+        if target is not None:
+            if not isinstance(target, CompiledTarget) or target.model is not model:
+                raise ValueError("target must belong to this model")
+            if compile_options:
+                raise TypeError("compile options are fixed by the supplied target")
+        if farfield is not None and not isinstance(farfield, FarFieldProposal):
+            raise TypeError("farfield must be a FarFieldProposal")
+        self.full = model.compile(**compile_options) if target is None else target
         initial = dict(self.full.decode(self.full.initial_position))
         if self.full.term_labels.count("light_curve_likelihood") != 1:
             raise ValueError("cadence requires one named photometric likelihood")
@@ -216,7 +278,7 @@ class PhotometricCadence:
         numerics = model.numerics if proposal_numerics is None else proposal_numerics
         sky = getattr(model.data, "sky", None)
 
-        def curves_at(items):
+        def curves_at(items, *, full=False):
             """Prepared proposal curves for (data template, times) pairs."""
             event = Event(sky=sky)
             for d, ix in items:
@@ -225,18 +287,27 @@ class PhotometricCadence:
                     site=d.site, band=d.band, observatory=d.observatory,
                     limb_darkening=d.limb_darkening, k=d.k, emin=d.emin,
                 ))
-            out = model.microlensing.curves(event, engine=engine, numerics=numerics)
+            out = model.microlensing.curves(
+                event, engine=model.engine if full else engine,
+                numerics=model.numerics if full else numerics,
+            )
             for term in out:
                 if hasattr(term.curve, "prepare"):
                     term.curve.prepare(initial, times=term.data.time)
             return out
+
+        def node_magnification(term, values):
+            if farfield is not None:
+                return farfield.magnification(term, values)
+            return term.curve.magnification(term.data.time, values)
 
         self.groups = None
         if share_nodes:
             if not all(b.pointwise for b in self.bands):
                 raise ValueError("share_nodes needs the pointwise (fitted-floor) likelihood")
             self.groups = self._share(
-                lc._terms, physical_pilots, tolerance, max_gap, curves_at, block_rows
+                lc._terms, physical_pilots, tolerance, max_gap,
+                lambda items: curves_at(items, full=True), block_rows
             )
             terms = curves_at([(g["data"], g["nodes"]) for g in self.groups])
             self.proposal_engines = {
@@ -247,7 +318,7 @@ class PhotometricCadence:
             def compressed(values):
                 total = 0.0
                 for g, t in zip(self.groups, terms):
-                    mag = t.curve.magnification(t.data.time, values)
+                    mag = node_magnification(t, values)
                     for i, nodes, weights in zip(g["members"], g["row_nodes"], g["row_weights"]):
                         rows = jnp.sum(weights * mag[nodes], axis=1)
                         total = total + self.bands[i].pointwise_log_density(rows, values)
@@ -258,7 +329,7 @@ class PhotometricCadence:
 
             def compressed(values):
                 return sum(
-                    b.log_density(t.curve, t.data.time, values)
+                    b.magnification_log_density(node_magnification(t, values), values)
                     for b, t in zip(self.bands, terms)
                 )
 

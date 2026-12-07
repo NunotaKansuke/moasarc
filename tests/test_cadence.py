@@ -93,6 +93,12 @@ def test_public_cadence_two_bands_with_joint_fluxes_and_warmup():
         model.fixed(f"log_k_{name}", 0.0)
     model.likelihood("gaussian")
     cadence = model.prepare_cadence([{"t0": 0.002}])
+    compressed = model.prepare_cadence(target=cadence.full,
+                                       farfield=m.FarFieldProposal(u_cut=0.4, width=0.1))
+    assert compressed.full is cadence.full
+    probe = cadence.full.initial_position
+    assert np.isfinite(compressed.value_and_grad(probe)[1]).all()
+    assert abs(float(compressed.log_density(probe) - cadence.full.log_density(probe))) > 1e-8
     assert len(cadence.bands) == 2
     z = cadence.full.initial_position
     np.testing.assert_allclose(
@@ -165,3 +171,49 @@ def test_sample_writes_progress_and_checkpoint(tmp_path):
     saved = np.load(ckpt)
     np.testing.assert_array_equal(saved["position"], result["position"])
     assert saved["inverse_mass_matrix"].shape == (2,)
+
+
+def test_farfield_transitions_and_central_gradient():
+    import moasarc as m
+
+    term = SimpleNamespace(data=SimpleNamespace(time=np.arange(3)))
+    geometry = SimpleNamespace(pack=lambda p: (p["x"],),
+                               evaluate=lambda time, x: (x, 0., 0.01, 0.1, 1.))
+    term.curve = SimpleNamespace(geometry=geometry, magnification=lambda t, p: 2. + 0 * p["x"])
+    x = jnp.array([0., 4., 8.])
+    for kind in ("sigmoid", "smoothstep"):
+        proposal = m.FarFieldProposal(4., 0.2, transition=kind)
+        f = lambda x: proposal.magnification(term, {"x": x})
+        values = np.asarray(f(x))
+        assert values[0] == 2.
+        assert np.isfinite(jax.jacfwd(f)(x)).all()
+        pspl = (4.**2 + 2.) / (4. * np.sqrt(4.**2 + 4.))
+        assert values[1] == pytest.approx((2. + pspl) / 2 if kind == "sigmoid" else 2.)
+
+
+def test_shared_nodes_use_full_engine_pilots_and_correct_to_same_target():
+    import moasarc as m
+
+    event = m.Event()
+    times = np.linspace(-0.3, 0.3, 64)
+    for name, offset in [("A", 0.), ("B", 0.002)]:
+        event.add(LightCurveData(times + offset, 2. + times, np.full(times.size, 0.1),
+                                 name=name, band="I"))
+    model = m.BayesModel(event=event, engine="lcbinint", microlensing=m.MicrolensModel())
+    model.prior("t0", m.Normal(0., 0.005))
+    for name, value in dict(tE=1., u0=0.6, q=0.1, s=1.2, alpha=0.3, rho=0.005).items():
+        model.fixed(name, value)
+    model.photometry(reference="A", noise="absolute_ratio")
+    for name in ("A", "B"):
+        model.prior(f"Fs_{name}", m.LogNormal(1., 0.1))
+        model.prior(f"Fb_{name}", m.Normal(0.5, 0.1))
+        model.fixed(f"error_scale_{name}", 0.1)
+        model.fixed(f"error_floor_ratio_{name}", 0.2)
+    model.likelihood("gaussian")
+    target = model.compile()
+    cadence = model.prepare_cadence(target=target, share_nodes=True, proposal_engine="vbm",
+                                   farfield=m.FarFieldProposal(u_cut=0.55, width=0.2))
+    assert [g["names"] for g in cadence.groups] == [["A", "B"]]
+    assert len(cadence.groups[0]["nodes"]) < 2 * times.size
+    result = cadence.sample(warmup=3, draws=4, seed=17, max_tree_depth=2)
+    np.testing.assert_allclose(result["exact_logp"], [target.log_density(p) for p in result["position"]])

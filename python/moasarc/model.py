@@ -841,7 +841,7 @@ class BayesModel:
     def prepare_cadence(
         self, pilots=(), tolerance=3e-6, *, proposal_engine=None,
         proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256,
-        **compile_options
+        target=None, farfield=None, **compile_options
     ):
         """Freeze photometric interpolation using physical pilot dictionaries.
 
@@ -861,6 +861,7 @@ class BayesModel:
         return PhotometricCadence(
             self, pilots, tolerance, compile_options, proposal_engine,
             proposal_numerics, max_gap, share_nodes, block_rows=block_rows,
+            target=target, farfield=farfield,
         )
 
     def nuts(self, config=None, *, init_param=None, **options):

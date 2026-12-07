@@ -340,3 +340,28 @@ def test_sampler_positions_require_a_precompiled_target():
     )
     with pytest.raises(TypeError, match="precompiled"):
         moasarc.hmc.NUTS(model, config=config).run()
+
+
+def test_full_rank_svi_learns_correlated_gaussian_and_seeds_nuts():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    for name in ("x", "y"):
+        model.prior(name, moasarc.Flat())
+    expected = np.array([[1.3, 0.65], [0.65, 0.8]])
+    precision = jnp.asarray(np.linalg.inv(expected))
+    mean = np.array([0.45, -0.4])
+
+    @model.likelihood
+    def likelihood(x, y):
+        delta = jnp.stack([x, y]) - mean
+        return -0.5 * delta @ precision @ delta
+
+    target = model.compile()
+    result = model.inference.svi(target=target, seed=17, num_draws=20)
+    np.testing.assert_allclose(result.mean, mean, atol=0.025)
+    np.testing.assert_allclose(result.covariance, expected, atol=0.04)
+    assert result.diagnostics["elbo_improvement"] > 0
+    sampled = model.inference.nuts(target=target, init=result, num_warmup=4,
+                                   num_samples=3, num_chains=1, max_retries=0,
+                                   progress_bar=False)
+    assert sampled.initializer is result
+    assert sampled.diagnostics["initializer_metric"] == "svi_covariance"
