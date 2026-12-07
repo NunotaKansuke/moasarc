@@ -100,7 +100,7 @@ class BayesModel:
         self.data = supplied
         self.microlensing = microlensing
         self.numerics = MappingProxyType(dict(numerics)) if isinstance(numerics, Mapping) else (numerics or Numerics())
-        self.engine = engine if isinstance(engine, Engine) else Engine(engine or "auto")
+        self.engine = engine if isinstance(engine, Engine) else Engine(engine or "lcbinint")
         self.engine_name = self.engine.name
         self._pending_light_curve = (
             light_curve if light_curve is not None
@@ -841,7 +841,7 @@ class BayesModel:
     def prepare_cadence(
         self, pilots=(), tolerance=3e-6, *, proposal_engine=None,
         proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256,
-        target=None, farfield=None, **compile_options
+        target=None, farfield=None, initialization="manual", **compile_options
     ):
         """Freeze photometric interpolation using physical pilot dictionaries.
 
@@ -861,7 +861,7 @@ class BayesModel:
         return PhotometricCadence(
             self, pilots, tolerance, compile_options, proposal_engine,
             proposal_numerics, max_gap, share_nodes, block_rows=block_rows,
-            target=target, farfield=farfield,
+            target=target, farfield=farfield, initialization=initialization,
         )
 
     def nuts(self, config=None, *, init_param=None, **options):

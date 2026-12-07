@@ -583,8 +583,11 @@ class NUTSConfig:
     multi_step: int | None = None
     multi_step_slow_terms: tuple = ("light_curve_likelihood",)
     precondition: bool = False
+    initialization: str = "auto"
 
     def __post_init__(self):
+        if self.initialization not in {"auto", "local", "manual"}:
+            raise ValueError("initialization must be auto, local or manual")
         for name in ("num_warmup", "num_samples", "num_chains"):
             value = getattr(self, name)
             if isinstance(value, bool) or int(value) != value or int(value) < 1:
@@ -1036,6 +1039,45 @@ class NUTS:
             initial_values=initial_values,
         )
 
+    def _prepare_run(self, target, initial, chains, pilot_samples=None):
+        config = self.config
+        explicit_geometry = (
+            config.init_positions is not None or config.inverse_mass_matrix is not None
+            or config.fisher_metric is not None or config.multi_step is not None
+        )
+        if explicit_geometry and config.initialization == "local":
+            raise ValueError("local initialization conflicts with the supplied sampler geometry")
+        use_auto = (
+            config.initialization == "auto" and not isinstance(self.subject, CompiledTarget)
+            and self.subject.data is not None and bool(config.init_param)
+        )
+        if explicit_geometry or not (use_auto or config.initialization == "local"):
+            return self, initial, None
+
+        from ._initial_geometry import prepare_geometry, widen_from_pilot
+
+        centre, covariance, report = prepare_geometry(target, initial)
+        if covariance is None:
+            return self, centre, report
+        if pilot_samples is not None:
+            covariance, report["pilot_geometry"] = widen_from_pilot(target, covariance, pilot_samples)
+        metric = covariance if config.dense_mass else np.diag(covariance)
+        runner = NUTS(target, replace(config, inverse_mass_matrix=metric,
+                                      precondition=True, initialization="manual"))
+        # Disperse chains in units of posterior width, including very narrow
+        # epoch/flux directions. All chains start at finite checked positions.
+        starts = np.broadcast_to(centre, (chains, centre.size)).copy()
+        rng = np.random.default_rng(config.seed)
+        lower = np.linalg.cholesky(covariance)
+        for row in starts[1:]:
+            offset = lower @ rng.standard_normal(centre.size)
+            for fraction in (0.25, 0.0625, 0.015625):
+                proposal = centre + fraction * offset
+                if target.check_gradients(proposal).finite:
+                    row[:] = proposal
+                    break
+        return runner, starts, report
+
     @staticmethod
     def _chain_initial_positions(initial, chains):
         initial = np.asarray(initial, dtype=float)
@@ -1223,7 +1265,10 @@ class NUTS:
             inverse_w = adaptation["inverse_mass_matrix"]
             adaptation["preconditioner"] = preconditioner.metadata()
             adaptation["preconditioner"]["inverse_mass_matrix"] = inverse_w
-            inverse_z = preconditioner.inverse_mass_in_z(inverse_w)
+            if chains > 1:
+                inverse_z = np.stack([preconditioner.inverse_mass_in_z(m) for m in inverse_w])
+            else:
+                inverse_z = preconditioner.inverse_mass_in_z(inverse_w)
             adaptation["inverse_mass_matrix"] = inverse_z
             adaptation["mass_matrix"] = np.linalg.inv(inverse_z)
             for name in ("mass_matrix_sqrt", "mass_matrix_sqrt_inv"):
@@ -1234,6 +1279,9 @@ class NUTS:
             adaptation["multi_step_plan"] = plan.metadata()
         diagnostics = _diagnostics(physical, extra)
         diagnostics["potential_evaluation"] = self.config.potential_evaluation
+        diagnostics["max_depth_fraction"] = float(np.mean(
+            extra["num_steps"] >= 2 ** self.config.max_tree_depth - 1
+        ))
         return HMCAttempt(
             role=role,
             target=target,
@@ -1287,9 +1335,13 @@ class NUTS:
                 direct_config,
                 initial_values=requested_initial or None,
             )
-            pilot = self._run_once(
+            pilot_runner, pilot_start, pilot_report = self._prepare_run(
+                pilot_target, pilot_target.initial_position, 1
+            )
+            pilot = pilot_runner._run_once(
                 pilot_target,
                 role="parallax-pilot",
+                initial=np.asarray(pilot_start).reshape(-1, pilot_target.dimension)[0],
                 warmup=config.pilot_warmup,
                 samples=config.pilot_samples,
                 chains=1,
@@ -1297,6 +1349,8 @@ class NUTS:
                 target_accept=config.target_accept,
                 progress_bar=config.progress_bar,
             )
+            if pilot_report is not None:
+                pilot.diagnostics["initialization"] = pilot_report
             attempts.append(pilot)
             use_conditional = parameterization.parallax == "lb_conditional" or parallax_is_ring_like(
                 pilot.samples["piEN"], pilot.samples["piEE"]
@@ -1361,7 +1415,10 @@ class NUTS:
                 if is_precompiled and requested_initial
                 else target.initial_position
             )
-        production = self._run_once(
+        runner, initial, preparation = self._prepare_run(
+            target, initial, config.num_chains, pilot.samples if needs_parallax_pilot else None
+        )
+        production = runner._run_once(
             target,
             role="production",
             warmup=config.num_warmup,
@@ -1387,7 +1444,7 @@ class NUTS:
                 if name in target.physical_names and np.asarray(values).ndim == 2
             }
             retry_initial = target.encode(medians)
-            current = self._run_once(
+            current = runner._run_once(
                 target,
                 role=f"retry-{retry + 1}",
                 warmup=config.num_warmup,
@@ -1403,6 +1460,8 @@ class NUTS:
             [attempt for attempt in attempts if attempt.role != "parallax-pilot"],
             key=lambda attempt: (attempt.divergence_fraction, -attempt.target_accept),
         )
+        if preparation is not None:
+            selected.diagnostics["initialization"] = preparation
         return HMCResult(
             samples=selected.samples,
             sampler_positions=selected.sampler_positions,

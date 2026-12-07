@@ -238,7 +238,7 @@ class PhotometricCadence:
 
     def __init__(
         self, model, pilots, tolerance, compile_options, proposal_engine=None,
-        proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256, *, target=None, farfield=None,
+        proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256, *, target=None, farfield=None, initialization="manual",
     ):
         lc = model._pending_light_curve
         if not isinstance(lc, LightCurveLikelihood):
@@ -265,6 +265,26 @@ class PhotometricCadence:
         if self.full.term_labels.count("light_curve_likelihood") != 1:
             raise ValueError("cadence requires one named photometric likelihood")
         physical_pilots = [initial]
+        self.initialization = None
+        self.initial_position = self.full.initial_position
+        self.preconditioner = None
+        if initialization not in {"manual", "local"}:
+            raise ValueError("cadence initialization must be manual or local")
+        if initialization == "local":
+            from ._initial_geometry import prepare_geometry
+            from .hmc import AffinePreconditioner
+
+            centre, covariance, self.initialization = prepare_geometry(self.full, self.initial_position)
+            self.initial_position = centre
+            physical_pilots.append(dict(self.full.decode(centre)))
+            if covariance is not None:
+                self.preconditioner = AffinePreconditioner.from_inverse_mass_matrix(centre, covariance)
+                # Cover nearby trajectories without requiring previous chains.
+                rng = np.random.default_rng(0)
+                for direction in rng.standard_normal((2, self.full.dimension)):
+                    point = self.preconditioner.to_z(direction)
+                    if np.isfinite(float(self.full.log_density(point))):
+                        physical_pilots.append(dict(self.full.decode(point)))
         for pilot in pilots:
             unknown = set(pilot) - set(initial)
             if unknown:
@@ -431,6 +451,8 @@ class PhotometricCadence:
 
         if warmup < 0 or draws <= 0:
             raise ValueError("require warmup >= 0 and draws > 0")
+        if preconditioner is None and kernel_options.get("inverse_mass_matrix") is None:
+            preconditioner = getattr(self, "preconditioner", None)
         approx = lambda z: -self.log_density(z)  # noqa: E731
         to_z = (lambda w: w) if preconditioner is None else preconditioner.to_z
         if preconditioner is not None:
@@ -439,7 +461,8 @@ class PhotometricCadence:
         key, correction_key = jax.random.split(jax.random.PRNGKey(seed))
         rng = np.random.default_rng(np.asarray(correction_key))
         initial = (
-            self.full.initial_position if initial_position is None else initial_position
+            getattr(self, "initial_position", self.full.initial_position)
+            if initial_position is None else initial_position
         )
         if preconditioner is not None:
             initial = preconditioner.to_w(initial)

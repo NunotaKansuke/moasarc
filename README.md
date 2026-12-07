@@ -22,7 +22,7 @@ microlensing = moasarc.MicrolensModel(lens="binary", source="single")
 model = moasarc.BayesModel(
     data=data,
     microlensing=microlensing,
-    engine="auto",
+    engine="lcbinint",
 )
 model.prior("t0", moasarc.dist.Normal(9488.0, 20.0))
 model.prior("tE", moasarc.dist.LogUniform(1.0, 1000.0))
@@ -38,6 +38,7 @@ model.fixed("log_k_KMTA", 0.0)
 model.likelihood("gaussian")
 
 result = model.inference.nuts(
+    init_param=candidate,  # mapping of physical parameters for one local solution
     num_warmup=1000,
     num_samples=1000,
     num_chains=4,
@@ -53,14 +54,35 @@ corresponding workflow below.
 
 ## Inference
 
-Inference procedures live under one model-bound namespace:
+With event data and a physical `init_param`, `model.inference.nuts()` prepares
+the geometry of that solution once per sampler chart. It fits a local posterior
+mode, estimates regularized curvature of the complete log posterior, and runs
+warmup in whitened coordinates. The posterior includes the declared priors and
+chart Jacobian. Each chain receives its own random momentum and warmup. When an existing
+parallax pilot supplies draws, MOASARC encodes them in the production chart.
+It widens a direction only by the excess spread seen in both halves.
 
-```python
-mode = model.inference.optimize()          # full posterior, L-BFGS-B
-fit = model.inference.least_squares()      # residual chi-square, TRF by default
-approx = model.inference.pathfinder()      # L-BFGS path Gaussian approximation
-result = model.inference.nuts(init="pathfinder")
-```
+For joint Gaussian photometry with a sampled scale and a half-Cauchy or
+symmetric Cauchy floor, preparation profiles the band fluxes at a range of
+floors with the candidate lens held fixed. This gives an inexpensive proposal
+for the start and the scale/floor covariance. The full density checks the
+proposed start. Excess profile width can widen the local noise block. See
+`result.diagnostics["initialization"]` for the profile covariances, choice of
+starting point, optimizer evaluations, curvature method and preparation time.
+
+Use `initialization="manual"` to run ordinary NUTS for comparison.
+`initialization="local"` also enables preparation on a compiled target or
+a custom posterior. Supplying an initial metric, sampler positions or a
+separate initializer keeps the explicit workflow under caller control.
+
+For a corrected interpolation run from the same physical candidate, use
+`cadence = model.prepare_cadence(initial_values=candidate, initialization="local")`.
+The local fit and two finite nearby test positions (when available) inform
+interpolation nodes. Repeated `cadence.sample(warmup=..., draws=..., seed=...)`
+calls reuse the prepared centre, metric and nodes. The outer acceptance
+step uses all observations.
+
+### Optional Pathfinder initialization
 
 An already compiled target can be optimized and handed to Pathfinder without
 recompilation or chart conversion:
@@ -242,6 +264,7 @@ The public model always uses physical VBM coordinates
 
 | selection | behavior |
 | --- | --- |
+| omitted on `BayesModel` | LCBININT |
 | `engine="auto"` | uniform or unspecified source uses `vbm`; limb-darkened source uses `lcbinint` |
 | `engine="vbm"` | force autodiff-vbm; supports fixed linear limb darkening when the LD-capable build is installed |
 | `engine="lcbinint"` | force lcbinint for uniform or limb-darkened sources |

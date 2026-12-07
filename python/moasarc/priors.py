@@ -188,6 +188,10 @@ class HalfCauchy(Prior):
     def bounds(self):
         return 0.0, math.inf
 
+    def initial(self):
+        """The median is an interior point of the positive sampler chart."""
+        return self.scale
+
     def log_prob(self, value):
         value = float(value)
         if not math.isfinite(value) or value <= 0.0:

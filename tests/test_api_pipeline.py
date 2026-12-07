@@ -31,15 +31,15 @@ def test_default_prepares_batch_once_and_reuses_prediction_target(monkeypatch):
         data=[data(), data("R", .4)], microlensing=moasarc.MicrolensModel()
     )
     config = model.engine_diagnostics()
-    assert config["engines"] == {"I": "vbm", "R": "lcbinint"}
-    assert calls == ["vbm", "lcbinint"]
+    assert config["engines"] == {"I": "lcbinint", "R": "lcbinint"}
+    assert calls == ["lcbinint", "lcbinint"]
     assert all(d["execution"] == "batch" for d in config["datasets"].values())
     terms = model._microlensing_terms()
     for value in [P, {**P, "t0": .001}]:
         result = model.predict(value)
         assert all(np.isfinite(r.magnification).all() and r.diagnostics is None for r in result.values())
     assert model._microlensing_terms() is terms
-    assert calls == ["vbm", "lcbinint"]
+    assert calls == ["lcbinint", "lcbinint"]
 
 
 @pytest.mark.parametrize("engine", ["vbm", "lcbinint"])
@@ -199,7 +199,7 @@ def test_adaptive_route_is_available_to_the_likelihood_target():
 
 def test_point_mask_is_preserved_when_traced():
     model = moasarc.BayesModel(
-        data=data(), numerics=moasarc.Numerics(finite_source="point"),
+        data=data(), engine="vbm", numerics=moasarc.Numerics(finite_source="point"),
         microlensing=moasarc.MicrolensModel(),
     )
     curve = model._microlensing_terms()[0].curve
