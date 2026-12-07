@@ -276,6 +276,34 @@ def test_nuts_pathfinder_initializer_can_reuse_explicit_target(monkeypatch):
     assert result.initializer.target is target
 
 
+def test_nuts_pathfinder_uses_optimizer_target_and_explicit_config(monkeypatch):
+    model = _gaussian_model()
+    mode = model.inference.optimize()
+
+    def unexpected_compile(*args, **kwargs):
+        pytest.fail("the optimizer already compiled the target")
+
+    monkeypatch.setattr(model, "compile", unexpected_compile)
+    result = model.inference.nuts(
+        init="pathfinder",
+        initializer_options={
+            "initial_position": mode,
+            "config": moasarc.PathfinderConfig(
+                num_paths=1, num_draws=5, draws_per_path=8, num_elbo_draws=3,
+            ),
+        },
+        num_warmup=2,
+        num_samples=2,
+        num_chains=1,
+        progress_bar=False,
+        max_retries=0,
+        parameterization=moasarc.ParameterizationConfig(parallax="direct"),
+    )
+    assert result.initializer.target is mode.target
+    assert result.initializer.sampler_positions.shape == (5, 1)
+    np.testing.assert_array_equal(result.initializer.paths[0].start, mode.sampler_position)
+
+
 def test_nuts_accepts_optimizer_result_as_initializer():
     model = _gaussian_model()
     optimized = model.inference.optimize()

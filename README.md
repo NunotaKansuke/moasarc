@@ -5,31 +5,11 @@ parameters, priors, observations, and differentiable model terms.  moasarc
 chooses supported sampler coordinates, includes their exact Jacobians, and
 runs NumPyro NUTS.
 
-The current JAX implementation lives in `python/moasarc` on `main`. The
-[C++ implementation](https://github.com/NunotaKansuke/pure_cpp) uses its own
-sampler and can build the same LCBININT sources. For a shared local build,
-enable `LCBININT_BUILD_PYTHON` and `LCBININT_ENABLE_JAX_FFI` in the LCBININT
-checkout. The experiment batch ABI tested with both implementations comes from
-`experiment/algebraic_boundary` at `eaace99a`. It supports per-epoch separation,
-uniform or linear limb darkening, and a fixed point/finite mask. It returns
-convergence and support flags. Numerical gradient-error estimates are unavailable
-on this ABI. The JAX batch and C++ direct interfaces use the upstream native
-routing defaults. The experiment Python LightCurve also offers the fixed-angle
-chart and defaults to it for COM/VBM binaries. MOASARC continues to compute
-its own observer trajectory with linear ephemeris interpolation. Standalone
-LCBININT LightCurve uses Hermite interpolation on the experiment branch.
-The older integration ABI remains supported.
+## Fit an event
 
-Two self-contained packages retain the other model conventions and their history:
-
-- [Kepler/GP oracle](compat/kepler-oracle/README.md), used by the historical C++ regression fixtures.
-- [LAPS/PSK](compat/laps-hybrid/README.md), with its own build and sampling entry points.
-
-Run each compatibility package from its directory with its own Python path.
-All three distributions provide the same Python import name, `moasarc`.
-
-The project is being rebuilt around one rule: sampler parameterization is a
-property of the model implementation, not an arbitrary callback in user code.
+Use the package in `python/moasarc` for new Python analyses. Start with the
+observation times, fluxes and uncertainties for one dataset. The same
+`BayesModel` accepts an `Event` for multi-dataset photometry.
 
 ```python
 import jax
@@ -65,6 +45,13 @@ result = model.inference.nuts(
 
 physical_samples = result.samples
 ```
+
+For [Fisher and full-rank SVI](#full-rank-svi-and-event-specific-cadence),
+[corrected cadence sampling](#observation-time-interpolation), or an
+[existing C++ configuration](#native-photometry-configurations), use the
+corresponding workflow below.
+
+## Inference
 
 Inference procedures live under one model-bound namespace:
 
@@ -155,6 +142,98 @@ For a joint photometric likelihood, source and blend fluxes are initialized by
 an automatic weighted two-coefficient linear fit at this physical model. Thus
 the user normally supplies the nonlinear microlensing parameters through
 `init_param`, while moasarc derives each dataset's initial `Fs` and `Fb`.
+
+### Full-rank SVI and event-specific cadence
+
+The Roman RMDC26 full-rank Gaussian fit is available on the model's compiled
+sampler coordinates. The fit uses the full log density and its first gradient.
+The reported ELBO improvement compares the fitted Gaussian with the initial
+Gaussian on fresh paired batches. Physical samples come from decoding draws
+through the same target.
+
+```python
+target = model.compile()
+mode = model.inference.optimize(target=target)
+metric = moasarc.estimate_fisher_covariance(target, position=mode.sampler_position)
+guide = model.inference.svi(target=target, initial_position=mode,
+                            initial_covariance=metric, seed=12)
+posterior = model.inference.nuts(target=target, init=guide)
+```
+
+For Gaussian photometry, the guide can also initialize a corrected cadence
+chain. Physical pilots around distinct candidate trajectories help resolve
+caustic structure. Set `max_gap` in days to split observing windows and
+use `share_nodes=True` for compatible pointwise bands with fitted floors.
+A separate proposal engine or looser proposal tolerance affects node costs.
+The outer acceptance step evaluates the original full photometric target.
+
+```python
+cadence = model.prepare_cadence(target=target, pilots=[mode.init_param],
+                               max_gap=0.12, proposal_engine="vbm")
+chart = moasarc.AffinePreconditioner.from_inverse_mass_matrix(guide.mean, guide.covariance)
+draws = cadence.sample(warmup=100, draws=500, seed=12, preconditioner=chart,
+                       initial_position=guide.initial_positions(1))
+```
+
+For orbital events with sharp far-wing gradients, an optional
+`farfield=moasarc.FarFieldProposal(u_cut=4, width=0.5, origin="frame")`
+smoothly blends the binary curve into a point lens between separations 4 and
+4.5 in Einstein-radius units at the proposal nodes. Choose the origin
+appropriate for the engine frame. The OB171630 sigmoid blend is available
+with `transition="sigmoid"` and its event-specific width. Compare correction probabilities, actual
+moves, divergences, tree depth, ESS and elapsed time on the event of interest.
+
+### Observation-time interpolation
+
+For a Gaussian or profile photometric likelihood, a single chain can use
+observation-time interpolation during NUTS and a full-data MH correction.
+
+```python
+cadence = model.prepare_cadence(pilots=[best_fit], tolerance=3e-6)
+chain = cadence.sample(warmup=100, draws=500, seed=7, max_tree_depth=8)
+physical = cadence.full.decode_samples(chain["position"])
+```
+
+For caustic crossings with a full lcbinint target, use
+`proposal_engine="vbm"` and optionally
+`proposal_numerics=moasarc.Numerics(tol=1e-4, reltol=1e-4)` in
+`prepare_cadence`. Pilots and the outer correction use the original model and
+its numerical settings. Check correction probabilities and movement for each
+event when changing the node solver.
+
+Supply pilot dictionaries in physical model parameters. The initial point is
+included automatically. The tolerance is measured in photometric sigma at
+the pilots. With fixed relative weights, each block stores a QR factor for
+the interpolated Gaussian likelihood. With fitted additive floors, the
+proposal interpolates magnifications to each exposure and evaluates its
+current variance and Gaussian normalization. The outer correction uses the
+full target at all observation times.
+
+Inspect `exact_logp - approx_logp`, `correction_prob`, `moved` and the inner
+`accept_stat`. The matched benchmark is `scripts/benchmark_cadence.py`;
+pass `--caustic` for a caustic-crossing example.
+
+## Native photometry configurations
+
+Existing native photometry configs run from the same Python package through
+`moasarc.native.nuts(config_path, executable=driver_path, num_chains=4,
+num_warmup=200, num_samples=500, cadence_tolerance=3e-6)`. The installed
+`purecpp_nuts` executable owns the native posterior and sampler. The result
+contains physical samples and transition diagnostics indexed by chain and
+draw, plus the exact command and driver log. Use the experiment's specific
+driver when reproducing a run with a custom LCBININT build.
+
+The native driver's `--serve-target` option (pure_cpp commit `8fc10e8`) keeps its full likelihood and
+whitening transform available to the same full-rank SVI optimizer. The
+config sets the whitening policy. With `whitening regularized_mode`, zero
+and the identity covariance in the native coordinates represent the initial
+mode-based Fisher approximation. The native driver's diagnostics go to stderr.
+
+```python
+with moasarc.native.target(config_path, executable=driver_path) as target:
+    guide = target.svi(num_steps=160, seed=12)
+physical_draws = guide.samples
+```
 
 ## Magnification engines
 
@@ -466,33 +545,6 @@ config = moasarc.hmc.NUTSConfig(
 result = model.nuts(config=config)
 ```
 
-For a Gaussian or profile photometric likelihood, a single chain can use
-observation-time interpolation during NUTS and a full-data MH correction.
-
-```python
-cadence = model.prepare_cadence(pilots=[best_fit], tolerance=3e-6)
-chain = cadence.sample(warmup=100, draws=500, seed=7, max_tree_depth=8)
-physical = cadence.full.decode_samples(chain["position"])
-```
-
-For caustic crossings with a full lcbinint target, use
-`proposal_engine="vbm"` and optionally
-`proposal_numerics=moasarc.Numerics(tol=1e-4, reltol=1e-4)` in
-`prepare_cadence`. Pilots and the outer correction use the original model and
-its numerical settings. Check correction probabilities and movement for each
-event when changing the node solver.
-
-Supply pilot dictionaries in physical model parameters. The initial point is
-included automatically. Each dataset gets its own representative epochs and
-weighted Gaussian sufficient statistics. Rebuild for each event. The tolerance
-is measured in photometric sigma at the pilots. A fitted additive error floor
-is held at the first pilot in the proposal and evaluated at its current value
-in the full likelihood. The outer correction assumes a reversible proposal with
-support covering the full target. Inspect `exact_logp - approx_logp`,
-`correction_prob`, `moved` and inner `accept_stat`. To benchmark the full and
-corrected chains with the same engine, run `scripts/benchmark_cadence.py`
-with the project Python environment, optionally passing `--caustic`.
-
 An optional `NUTSConfig.inverse_mass_matrix` supplies an initial NumPyro
 inverse mass matrix in the compiled sampler-coordinate order. A one-dimensional
 array is diagonal; a dense array requires `dense_mass=True`. MOASARC validates
@@ -559,6 +611,16 @@ The public API, engine ownership and integration-branch policy are summarized in
 The complete pre-refresh implementation is preserved on the
 `legacy-pre-hmc-refresh` branch.
 
+## Compatibility packages
+
+Two self-contained packages retain the other model conventions and their history:
+
+- [Kepler/GP oracle](compat/kepler-oracle/README.md), used by the historical C++ regression fixtures.
+- [LAPS/PSK](compat/laps-hybrid/README.md), with its own build and sampling entry points.
+
+Run each compatibility package from its directory with its own Python path.
+All three distributions provide the same Python import name, `moasarc`.
+
 ## Development
 
 ```bash
@@ -566,62 +628,19 @@ python -m pip install -e '.[test]'
 python -m pytest -q tests/test_hmc_core.py
 ```
 
-### Full-rank SVI and event-specific cadence
+### Native build and ABI
 
-The Roman RMDC26 full-rank Gaussian fit is available on the model's compiled
-sampler coordinates. The fit uses the full log density and its first gradient.
-The reported ELBO improvement compares the fitted Gaussian with the initial
-Gaussian on fresh paired batches. Physical samples come from decoding draws
-through the same target.
-
-```python
-target = model.compile()
-mode = model.inference.optimize(target=target)
-metric = moasarc.estimate_fisher_covariance(target, position=mode.sampler_position)
-guide = model.inference.svi(target=target, initial_position=mode,
-                            initial_covariance=metric, seed=12)
-posterior = model.inference.nuts(target=target, init=guide)
-```
-
-For Gaussian photometry, the guide can also initialize a corrected cadence
-chain. Physical pilots around distinct candidate trajectories help resolve
-caustic structure. Set `max_gap` in days to split observing windows and
-use `share_nodes=True` for compatible pointwise bands with fitted floors.
-A separate proposal engine or looser proposal tolerance affects node costs.
-The outer acceptance step evaluates the original full photometric target.
-
-```python
-cadence = model.prepare_cadence(target=target, pilots=[mode.init_param],
-                               max_gap=0.12, proposal_engine="vbm")
-chart = moasarc.AffinePreconditioner.from_inverse_mass_matrix(guide.mean, guide.covariance)
-draws = cadence.sample(warmup=100, draws=500, seed=12, preconditioner=chart,
-                       initial_position=guide.initial_positions(1))
-```
-
-For orbital events with sharp far-wing gradients, an optional
-`farfield=moasarc.FarFieldProposal(u_cut=4, width=0.5, origin="frame")`
-smoothly blends the binary curve into a point lens between separations 4 and
-4.5 in Einstein-radius units at the proposal nodes. Choose the origin
-appropriate for the engine frame. The OB171630 sigmoid blend is available
-with `transition="sigmoid"` and its event-specific width. Compare correction probabilities, actual
-moves, divergences, tree depth, ESS and elapsed time on the event of interest.
-
-Existing native photometry configs run from the same Python package through
-`moasarc.native.nuts(config_path, executable=driver_path, num_chains=4,
-num_warmup=200, num_samples=500, cadence_tolerance=3e-6)`. The installed
-`purecpp_nuts` executable owns the native posterior and sampler. The result
-contains physical samples and transition diagnostics indexed by chain and
-draw, plus the exact command and driver log. Use the experiment's specific
-driver when reproducing a run with a custom LCBININT build.
-
-The native driver's `--serve-target` option (pure_cpp commit `8fc10e8`) keeps its full likelihood and
-whitening transform available to the same full-rank SVI optimizer. The
-config sets the whitening policy. With `whitening regularized_mode`, zero
-and the identity covariance in the native coordinates represent the initial
-mode-based Fisher approximation. The native driver's diagnostics go to stderr.
-
-```python
-with moasarc.native.target(config_path, executable=driver_path) as target:
-    guide = target.svi(num_steps=160, seed=12)
-physical_draws = guide.samples
-```
+The current JAX implementation lives in `python/moasarc` on `main`. The
+[C++ implementation](https://github.com/NunotaKansuke/pure_cpp) uses its own
+sampler and can build the same LCBININT sources. For a shared local build,
+enable `LCBININT_BUILD_PYTHON` and `LCBININT_ENABLE_JAX_FFI` in the LCBININT
+checkout. The experiment batch ABI tested with both implementations comes from
+`experiment/algebraic_boundary` at `eaace99a`. It supports per-epoch separation,
+uniform or linear limb darkening, and a fixed point/finite mask. It returns
+convergence and support flags. Numerical gradient-error estimates are unavailable
+on this ABI. The JAX batch and C++ direct interfaces use the upstream native
+routing defaults. The experiment Python LightCurve also offers the fixed-angle
+chart and defaults to it for COM/VBM binaries. MOASARC continues to compute
+its own observer trajectory with linear ephemeris interpolation. Standalone
+LCBININT LightCurve uses Hermite interpolation on the experiment branch.
+The older integration ABI remains supported.

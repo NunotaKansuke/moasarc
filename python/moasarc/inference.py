@@ -773,14 +773,62 @@ class Inference:
 
             jax.config.update("jax_enable_x64", True)
 
-    def _compile(
+    @staticmethod
+    def _target_from_start(target, initial_position):
+        if isinstance(initial_position, OptimizationResult):
+            if target is not None and target is not initial_position.target:
+                raise ValueError("initial_position result belongs to a different compiled target")
+            return initial_position.target
+        return target
+
+    @staticmethod
+    def _sampler_center(target, initial_position):
+        if initial_position is None:
+            center = np.asarray(target.initial_position, dtype=float)
+            center_source = "target_initial_position"
+        elif isinstance(initial_position, OptimizationResult):
+            center = np.asarray(initial_position.sampler_position, dtype=float)
+            center_source = "optimization_result"
+        else:
+            try:
+                center = np.asarray(initial_position, dtype=float)
+            except (TypeError, ValueError) as error:
+                raise TypeError(
+                    "initial_position must be a sampler-coordinate vector or "
+                    "an OptimizationResult"
+                ) from error
+            center_source = "sampler_position"
+        if center.ndim != 1 or center.shape != (target.dimension,):
+            raise ValueError(
+                "initial_position has dimension "
+                f"{center.shape}, expected {(target.dimension,)}"
+            )
+        if not np.all(np.isfinite(center)):
+            raise ValueError("initial_position must contain only finite values")
+        return center, center_source
+
+    def _resolve_target(
         self,
+        target=None,
         *,
         initial_values=None,
         parameterization="auto",
         conditional_parallax=None,
         jit=True,
     ):
+        if target is not None:
+            if not isinstance(target, CompiledTarget):
+                raise TypeError("target must be a compiled CompiledTarget")
+            if target.model is not self.model:
+                raise ValueError("target belongs to a different BayesModel")
+            if initial_values is not None or conditional_parallax is not None:
+                raise TypeError(
+                    "initial_values and conditional_parallax are fixed by a "
+                    "precompiled target"
+                )
+            if parameterization != "auto" and parameterization != target.parameterization:
+                raise TypeError("parameterization is fixed by a precompiled target; omit it")
+            return target
         return self.model.compile(
             initial_values=initial_values,
             parameterization=parameterization,
@@ -811,27 +859,13 @@ class Inference:
         if not isinstance(config, OptimizeConfig):
             raise TypeError("config must be OptimizeConfig")
         self._enable_x64(config.x64)
-        if target is not None:
-            if not isinstance(target, CompiledTarget):
-                raise TypeError("target must be a compiled CompiledTarget")
-            if target.model is not self.model:
-                raise ValueError("target belongs to a different BayesModel")
-            if initial_values is not None or conditional_parallax is not None:
-                raise TypeError(
-                    "initial_values and conditional_parallax are fixed by a "
-                    "precompiled target"
-                )
-            if parameterization != "auto" and parameterization != target.parameterization:
-                raise TypeError(
-                    "parameterization is fixed by a precompiled target; omit it"
-                )
-        else:
-            target = self._compile(
-                initial_values=initial_values,
-                parameterization=parameterization,
-                conditional_parallax=conditional_parallax,
-                jit=jit,
-            )
+        target = self._resolve_target(
+            target,
+            initial_values=initial_values,
+            parameterization=parameterization,
+            conditional_parallax=conditional_parallax,
+            jit=jit,
+        )
         return _run_optimizer(target, target.initial_position, config)
 
     def least_squares(
@@ -854,7 +888,7 @@ class Inference:
         if not isinstance(config, LeastSquaresConfig):
             raise TypeError("config must be LeastSquaresConfig")
         self._enable_x64(config.x64)
-        target = self._compile(
+        target = self._resolve_target(
             initial_values=initial_values,
             parameterization=parameterization,
             conditional_parallax=conditional_parallax,
@@ -937,62 +971,16 @@ class Inference:
         if not isinstance(config, PathfinderConfig):
             raise TypeError("config must be PathfinderConfig")
         self._enable_x64(config.x64)
-        initial_result = (
-            initial_position if isinstance(initial_position, OptimizationResult) else None
+        target = self._target_from_start(target, initial_position)
+        target_reused = target is not None
+        target = self._resolve_target(
+            target,
+            initial_values=initial_values,
+            parameterization=parameterization,
+            conditional_parallax=conditional_parallax,
+            jit=jit,
         )
-        if initial_result is not None:
-            if target is None:
-                target = initial_result.target
-            elif target is not initial_result.target:
-                raise ValueError(
-                    "initial_position result belongs to a different compiled target"
-                )
-            target_reused = True
-        else:
-            target_reused = target is not None
-        if target is not None:
-            if not isinstance(target, CompiledTarget):
-                raise TypeError("target must be a compiled CompiledTarget")
-            if target.model is not self.model:
-                raise ValueError("target belongs to a different BayesModel")
-            if initial_values is not None or conditional_parallax is not None:
-                raise TypeError(
-                    "initial_values and conditional_parallax are fixed by a "
-                    "precompiled target"
-                )
-            if parameterization != "auto" and parameterization != target.parameterization:
-                raise TypeError(
-                    "parameterization is fixed by a precompiled target; omit it"
-                )
-        else:
-            target = self._compile(
-                initial_values=initial_values,
-                parameterization=parameterization,
-                conditional_parallax=conditional_parallax,
-                jit=jit,
-            )
-        if initial_position is None:
-            center = np.asarray(target.initial_position, dtype=float)
-            center_source = "target_initial_position"
-        elif initial_result is not None:
-            center = np.asarray(initial_result.sampler_position, dtype=float)
-            center_source = "optimization_result"
-        else:
-            try:
-                center = np.asarray(initial_position, dtype=float)
-            except (TypeError, ValueError) as error:
-                raise TypeError(
-                    "initial_position must be a sampler-coordinate vector or "
-                    "an OptimizationResult"
-                ) from error
-            center_source = "sampler_position"
-        if center.ndim != 1 or center.shape != (target.dimension,):
-            raise ValueError(
-                "initial_position has dimension "
-                f"{center.shape}, expected {(target.dimension,)}"
-            )
-        if not np.all(np.isfinite(center)):
-            raise ValueError("initial_position must contain only finite values")
+        center, center_source = self._sampler_center(target, initial_position)
         if initial_covariance is not None and config.initial_covariance is not None:
             raise TypeError(
                 "provide initial_covariance either to PathfinderConfig or to "
@@ -1265,35 +1253,17 @@ class Inference:
         if not isinstance(config, SVIConfig):
             raise TypeError("config must be SVIConfig")
         self._enable_x64(config.x64)
-        if isinstance(initial_position, OptimizationResult):
-            if target is not None and target is not initial_position.target:
-                raise ValueError("optimization result belongs to a different compiled target")
-            target = initial_position.target
-            initial_position = initial_position.sampler_position
-        if target is None:
-            target = self._compile(
-                initial_values=initial_values,
-                parameterization=parameterization,
-                conditional_parallax=conditional_parallax,
-                jit=jit,
-            )
-        else:
-            if not isinstance(target, CompiledTarget):
-                raise TypeError("target must be a compiled CompiledTarget")
-            if target.model is not self.model:
-                raise ValueError("target belongs to a different BayesModel")
-            if initial_values is not None or conditional_parallax is not None:
-                raise TypeError("initial_values and conditional_parallax are fixed by a precompiled target")
-            if parameterization != "auto" and parameterization != target.parameterization:
-                raise TypeError("parameterization is fixed by a precompiled target; omit it")
+        target = self._target_from_start(target, initial_position)
+        target = self._resolve_target(
+            target,
+            initial_values=initial_values,
+            parameterization=parameterization,
+            conditional_parallax=conditional_parallax,
+            jit=jit,
+        )
         if target.dimension == 0:
             raise ValueError("SVI requires at least one sampled coordinate")
-        center = np.asarray(
-            target.initial_position if initial_position is None else initial_position,
-            dtype=float,
-        )
-        if center.shape != (target.dimension,) or not np.all(np.isfinite(center)):
-            raise ValueError("initial_position must be a finite vector in target coordinates")
+        center, _ = self._sampler_center(target, initial_position)
         covariance = (
             np.eye(target.dimension)
             if initial_covariance is None
@@ -1332,10 +1302,7 @@ class Inference:
             nuts_config = replace(nuts_config, init_param=init_param)
         initializer_options = dict(initializer_options or {})
         if target is not None:
-            if not isinstance(target, CompiledTarget):
-                raise TypeError("target must be a compiled CompiledTarget")
-            if target.model is not self.model:
-                raise ValueError("target belongs to a different BayesModel")
+            self._resolve_target(target)
             if nuts_config.init_param:
                 raise TypeError("target cannot be combined with init_param")
             if initializer_options.get("target", target) is not target:
@@ -1347,61 +1314,30 @@ class Inference:
             ).run()
         if isinstance(init, str):
             name = init.lower().replace("-", "_")
+            start_target = self._target_from_start(
+                initializer_options.get("target"), initializer_options.get("initial_position")
+            )
+            if start_target is None:
+                initializer_options.setdefault("initial_values", nuts_config.init_param or None)
+                initializer_options.setdefault("parameterization", nuts_config.parameterization)
+            elif nuts_config.init_param:
+                raise TypeError("a precompiled target cannot be combined with NUTS init_param")
+            use_defaults = initializer_options.get("config") is None
             if name == "optimize":
-                initialized = self.optimize(
-                    **(
-                        {}
-                        if "target" in initializer_options
-                        else {
-                            "initial_values": nuts_config.init_param or None,
-                            "parameterization": nuts_config.parameterization,
-                        }
-                    ),
-                    **initializer_options,
-                )
+                initialized = self.optimize(**initializer_options)
             elif name == "pathfinder":
-                initializer_options.setdefault(
-                    "num_draws", max(nuts_config.num_chains, 1)
-                )
-                initializer_options.setdefault(
-                    "draws_per_path", max(nuts_config.num_chains, 32)
-                )
-                pathfinder_options = {
-                    "initial_values": nuts_config.init_param or None,
-                    "parameterization": nuts_config.parameterization,
-                }
-                if initializer_options.get("target") is not None:
-                    if nuts_config.init_param:
-                        raise TypeError(
-                            "a precompiled Pathfinder target cannot be combined "
-                            "with NUTS init_param"
-                        )
-                    # The target already fixes its chart and initial values.
-                    # Do not pass the NUTS config's chart through and make the
-                    # target-reuse path look like a reparameterization request.
-                    pathfinder_options = {}
-                pathfinder_options.update(initializer_options)
                 from .hmc import _progress_log
 
-                # Pathfinder can take as long as the warmup for a slow engine,
-                # so report it through the same log as the NUTS progress bar.
-                if pathfinder_options.get("config") is None:
-                    pathfinder_options.setdefault("verbose", True)
+                if use_defaults:
+                    initializer_options.setdefault("num_draws", max(nuts_config.num_chains, 1))
+                    initializer_options.setdefault("draws_per_path", max(nuts_config.num_chains, 32))
+                    initializer_options.setdefault("verbose", True)
                 with _progress_log(nuts_config.progress_log_path):
-                    initialized = self.pathfinder(
-                        **pathfinder_options,
-                    )
+                    initialized = self.pathfinder(**initializer_options)
             elif name == "svi":
-                if initializer_options.get("config") is None:
+                if use_defaults:
                     initializer_options.setdefault("num_draws", max(nuts_config.num_chains, 128))
                     initializer_options.setdefault("seed", nuts_config.seed)
-                if initializer_options.get("target") is None and not isinstance(
-                    initializer_options.get("initial_position"), OptimizationResult
-                ):
-                    initializer_options.setdefault("initial_values", nuts_config.init_param or None)
-                    initializer_options.setdefault("parameterization", nuts_config.parameterization)
-                elif nuts_config.init_param:
-                    raise TypeError("a precompiled SVI target cannot be combined with NUTS init_param")
                 initialized = self.svi(**initializer_options)
             else:
                 raise ValueError("init must be 'optimize', 'pathfinder', 'svi', or a result")
