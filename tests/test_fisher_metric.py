@@ -141,3 +141,100 @@ def test_fisher_metric_and_explicit_metric_are_mutually_exclusive():
             inverse_mass_matrix=np.ones(1),
             fisher_metric=moasarc.FisherMetricConfig(),
         )
+
+
+def test_affine_preconditioner_round_trip_and_metric_mapping():
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=(3, 3))
+    cov = a @ a.T + 3 * np.eye(3)
+    centre = rng.normal(size=3)
+    for metric in (cov, np.diag(cov)):
+        pre = moasarc.hmc.AffinePreconditioner.from_inverse_mass_matrix(centre, metric)
+        z = rng.normal(size=(2, 4, 3))
+        np.testing.assert_allclose(pre.to_z(pre.to_w(z)), z, atol=1e-12)
+        expected = metric if metric.ndim == 2 else np.diag(metric)
+        np.testing.assert_allclose(pre.inverse_mass_in_z(np.ones(3)), expected, atol=1e-12)
+
+
+def _badly_scaled_target():
+    # Posterior width ~1e-4 along x, correlated with an O(1) y: the regime in
+    # which NumPyro's absolute 1e-3 mass shrinkage swamps the adapted metric.
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Flat())
+    model.prior("y", moasarc.Normal(0.0, 1.0))
+
+    @model.likelihood
+    def likelihood(x, y):
+        return -0.5 * ((x - 1e-4 * y) / 1e-5) ** 2
+
+    return model
+
+
+@pytest.mark.parametrize("dense_mass", [False, True])
+def test_precondition_keeps_the_step_size_of_a_badly_scaled_target(dense_mass):
+    model = _badly_scaled_target()
+    common = dict(
+        init_param={"x": 0.0, "y": 0.0}, num_warmup=300, num_samples=300,
+        num_chains=1, progress_bar=False, max_retries=0, dense_mass=dense_mass,
+        fisher_metric=moasarc.FisherMetricConfig(), seed=3,
+    )
+    plain = model.nuts(**common)
+    whitened = model.nuts(precondition=True, **common)
+
+    assert "preconditioner" in whitened.adaptation
+    assert whitened.adaptation["step_size"] > 10 * plain.adaptation["step_size"]
+    assert np.mean(whitened.extra_fields["num_steps"]) < 8
+    y = whitened.samples["y"].ravel()
+    x = whitened.samples["x"].ravel()
+    assert abs(np.std(y) - 1.0) < 0.25
+    np.testing.assert_allclose(np.std(x - 1e-4 * y), 1e-5, rtol=0.3)
+
+
+def test_precondition_requires_an_initial_metric():
+    with pytest.raises(ValueError, match="needs an initial metric"):
+        moasarc.hmc.NUTSConfig(precondition=True)
+
+
+def test_fisher_regularization_does_not_squash_o1_directions_of_a_stiff_target():
+    # Raw condition number ~1e10 exceeds max_condition_number=1e8; the clip
+    # must act on the Jacobi-scaled spectrum, leaving var(y) ~ 1 intact.
+    estimate = moasarc.estimate_fisher_covariance(
+        _badly_scaled_target().compile(),
+        position=np.zeros(2),
+    )
+    assert estimate.clipped_eigenvalue_count == 0
+    names = list(estimate.coordinate_names)
+    assert estimate.covariance[names.index("z_y"), names.index("z_y")] == pytest.approx(1.0, rel=1e-6)
+
+
+def test_fisher_absolute_negative_curvature_keeps_its_scale():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Flat())
+
+    @model.likelihood
+    def locally_convex_in_log_density(x):
+        return 0.5 * (x / 0.01) ** 2
+
+    estimate = moasarc.estimate_fisher_covariance(
+        model.compile(), config=moasarc.FisherMetricConfig(negative_curvature="absolute")
+    )
+    assert estimate.covariance[0, 0] == pytest.approx(1e-4, rel=1e-6)
+
+
+def test_fisher_finite_difference_steps_follow_the_local_width():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Flat())
+
+    @model.likelihood
+    def quartic(x):
+        # Width 1e-5 at x=0 but strongly non-quadratic beyond ~1e-4: a 1e-4
+        # stencil would see the quartic, a width-scaled one does not.
+        return -0.5 * (x / 1e-5) ** 2 - (x / 1e-4) ** 4
+
+    estimate = moasarc.estimate_fisher_covariance(
+        model.compile(),
+        position=np.zeros(1),
+        config=moasarc.FisherMetricConfig(derivative_method="finite_difference"),
+    )
+    assert estimate.used_derivative_steps[0] == pytest.approx(1e-7, rel=0.05)
+    assert estimate.covariance[0, 0] == pytest.approx(1e-10, rel=1e-4)

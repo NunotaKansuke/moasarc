@@ -330,6 +330,64 @@ def test_absolute_ratio_noise_parameters_use_moasarc_positive_charts():
     assert target.check_gradients().finite
 
 
+def test_cauchy_prior_is_the_symmetric_extension_of_half_cauchy():
+    from scipy.integrate import quad
+
+    prior = moasarc.Cauchy(0.0, 0.3)
+    half = moasarc.HalfCauchy(0.3)
+    total, _ = quad(lambda x: np.exp(prior.log_prob(x)), -np.inf, np.inf)
+    assert total == pytest.approx(1.0, rel=1e-8)
+    for value in (1e-6, 0.1, 0.3, 4.0):
+        assert prior.log_prob(value) == pytest.approx(half.log_prob(value) - np.log(2.0))
+        assert prior.log_prob(-value) == pytest.approx(prior.log_prob(value))
+        assert float(prior.jax_log_prob(value)) == pytest.approx(prior.log_prob(value))
+    assert prior.optimizer_transform == "identity"
+
+
+def test_absolute_ratio_floor_ratio_on_the_real_line_is_sign_symmetric():
+    times = np.linspace(-0.12, 0.12, 5)
+    data = moasarc.LightCurveData(
+        times,
+        np.full(times.size, 1.2),
+        np.linspace(0.02, 0.05, times.size),
+        name="I",
+    )
+    model = moasarc.BayesModel(
+        data=data, engine="vbm", microlensing=moasarc.MicrolensModel()
+    )
+    for name, value in PARAMETERS.items():
+        model.fixed(name, value)
+    model.photometry(reference="I", noise="absolute_ratio")
+    model.prior("Fs_I", moasarc.LogNormal(1.0, 0.5))
+    model.prior("Fb_I", moasarc.Normal(0.0, 1.0))
+    model.prior("error_scale_I", moasarc.LogFlat())
+    model.prior("error_floor_ratio_I", moasarc.Cauchy(0.0, 0.3))
+    initial = {
+        "Fs_I": 1.2,
+        "Fb_I": 0.0,
+        "error_scale_I": data.error_reference,
+        "error_floor_ratio_I": 0.05,
+    }
+    target = model.compile(initial_values=initial, jit=False)
+    assert "z_error_floor_ratio_I" in target.coordinate_names
+    index = list(target.coordinate_names).index("z_error_floor_ratio_I")
+    z = np.asarray(target.encode(initial), dtype=float)
+    flipped = z.copy()
+    flipped[index] = -z[index]
+    assert float(target.log_density(flipped)) == pytest.approx(
+        float(target.log_density(z)), rel=1e-12
+    )
+    zero = z.copy()
+    zero[index] = 0.0
+    assert np.isfinite(float(target.log_density(zero)))
+    assert target.check_gradients(zero).finite
+    from moasarc.photometry import PhotometricNoiseConfig, _PhotometricNoise
+
+    noise = _PhotometricNoise(PhotometricNoiseConfig("absolute_ratio"))
+    values = {"error_scale_I": 2.0, "error_floor_ratio_I": -0.25}
+    assert float(noise.physical_parameters(data, values)["floor"]) == pytest.approx(0.5)
+
+
 def test_profile_likelihood_is_differentiable_without_flux_parameters():
     times = np.linspace(-0.12, 0.12, 5)
     magnification = np.asarray(_real_magnification("vbm", times, PARAMETERS))

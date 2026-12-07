@@ -61,6 +61,11 @@ class PhotometricNoiseConfig:
 
     This is exactly ``sqrt((k*sigma_i)**2 + S**2)`` with
     ``error_scale = k*sigma_*`` and ``floor_ratio = S/error_scale``.
+
+    The likelihood depends on ``floor_ratio`` only through its square, so the
+    ratio may also carry a symmetric real-line prior (``Cauchy(0, s)``, the
+    extension of ``HalfCauchy(s)``).  That keeps the sampler coordinate smooth
+    through a negligible floor; physical outputs use ``|floor_ratio|``.
     """
 
     parameterization: str = "legacy_scale"
@@ -142,7 +147,7 @@ class _PhotometricNoise:
         floor_ratio = values[f"error_floor_ratio_{data.name}"]
         return {
             "k": absolute_scale / data.error_reference,
-            "floor": absolute_scale * floor_ratio,
+            "floor": absolute_scale * jnp.abs(floor_ratio),
         }
 
     def metadata(self):

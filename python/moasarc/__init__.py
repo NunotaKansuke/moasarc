@@ -9,6 +9,7 @@ from .engines import (
 )
 from . import hmc
 from .hmc import (
+    AffinePreconditioner,
     FisherCovariance,
     FisherMetricConfig,
     HMCAttempt,
@@ -57,7 +58,9 @@ from .orbit_physics import (
     CircularOrbitPhysicalAdapter,
     CircularOrbitState,
     KeplerOrbitAdapterConfig,
+    KeplerNaturalOrbitAdapter,
     KeplerOrbitPhysicalAdapter,
+    kepler_natural_mirror,
     KeplerOrbitState,
     KeplerGalacticPhysicalAdapter,
     OrbitPhysicalAdapterProtocol,
@@ -76,7 +79,7 @@ from .orbit_physics import (
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from ._preparation import PreparationReport
 from .stellar import StellarModel
-from .dist import CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftCeiling, SoftLogUniform, Uniform
+from .dist import Cauchy, CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftCeiling, SoftLogUniform, Uniform
 from .target import CompiledTarget, GradientCheck
 
 __all__ = [
@@ -92,7 +95,9 @@ __all__ = [
     "CircularOrbitPhysicalAdapter",
     "CircularOrbitState",
     "KeplerOrbitAdapterConfig",
+    "KeplerNaturalOrbitAdapter",
     "KeplerOrbitPhysicalAdapter",
+    "kepler_natural_mirror",
     "KeplerOrbitState",
     "KeplerGalacticPhysicalAdapter",
     "OrbitPhysicalAdapterProtocol",
@@ -103,9 +108,11 @@ __all__ = [
     "Engine",
     "EvaluationPlan",
     "Flat",
+    "AffinePreconditioner",
     "FisherCovariance",
     "FisherMetricConfig",
     "HalfCauchy",
+    "Cauchy",
     "GradientCheck",
     "HMCAttempt",
     "HMCResult",

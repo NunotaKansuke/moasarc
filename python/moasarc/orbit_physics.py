@@ -17,6 +17,7 @@ used only as a density provider on those final physical coordinates.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple, Protocol
@@ -1670,6 +1671,221 @@ class KeplerOrbitPhysicalAdapter:
         }
 
 
+_NATURAL_KEPLER_SAMPLER_NAMES = ("lom_g1", "lom_g2", "lom_g3", "lom_zs", "lom_log_ar")
+
+
+def kepler_natural_mirror(values: Mapping[str, Any]):
+    """Return ``(sign, mirrored)`` for the line-of-sight mirror of a Kepler state.
+
+    The light curve and an isotropic Galactic orbit prior are invariant under
+    ``(lom_szs, g3) -> (-lom_szs, -g3)``.  The raw MB21333 chart covers one
+    half of each mirror pair: with ``gamma3_branch=b`` its states satisfy
+    ``b * (g3 - g1 * lom_szs) > 0`` (the z-component of the velocity normal to
+    the binary axis carries the branch sign).  ``sign`` is that indicator
+    without the branch factor; ``mirrored`` holds the folded copy.
+    """
+
+    g1 = jnp.asarray(values["g1"])
+    g3 = jnp.asarray(values["g3"])
+    szs = jnp.asarray(values["lom_szs"])
+    sign = jnp.sign(g3 - g1 * szs)
+    mirrored = dict(values)
+    mirrored["g3"] = -g3
+    mirrored["lom_szs"] = -szs
+    return sign, mirrored
+
+
+class KeplerNaturalOrbitAdapter:
+    """Sample the light-curve Kepler invariants directly.
+
+    The sampler block is ``(lom_g1, lom_g2, lom_g3, lom_zs, lom_log_ar)``
+    and decodes to ``g_i = lom_g_i``, ``lom_szs = lom_zs`` and
+    ``lom_ar = 1/2 + exp(lom_log_ar)``.  These are the quantities the
+    photometry constrains, so unlike the raw chart nothing here is routed
+    through ``omega0 ∝ rho/theta_star``: changing the colour/``theta_star`` no
+    longer rotates the orbit rates the KMT light curve pins.
+
+    Bound orbits are exactly ``lom_ar > 1/2``, so the log chart is
+    unconstrained; the only hard support is the configured ``DS`` interval of
+    the raw chart (kept so both charts target the same posterior) and the
+    Galactic adapter's own checks.  With a Galactic prior the decoded density
+    is ``p(g1,g2,g3,lom_szs,lom_ar)`` itself, so the adapter Jacobian is only
+    ``log|d lom_ar/d lom_log_ar| = lom_log_ar``.
+
+    The chart covers both line-of-sight mirror branches (see
+    :func:`kepler_natural_mirror`); the raw chart's ``gamma3_branch`` half is
+    recovered by folding draws with that function.
+    """
+
+    name = "kepler_natural_orbit_adapter"
+    kind = "kepler"
+    physical_output_names = ("g1", "g2", "g3", "lom_szs", "lom_ar")
+
+    def __init__(
+        self,
+        *,
+        config: KeplerOrbitAdapterConfig | None = None,
+        sampler_names: tuple[str, ...] = _NATURAL_KEPLER_SAMPLER_NAMES,
+        enforce_ds_bounds: bool = True,
+        ds_soft_ceiling: tuple[float, float] | None = None,
+        **overrides,
+    ):
+        if config is not None and overrides:
+            raise TypeError("config cannot be combined with adapter configuration overrides")
+        config = config or KeplerOrbitAdapterConfig(**overrides)
+        if not isinstance(config, KeplerOrbitAdapterConfig):
+            raise TypeError("config must be a KeplerOrbitAdapterConfig")
+        if ds_soft_ceiling is not None:
+            ceiling, width = (float(v) for v in ds_soft_ceiling)
+            if not math.isfinite(ceiling) or not (width > 0.0):
+                raise ValueError("ds_soft_ceiling needs a finite ceiling and width > 0")
+            ds_soft_ceiling = (ceiling, width)
+        # The hard DS interval leaves the posterior with a cliff where it still has
+        # mass (KB230598: every NUTS divergence was a trajectory crossing DS=15.9).
+        # ``ds_soft_ceiling=(c, w)`` multiplies the density by sigmoid((c - DS)/w)
+        # so trajectories are turned back before the hard edge.
+        self.ds_soft_ceiling = ds_soft_ceiling
+        sampler_names = tuple(sampler_names)
+        if len(sampler_names) != 5 or len(set(sampler_names)) != 5:
+            raise ValueError("sampler_names must be five distinct names")
+        if set(sampler_names) & set(self.physical_output_names):
+            raise ValueError("sampler_names cannot reuse the decoded output names")
+        self.config = config
+        self._sampler_names = sampler_names
+        self.enforce_ds_bounds = bool(enforce_ds_bounds)
+        ds = config.ds_config
+        self._ds_bounds = (
+            (float(ds.lower), float(ds.upper))
+            if getattr(ds, "lower", None) is not None and getattr(ds, "upper", None) is not None
+            else (0.0, float("inf"))
+        )
+        self._provenance = _runtime_provenance()
+
+    @property
+    def sampler_coordinate_names(self):
+        return self._sampler_names
+
+    @property
+    def coordinate_names(self):
+        return tuple(f"z_{name}" for name in self._sampler_names)
+
+    @property
+    def context_requirements(self):
+        return tuple(
+            _PHYSICAL_THETA_ORDER
+            + (self.config.theta_star_name, self.config.pi_en_name, self.config.pi_ee_name)
+        )
+
+    @property
+    def lom_reference_epoch(self):
+        return self.config.lom_reference_epoch
+
+    def natural_from_sampler(self, raw):
+        raw = _as_float_array(raw)
+        half = jnp.asarray(0.5, dtype=raw.dtype)
+        return jnp.concatenate((raw[..., :4], half + jnp.exp(raw[..., 4:5])), axis=-1)
+
+    def distance_source(self, natural, theta, theta_star, pi_en, pi_ee, *, safe=False):
+        """``DS`` implied by the natural state (the Galactic map's formula)."""
+
+        natural = _as_float_array(natural)
+        dtype = natural.dtype
+        tiny = jnp.finfo(dtype).tiny
+        theta = theta[..., jnp.asarray(
+            _permutation(self.config.theta_coordinate_order, _THETA_ORDER, "theta_coordinate_order"),
+            dtype=jnp.int32,
+        )]
+        g1, g2, g3, szs, ar = (natural[..., i] for i in range(5))
+        rho = jnp.asarray(self.config.rho_max, dtype=dtype) * jax.nn.sigmoid(theta[..., 5])
+        s = jnp.exp(theta[..., 4])
+        pi_e = jnp.hypot(pi_en, pi_ee)
+        if safe:
+            rho, pi_e = jnp.maximum(rho, tiny), jnp.maximum(pi_e, tiny)
+        theta_e = theta_star / rho
+        ml = theta_e / jnp.asarray(self.config.kappa, dtype=dtype) / pi_e
+        scale = jnp.cbrt(
+            s**3 * ar * jnp.sqrt(1.0 + szs**2) * (g1 * g1 + g2 * g2 + g3 * g3)
+            / (ml * jnp.asarray(self.config.gravitational_constant, dtype=dtype))
+            / (2.0 * ar - 1.0)
+        )
+        den = scale - pi_e
+        if safe:
+            den = _signed_safe(den, tiny)
+        return 1.0 / (den * theta_e)
+
+    def decode(self, raw_coordinates, context: Mapping[str, Any], *, safe=False):
+        if not isinstance(context, Mapping):
+            raise TypeError("orbit adapter context must be a mapping")
+        raw = _as_float_array(raw_coordinates)
+        if raw.shape[-1:] != (5,):
+            raise ValueError("natural Kepler coordinates must have a final dimension of length five")
+        natural = self.natural_from_sampler(raw)
+        logdet = raw[..., 4]
+        valid = jnp.all(jnp.isfinite(natural), axis=-1) & jnp.isfinite(logdet)
+        if self.enforce_ds_bounds or self.ds_soft_ceiling is not None:
+            theta = _theta_from_named_values(context, self.config)
+            ds = self.distance_source(
+                natural, theta,
+                jnp.asarray(context[self.config.theta_star_name]),
+                jnp.asarray(context[self.config.pi_en_name]),
+                jnp.asarray(context[self.config.pi_ee_name]),
+                safe=True,
+            )
+            valid = valid & jnp.isfinite(ds)
+            if self.enforce_ds_bounds:
+                lower, upper = self._ds_bounds
+                valid = valid & (ds > lower) & (ds < upper)
+            if self.ds_soft_ceiling is not None:
+                ceiling, width = self.ds_soft_ceiling
+                safe_ds = jnp.where(jnp.isfinite(ds), ds, ceiling)
+                logdet = logdet + jax.nn.log_sigmoid((ceiling - safe_ds) / width)
+        logdet = jnp.where(valid, logdet, -jnp.inf)
+        return {
+            name: natural[..., index]
+            for index, name in enumerate(self.physical_output_names)
+        }, logdet
+
+    def decode_values(self, values: Mapping[str, Any], *, safe=False):
+        raw = jnp.stack([jnp.asarray(values[name]) for name in self._sampler_names], axis=-1)
+        return self.decode(raw, values, safe=safe)
+
+    def encode(self, values: Mapping[str, Any]):
+        """Sampler coordinates from sampler names or decoded ``g``/``lom`` values."""
+
+        if all(name in values for name in self._sampler_names):
+            return np.asarray([float(values[name]) for name in self._sampler_names])
+        missing = [name for name in self.physical_output_names if name not in values]
+        if missing:
+            raise ValueError(
+                "natural Kepler encode requires either "
+                + ", ".join(self._sampler_names) + " or " + ", ".join(self.physical_output_names)
+            )
+        ar = float(values["lom_ar"])
+        if not ar > 0.5:
+            raise ValueError("lom_ar must exceed 1/2 for a bound orbit")
+        return np.asarray([
+            float(values["g1"]), float(values["g2"]), float(values["g3"]),
+            float(values["lom_szs"]), math.log(ar - 0.5),
+        ])
+
+    def metadata(self):
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "sampler_coordinate_names": list(self.sampler_coordinate_names),
+            "coordinate_names": list(self.coordinate_names),
+            "physical_output_names": list(self.physical_output_names),
+            "context_requirements": list(self.context_requirements),
+            "configuration": self.config.metadata(),
+            "map": "g_i=lom_g_i, lom_szs=lom_zs, lom_ar=1/2+exp(lom_log_ar)",
+            "jacobian_convention": "log|det d(g1,g2,g3,lom_szs,lom_ar)/d(sampler)| = lom_log_ar",
+            "ds_bounds": list(self._ds_bounds) if self.enforce_ds_bounds else None,
+            "mirror_branches": "both; fold with kepler_natural_mirror",
+            "raw_coordinate_prior_owner": "model",
+            "provenance": dict(self._provenance),
+        }
+
+
 _GALACTIC_PHYSICAL_NAMES = ("ML", "DL", "DS", "mu_N", "mu_E")
 # The HMC Jacobian must not contain the classical (e, omega, nu) elements.
 # Normalizing the Laplace--Runge--Lenz vector introduces a 1/e derivative at
@@ -2405,7 +2621,9 @@ __all__ = [
     "CircularOrbitPhysicalAdapter",
     "CircularOrbitState",
     "KeplerOrbitAdapterConfig",
+    "KeplerNaturalOrbitAdapter",
     "KeplerOrbitPhysicalAdapter",
+    "kepler_natural_mirror",
     "KeplerOrbitState",
     "KeplerGalacticPhysicalAdapter",
     "OrbitPhysicalAdapterProtocol",

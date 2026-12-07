@@ -35,6 +35,12 @@ class FisherMetricConfig:
     approximation, not an expected Fisher estimate.  The eigenspectrum is
     clipped to a positive interval before it is inverted into a covariance
     used as NumPyro's initial metric.
+
+    With ``scale_invariant`` (default) the eigenvalues, floor and ceiling are
+    those of the Jacobi-scaled information ``S^-1 I S^-1``
+    (``S = sqrt|diag I|``), so rescaling a coordinate does not change which
+    directions are regularized.  ``negative_curvature="absolute"`` replaces a
+    negative eigenvalue by its magnitude (SoftAbs-like) instead of the floor.
     """
 
     relative_eigenvalue_floor: float = 1e-6
@@ -42,8 +48,13 @@ class FisherMetricConfig:
     max_condition_number: float = 1e8
     derivative_method: str = "auto"
     finite_difference_step: float = 1e-4
+    scale_invariant: bool = True
+    negative_curvature: str = "floor"
+    relative_width_step: float = 1e-2
 
     def __post_init__(self):
+        if self.negative_curvature not in {"floor", "absolute"}:
+            raise ValueError("negative_curvature must be 'floor' or 'absolute'")
         for name in (
             "relative_eigenvalue_floor",
             "absolute_eigenvalue_floor",
@@ -68,6 +79,8 @@ class FisherMetricConfig:
             )
         if self.finite_difference_step <= 0.0:
             raise ValueError("finite_difference_step must be positive")
+        if not (np.isfinite(self.relative_width_step) and self.relative_width_step > 0.0):
+            raise ValueError("relative_width_step must be positive and finite")
 
 
 def _readonly_float_array(value, *, ndim=None):
@@ -225,8 +238,12 @@ def _second_derivative_is_unsupported(error):
     )
 
 
-def _finite_difference_gradient_hessian(target, point, step):
-    """Estimate a Hessian from the target's supported first derivative."""
+def _finite_difference_gradient_hessian(target, point, step, absolute_steps=None):
+    """Estimate a Hessian from the target's supported first derivative.
+
+    ``step`` is relative to ``max(1, |x|)``; ``absolute_steps`` (one per
+    coordinate) overrides it, e.g. a fraction of each local posterior width.
+    """
 
     baseline_value, baseline_gradient = target.value_and_grad(point)
     baseline_value = float(np.asarray(baseline_value))
@@ -237,7 +254,11 @@ def _finite_difference_gradient_hessian(target, point, step):
     hessian = np.empty((dimension, dimension), dtype=float)
     used_steps = np.empty(dimension, dtype=float)
     for column in range(dimension):
-        base_step = float(step) * max(1.0, abs(float(point[column])))
+        base_step = (
+            float(step) * max(1.0, abs(float(point[column])))
+            if absolute_steps is None
+            else float(absolute_steps[column])
+        )
         selected = None
         for reduction in range(9):
             current_step = base_step * (0.5 ** reduction)
@@ -272,6 +293,30 @@ def _finite_difference_gradient_hessian(target, point, step):
     # use the symmetric observed-information representative consistently with
     # the autodiff path.
     return 0.5 * (hessian + hessian.T), used_steps
+
+
+def _scaled_finite_difference_hessian(target, point, config):
+    """FD Hessian whose steps are a fixed fraction of each local width.
+
+    A step relative to ``max(1, |x|)`` is meaningless for coordinates whose
+    posterior width is far below one (``u0`` ~1e-5, an epoch ``t0`` ~1e4
+    with width ~1e-3): the stencil would span many widths.  With
+    ``scale_invariant`` a first pass gives ``|H_ii|`` and the second pass uses
+    ``relative_width_step / sqrt|H_ii|`` per coordinate.
+    """
+
+    hessian, steps = _finite_difference_gradient_hessian(
+        target, point, config.finite_difference_step
+    )
+    if not config.scale_invariant:
+        return hessian, steps
+    curvature = np.abs(np.diag(0.5 * (hessian + hessian.T)))
+    widths = np.reciprocal(np.sqrt(np.maximum(curvature, config.absolute_eigenvalue_floor)))
+    # Never step further than the first pass did.
+    absolute = np.minimum(config.relative_width_step * widths, steps)
+    return _finite_difference_gradient_hessian(
+        target, point, config.finite_difference_step, absolute_steps=absolute
+    )
 
 
 def estimate_fisher_covariance(
@@ -329,9 +374,7 @@ def estimate_fisher_covariance(
     used_steps = None
     method = "autodiff_observed_hessian"
     if config.derivative_method == "finite_difference":
-        hessian, used_steps = _finite_difference_gradient_hessian(
-            target, point, config.finite_difference_step
-        )
+        hessian, used_steps = _scaled_finite_difference_hessian(target, point, config)
         derivative_step = config.finite_difference_step
         method = "finite_difference_gradient_hessian"
     else:
@@ -352,8 +395,8 @@ def estimate_fisher_covariance(
             ):
                 raise
             fallback_reason = f"{type(error).__name__}: {error}"
-            hessian, used_steps = _finite_difference_gradient_hessian(
-                target, point, config.finite_difference_step
+            hessian, used_steps = _scaled_finite_difference_hessian(
+                target, point, config
             )
             derivative_step = config.finite_difference_step
             method = "finite_difference_gradient_hessian"
@@ -366,7 +409,23 @@ def estimate_fisher_covariance(
         raise ValueError("target Hessian is non-finite at the requested position")
     hessian = 0.5 * (hessian + hessian.T)
     observed_information = -hessian
-    raw_eigenvalues, eigenvectors = np.linalg.eigh(observed_information)
+    # Regularize the spectrum of the Jacobi-scaled information
+    # S^-1 I S^-1 with S = sqrt|diag I|.  In raw sampler coordinates a
+    # relative eigenvalue floor is not scale invariant: one stiff coordinate
+    # (posterior width 1e-5, information 1e10) would lift the floor above the
+    # information of every O(1) direction and squash them all.
+    if config.scale_invariant:
+        diagonal = np.abs(np.diag(observed_information))
+        scale = np.sqrt(np.maximum(diagonal, config.absolute_eigenvalue_floor))
+    else:
+        scale = np.ones(target.dimension)
+    scaled = observed_information / np.outer(scale, scale)
+    raw_eigenvalues, eigenvectors = np.linalg.eigh(scaled)
+    if config.negative_curvature == "absolute":
+        # SoftAbs-style: a negative-curvature direction keeps its own scale.
+        working = np.abs(raw_eigenvalues)
+    else:
+        working = raw_eigenvalues
     spectral_scale = max(
         float(np.max(np.abs(raw_eigenvalues))),
         config.absolute_eigenvalue_floor,
@@ -376,12 +435,14 @@ def estimate_fisher_covariance(
         config.relative_eigenvalue_floor * spectral_scale,
     )
     ceiling = max(floor, floor * config.max_condition_number)
-    regularized_eigenvalues = np.clip(raw_eigenvalues, floor, ceiling)
+    regularized_eigenvalues = np.clip(working, floor, ceiling)
     clipped = int(np.count_nonzero(
         (raw_eigenvalues < floor) | (raw_eigenvalues > ceiling)
     ))
     precision = (eigenvectors * regularized_eigenvalues) @ eigenvectors.T
     covariance = (eigenvectors * np.reciprocal(regularized_eigenvalues)) @ eigenvectors.T
+    precision = precision * np.outer(scale, scale)
+    covariance = covariance / np.outer(scale, scale)
     precision = 0.5 * (precision + precision.T)
     covariance = 0.5 * (covariance + covariance.T)
     return FisherCovariance(
@@ -401,6 +462,92 @@ def estimate_fisher_covariance(
         used_derivative_steps=(used_steps if derivative_step is not None else None),
         fallback_reason=fallback_reason,
     )
+
+
+@dataclass(frozen=True)
+class AffinePreconditioner:
+    """Linear sampler chart ``z = centre + lower @ w`` handed to NumPyro.
+
+    NumPyro's warmup shrinks every estimated metric toward an *absolute*
+    ``1e-3`` (``var * n/(n+5) + 1e-3 * 5/(n+5)``).  That is harmless for O(1)
+    coordinates but swamps coordinates whose posterior width is ~1e-4
+    (``u0``, ``t0``, baseline fluxes): their metric is inflated by orders of
+    magnitude and the stiffest direction then sets a tiny step size.  Running
+    NumPyro in ``w``, where the initial metric is the identity, makes the same
+    shrinkage relative to each direction's own scale.  The Jacobian of the
+    affine map is constant, so the target density is unchanged.
+
+    ``lower`` is either a vector (diagonal chart) or a lower-triangular
+    Cholesky factor of the initial inverse mass matrix.
+    """
+
+    centre: np.ndarray
+    lower: np.ndarray
+
+    def __post_init__(self):
+        centre = _readonly_float_array(self.centre, ndim=1)
+        lower = np.array(np.asarray(self.lower, dtype=float), copy=True)
+        if lower.ndim == 1:
+            if lower.shape != centre.shape or np.any(lower <= 0.0):
+                raise ValueError("diagonal preconditioner must be positive and match centre")
+        elif lower.shape != (centre.size, centre.size) or np.any(np.diag(lower) <= 0.0):
+            raise ValueError("dense preconditioner must be a lower Cholesky factor")
+        if not (np.all(np.isfinite(centre)) and np.all(np.isfinite(lower))):
+            raise ValueError("preconditioner must be finite")
+        lower.setflags(write=False)
+        object.__setattr__(self, "centre", centre)
+        object.__setattr__(self, "lower", lower)
+
+    @classmethod
+    def from_inverse_mass_matrix(cls, centre, inverse_mass_matrix):
+        matrix = np.asarray(inverse_mass_matrix, dtype=float)
+        lower = np.sqrt(matrix) if matrix.ndim == 1 else np.linalg.cholesky(matrix)
+        return cls(centre=centre, lower=lower)
+
+    @property
+    def dense(self):
+        return self.lower.ndim == 2
+
+    def to_z(self, w):
+        """Sampler coordinates from preconditioned ones (any leading shape)."""
+
+        w = np.asarray(w, dtype=float)
+        return self.centre + (w @ self.lower.T if self.dense else w * self.lower)
+
+    def to_w(self, z):
+        offset = np.asarray(z, dtype=float) - self.centre
+        if not self.dense:
+            return offset / self.lower
+        from scipy.linalg import solve_triangular
+
+        flat = offset.reshape(-1, self.centre.size)
+        return solve_triangular(self.lower, flat.T, lower=True).T.reshape(offset.shape)
+
+    def potential(self, potential_fn):
+        import jax.numpy as jnp
+
+        centre = jnp.asarray(self.centre)
+        lower = jnp.asarray(self.lower)
+        dense = self.dense
+
+        def preconditioned(w):
+            return potential_fn(centre + (lower @ w if dense else lower * w))
+
+        return preconditioned
+
+    def inverse_mass_in_z(self, inverse_mass_w):
+        """Map a metric adapted in ``w`` back to the sampler chart."""
+
+        m = np.asarray(inverse_mass_w, dtype=float)
+        L = self.lower if self.dense else np.diag(self.lower)
+        m = np.diag(m) if m.ndim == 1 else m
+        return L @ m @ L.T
+
+    def metadata(self):
+        return {
+            "centre": np.array(self.centre, copy=True),
+            "lower": np.array(self.lower, copy=True),
+        }
 
 
 @dataclass(frozen=True)
@@ -435,6 +582,7 @@ class NUTSConfig:
     adapt_mass_matrix: bool = True
     multi_step: int | None = None
     multi_step_slow_terms: tuple = ("light_curve_likelihood",)
+    precondition: bool = False
 
     def __post_init__(self):
         for name in ("num_warmup", "num_samples", "num_chains"):
@@ -486,6 +634,14 @@ class NUTSConfig:
             or int(self.multi_step) < 2
         ):
             raise ValueError("multi_step must be an integer >= 2, 'auto' or None")
+        if self.precondition:
+            if self.fisher_metric is None and self.inverse_mass_matrix is None:
+                raise ValueError(
+                    "precondition=True needs an initial metric "
+                    "(fisher_metric or inverse_mass_matrix)"
+                )
+            if self.multi_step is not None:
+                raise ValueError("precondition=True is not supported with multi_step")
         if not 0.0 <= self.divergence_threshold < 1.0:
             raise ValueError("divergence_threshold must be in [0, 1)")
         if not 0.0 < self.retry_target_accept_step < 0.5:
@@ -624,7 +780,8 @@ class _IterationLogger:
 
     SUMMARY_EVERY = 25
 
-    def __init__(self, path, target, max_tree_depth, every=1):
+    def __init__(self, path, target, max_tree_depth, every=1, to_z=None):
+        self.to_z = to_z
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.target = target
@@ -661,7 +818,8 @@ class _IterationLogger:
             )
             self._header_written = True
         if iteration % self.every == 0:
-            decoded = self.target.decode(np.asarray(state.z))
+            z = np.asarray(state.z)
+            decoded = self.target.decode(z if self.to_z is None else self.to_z(z))
             values = []
             for name in self.names:
                 value = np.asarray(decoded[name])
@@ -968,6 +1126,26 @@ class NUTS:
                     f"{inverse_mass_matrix.shape} != "
                     f"({target.dimension}, {target.dimension})"
                 )
+        potential_fn = (
+            target.callback_potential_fn
+            if self.config.potential_evaluation == "callback"
+            else target.potential_fn
+        )
+        preconditioner = None
+        kernel_inverse_mass = inverse_mass_matrix
+        if self.config.precondition:
+            # A Fisher estimate always whitens with its full covariance: the
+            # correlations (e.g. tE-u0) then live in the chart, and NumPyro's
+            # diagonal or dense adaptation only refines an O(1) metric.
+            preconditioner = AffinePreconditioner.from_inverse_mass_matrix(
+                check_position,
+                estimate.covariance
+                if self.config.fisher_metric is not None
+                else inverse_mass_matrix,
+            )
+            potential_fn = preconditioner.potential(potential_fn)
+            initial = preconditioner.to_w(initial)
+            kernel_inverse_mass = None  # identity in the preconditioned chart
         kernel_class = NumPyroNUTS
         if self.config.iteration_log_path is not None:
             kernel_class = _logging_nuts(
@@ -977,18 +1155,15 @@ class NUTS:
                     target,
                     self.config.max_tree_depth,
                     every=self.config.iteration_log_every,
+                    to_z=None if preconditioner is None else preconditioner.to_z,
                 ),
             )
         kernel = kernel_class(
-            potential_fn=(
-                target.callback_potential_fn
-                if self.config.potential_evaluation == "callback"
-                else target.potential_fn
-            ),
+            potential_fn=potential_fn,
             target_accept_prob=float(target_accept),
             max_tree_depth=self.config.max_tree_depth,
             dense_mass=self.config.dense_mass,
-            inverse_mass_matrix=inverse_mass_matrix,
+            inverse_mass_matrix=kernel_inverse_mass,
             adapt_mass_matrix=self.config.adapt_mass_matrix,
             **({} if self.config.step_size is None else {"step_size": self.config.step_size}),
         )
@@ -1034,12 +1209,25 @@ class NUTS:
                     extra_fields=("diverging", "num_steps", "accept_prob"),
                 )
         positions = np.asarray(mcmc.get_samples(group_by_chain=True))
+        if preconditioner is not None:
+            positions = preconditioner.to_z(positions)
         physical = target.decode_samples(positions)
         extra = {
             name: np.asarray(value)
             for name, value in mcmc.get_extra_fields(group_by_chain=True).items()
         }
         adaptation = _adaptation_snapshot(mcmc)
+        if preconditioner is not None and adaptation.get("available"):
+            # Keep the snapshot in the sampler chart so it can seed later runs;
+            # the chart-w metric is recorded beside the preconditioner.
+            inverse_w = adaptation["inverse_mass_matrix"]
+            adaptation["preconditioner"] = preconditioner.metadata()
+            adaptation["preconditioner"]["inverse_mass_matrix"] = inverse_w
+            inverse_z = preconditioner.inverse_mass_in_z(inverse_w)
+            adaptation["inverse_mass_matrix"] = inverse_z
+            adaptation["mass_matrix"] = np.linalg.inv(inverse_z)
+            for name in ("mass_matrix_sqrt", "mass_matrix_sqrt_inv"):
+                adaptation.pop(name, None)
         if initial_metric is not None:
             adaptation["initial_metric"] = initial_metric
         if plan is not None:

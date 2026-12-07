@@ -203,6 +203,44 @@ class HalfCauchy(Prior):
         return jnp.where(valid, density, -jnp.inf)
 
 
+class Cauchy(Prior):
+    """Cauchy density on the real line, sampled in identity coordinates.
+
+    ``Cauchy(0, s)`` is the symmetric extension of ``HalfCauchy(s)``: for a
+    parameter that enters the likelihood only through its square (such as the
+    photometric ``error_floor_ratio``) the posterior of ``|value|`` under this
+    prior equals the HalfCauchy posterior, while the sampler coordinate stays
+    smooth through zero instead of opening a one-sided log-chart funnel.
+    """
+
+    def __init__(self, loc=0.0, scale=1.0):
+        self.loc = float(loc)
+        self.scale = float(scale)
+        if not math.isfinite(self.loc):
+            raise ValueError("Cauchy loc must be finite")
+        if not math.isfinite(self.scale) or self.scale <= 0.0:
+            raise ValueError("Cauchy scale must be finite and positive")
+        self._log_norm = -math.log(math.pi * self.scale)
+
+    def bounds(self):
+        return -math.inf, math.inf
+
+    def initial(self):
+        return self.loc
+
+    def log_prob(self, value):
+        value = float(value)
+        if not math.isfinite(value):
+            return float("-inf")
+        return self._log_norm - math.log1p(((value - self.loc) / self.scale) ** 2)
+
+    def jax_log_prob(self, value):
+        import jax.numpy as jnp
+
+        density = self._log_norm - jnp.log1p(((value - self.loc) / self.scale) ** 2)
+        return jnp.where(jnp.isfinite(value), density, -jnp.inf)
+
+
 class CmdFluxSupport(Prior):
     """Positive log-coordinate support for a jointly modelled CMD flux.
 
@@ -340,6 +378,6 @@ class SoftCeiling(Prior):
 
 
 __all__ = [
-    "Prior", "Flat", "LogFlat", "LogNormal", "HalfCauchy", "CmdFluxSupport",
+    "Prior", "Flat", "LogFlat", "LogNormal", "HalfCauchy", "Cauchy", "CmdFluxSupport",
     "Uniform", "Normal", "LogUniform", "SoftLogUniform", "SoftCeiling",
 ]

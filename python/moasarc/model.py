@@ -840,17 +840,27 @@ class BayesModel:
 
     def prepare_cadence(
         self, pilots=(), tolerance=3e-6, *, proposal_engine=None,
-        proposal_numerics=None, **compile_options
+        proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256,
+        **compile_options
     ):
         """Freeze photometric interpolation using physical pilot dictionaries.
 
         The compiled initial position is always included among the pilots.
         proposal_engine and proposal_numerics configure only node evaluations.
+        Interpolation blocks never span a gap longer than max_gap days;
+        pass ``float("inf")`` to let sparse smooth baselines share nodes.
+        ``share_nodes`` evaluates one node set per group of datasets whose
+        magnification coincides (same band and limb darkening, checked at the
+        pilots), e.g. overlapping fields of one survey.
+        ``block_rows`` is the initial block length in rows before bisection
+        (8 nodes each at least); a large value lets the tolerance alone place
+        the nodes.
         Call the returned object's sample() for exact-density corrected NUTS.
         """
         from .cadence import PhotometricCadence
         return PhotometricCadence(
-            self, pilots, tolerance, compile_options, proposal_engine, proposal_numerics
+            self, pilots, tolerance, compile_options, proposal_engine,
+            proposal_numerics, max_gap, share_nodes, block_rows=block_rows,
         )
 
     def nuts(self, config=None, *, init_param=None, **options):

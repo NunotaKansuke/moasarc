@@ -112,3 +112,56 @@ def test_public_cadence_two_bands_with_joint_fluxes_and_warmup():
     draws = mixed.sample(warmup=8, draws=6, seed=1, max_tree_depth=2)
     np.testing.assert_allclose(draws["exact_logp"],
                                [cadence.full.log_density(q) for q in draws["position"]])
+
+
+@pytest.mark.parametrize("profile", [False, True])
+def test_fitted_floor_is_live_in_pointwise_proposal(profile):
+    from moasarc.photometry import PhotometricNoiseConfig
+
+    rng = np.random.default_rng(3)
+    # Sparse epochs across long gaps: one block only when max_gap is infinite.
+    times = np.sort(np.r_[rng.uniform(0, 40, 60), 0.5 + np.linspace(0, 0.3, 30)])
+    data = LightCurveData(times, 4 + 0.01 * times**2 + rng.normal(size=times.size),
+                          rng.uniform(0.05, 0.2, times.size))
+    curve = SimpleNamespace(magnification=lambda t, p: 1 + p["u"] * t**2)
+    term = SimpleNamespace(data=data, curve=curve)
+    noise = _PhotometricNoise(
+        config=PhotometricNoiseConfig("absolute_ratio"), explicit=True
+    )
+    lc = LightCurveLikelihood([data], curves=[term],
+                              likelihood="profile" if profile else "gaussian",
+                              _noise=noise)
+    p = dict(u=0.01, Fs_data=2.0, Fb_data=0.7, error_scale_data=0.12,
+             error_floor_ratio_data=0.3)
+    split = _Band(term, lc, [p], 3e-6)
+    band = _Band(term, lc, [p], 3e-6, max_gap=np.inf)
+    assert band.pointwise
+    assert len(band.nodes) < len(split.nodes) // 2
+
+    def compressed(q):
+        return band.log_density(curve, data.time[band.nodes], q)
+
+    # The floor moves far from the pilot; the proposal still tracks it exactly.
+    for floor in (0.3, 0.02, 2.0):
+        q = {**p, "error_floor_ratio_data": floor, "u": 0.013}
+        v, g = jax.value_and_grad(compressed)(q)
+        ref, rg = jax.value_and_grad(lc.log_density)(q)
+        np.testing.assert_allclose(v, ref, rtol=1e-11)
+        for name in q:
+            np.testing.assert_allclose(g[name], rg[name], rtol=1e-9, atol=1e-7)
+
+
+def test_sample_writes_progress_and_checkpoint(tmp_path):
+    target = PhotometricCadence.__new__(PhotometricCadence)
+    target.log_density = lambda z: -0.5 * jnp.sum(z * z)
+    target.full = SimpleNamespace(
+        initial_position=np.zeros(2), log_density=lambda z: -0.5 * jnp.sum(z * z)
+    )
+    log, ckpt = tmp_path / "progress.log", tmp_path / "chain.npz"
+    result = target.sample(warmup=3, draws=7, seed=2, max_tree_depth=2,
+                           progress=log, checkpoint=ckpt, checkpoint_every=4)
+    lines = log.read_text().splitlines()
+    assert len(lines) == 10 and lines[0].startswith("warmup 1/10")
+    saved = np.load(ckpt)
+    np.testing.assert_array_equal(saved["position"], result["position"])
+    assert saved["inverse_mass_matrix"].shape == (2,)

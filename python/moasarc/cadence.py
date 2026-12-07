@@ -10,8 +10,15 @@ from .lightcurve import LightCurveLikelihood
 from .obs import Event, LightCurveData
 
 
-def _blocks(time, signals, errors, tolerance):
-    """Return independent local interpolation blocks in observation order."""
+def _blocks(time, signals, errors, tolerance, max_gap=0.12, block_rows=256):
+    """Return independent local interpolation blocks in observation order.
+
+    Blocks never span a time gap larger than ``max_gap`` days.  Accuracy is
+    set by the tolerance check at the pilots, so a larger ``max_gap`` (or
+    ``inf``) lets smooth, sparsely sampled baselines share nodes.  Each
+    segment is first cut into ``block_rows`` rows (8 nodes each at least);
+    a larger value lets bisection alone place the nodes.
+    """
 
     def refine(rows):
         n = len(rows)
@@ -41,21 +48,48 @@ def _blocks(time, signals, errors, tolerance):
 
     order = np.argsort(time, kind="stable")
     gaps = np.diff(time[order])
-    for segment in np.split(order, np.flatnonzero((gaps <= 0) | (gaps > 0.12)) + 1):
-        for start in range(0, len(segment), 256):
-            yield from refine(segment[start : start + 256])
+    for segment in np.split(order, np.flatnonzero((gaps <= 0) | (gaps > max_gap)) + 1):
+        for start in range(0, len(segment), block_rows):
+            yield from refine(segment[start : start + block_rows])
+
+
+class _FixedCurve:
+    def __init__(self, magnification):
+        self._magnification = magnification
+
+    def magnification(self, time, values):
+        return self._magnification
+
+
+class _FixedCurveTerm:
+    """Stand-in likelihood term whose curve returns interpolated rows."""
+
+    def __init__(self, data, magnification):
+        self.data = data
+        self.curve = _FixedCurve(magnification)
 
 
 class _Band:
-    def __init__(self, term, likelihood, pilots, tolerance):
+    def __init__(self, term, likelihood, pilots, tolerance, max_gap=0.12, block_rows=256):
         data = term.data
         self.name = data.name
+        self.data = data
+        self.likelihood = likelihood
         self.profile = likelihood.likelihood == "profile"
         self.noise = likelihood.noise
         self.n = len(data)
-        signals, errors = [], []
+        # A fitted additive floor makes the per-point weights parameter
+        # dependent, so the precomputed Gram factor cannot represent it.
+        # Then interpolate the magnification to every exposure and evaluate
+        # the original likelihood with the live noise model.
+        self.pointwise = bool(
+            self.noise.explicit
+            and self.noise.config.parameterization != "legacy_scale"
+        )
+        signals, errors, mags = [], [], []
         for p in pilots:
             mag = np.asarray(term.curve.magnification(data.time, p))
+            mags.append(mag)
             error = np.asarray(self.noise.error(data, p))
             if self.profile:
                 source, _ = likelihood._fitted_flux(mag, data.flux, error**-2)
@@ -63,23 +97,31 @@ class _Band:
                 source = p[f"Fs_{data.name}"]
             signals.append(np.asarray(source) * mag)
             errors.append(error)
+        # |Fs| / sigma per pilot and row: converts a magnification error into
+        # an error in units of sigma (used when bands share nodes).
+        self.pilot_weight = np.abs(np.asarray(signals) / np.asarray(mags)) / np.asarray(errors)
         if not (
             np.isfinite(signals).all()
             and np.isfinite(errors).all()
             and np.min(errors) > 0
         ):
             raise ValueError(f"invalid cadence pilot for {data.name}")
-        # Keep any inferred additive floor at its pilot value in the proposal.
-        # Multiplicative noise remains live. The outer MH uses the full noise model.
         sigma = errors[0] / float(self.scale(pilots[0]))
         self.log_norm = np.log(2 * np.pi * sigma**2).sum()
         nodes, factors, gathers = [], [], []
+        row_nodes = np.zeros((self.n, 8), dtype=int)
+        row_weights = np.zeros((self.n, 8))
         for rows, picks, w in _blocks(
-            data.time, np.asarray(signals), np.asarray(errors), tolerance
+            data.time, np.asarray(signals), np.asarray(errors), tolerance, max_gap,
+            block_rows,
         ):
             offset = len(nodes)
             nodes.extend(picks)
             gathers.append(offset + np.minimum(np.arange(8), len(picks) - 1))
+            row_nodes[rows, : len(picks)] = offset + np.arange(len(picks))
+            row_weights[rows, : len(picks)] = w
+            if self.pointwise:
+                continue
             # Square-root form of the local Gram matrix. The last column
             # retains the observed flux including its orthogonal residual.
             design = np.zeros((len(rows), 9))
@@ -90,8 +132,18 @@ class _Band:
         self.nodes = np.asarray(nodes)
         self.nodes.setflags(write=False)
         self.gather = jnp.asarray(gathers)
-        self.r = jnp.asarray(np.stack(factors))
-        self.ones = self.r[:, :, :8].sum(axis=2)
+        self.row_nodes = jnp.asarray(row_nodes)
+        self.row_weights = jnp.asarray(row_weights)
+        if not self.pointwise:
+            self.r = jnp.asarray(np.stack(factors))
+            self.ones = self.r[:, :, :8].sum(axis=2)
+
+    def pointwise_log_density(self, rows, p):
+        """Pointwise Gaussian likelihood from interpolated magnifications at every row."""
+        term = _FixedCurveTerm(self.data, rows)
+        prediction, observed, error = self.likelihood._prediction(term, p)
+        residual = (observed - prediction.flux) / error
+        return -0.5 * jnp.sum(residual**2 + jnp.log(2.0 * jnp.pi * error**2))
 
     def scale(self, values):
         if not self.noise.explicit:
@@ -102,6 +154,9 @@ class _Band:
 
     def log_density(self, curve, time, p):
         mag = curve.magnification(time, p)
+        if self.pointwise:
+            rows = jnp.sum(self.row_weights * mag[self.row_nodes], axis=1)
+            return self.pointwise_log_density(rows, p)
         a = jnp.einsum("bij,bj->bi", self.r[:, :, :8], mag[self.gather])
         y = self.r[:, :, -1]
         if self.profile:
@@ -127,7 +182,10 @@ class _Band:
 class PhotometricCadence:
     """One frozen proposal for a compiled target and its identical sampler chart."""
 
-    def __init__(self, model, pilots, tolerance, compile_options, proposal_engine=None, proposal_numerics=None):
+    def __init__(
+        self, model, pilots, tolerance, compile_options, proposal_engine=None,
+        proposal_numerics=None, max_gap=0.12, share_nodes=False, block_rows=256,
+    ):
         lc = model._pending_light_curve
         if not isinstance(lc, LightCurveLikelihood):
             raise ValueError(
@@ -135,6 +193,11 @@ class PhotometricCadence:
             )
         if not np.isfinite(tolerance) or tolerance <= 0:
             raise ValueError("tolerance must be finite and positive")
+        if not max_gap > 0:
+            raise ValueError("max_gap must be positive")
+        if int(block_rows) != block_rows or block_rows < 8:
+            raise ValueError("block_rows must be an integer >= 8")
+        block_rows = int(block_rows)
         self.full = model.compile(**compile_options)
         initial = dict(self.full.decode(self.full.initial_position))
         if self.full.term_labels.count("light_curve_likelihood") != 1:
@@ -146,40 +209,58 @@ class PhotometricCadence:
                 raise ValueError(f"unknown cadence pilot parameters: {sorted(unknown)}")
             physical_pilots.append({**initial, **pilot})
         self.bands = tuple(
-            _Band(term, lc, physical_pilots, tolerance) for term in lc._terms
+            _Band(term, lc, physical_pilots, tolerance, max_gap, block_rows)
+            for term in lc._terms
         )
-        event = Event(sky=getattr(model.data, "sky", None))
-        for term, band in zip(lc._terms, self.bands):
-            d, ix = term.data, band.nodes
-            event.add(
-                LightCurveData(
-                    d.time[ix],
-                    d.flux[ix],
-                    d.flux_err[ix],
-                    name=d.name,
-                    site=d.site,
-                    band=d.band,
-                    observatory=d.observatory,
-                    limb_darkening=d.limb_darkening,
-                    k=d.k,
-                    emin=d.emin,
-                )
-            )
-        terms = model.microlensing.curves(
-            event,
-            engine=model.engine if proposal_engine is None else proposal_engine,
-            numerics=model.numerics if proposal_numerics is None else proposal_numerics,
-        )
-        self.proposal_engines = {t.data.name: t.curve.name for t in terms}
-        for term in terms:
-            if hasattr(term.curve, "prepare"):
-                term.curve.prepare(initial, times=term.data.time)
+        engine = model.engine if proposal_engine is None else proposal_engine
+        numerics = model.numerics if proposal_numerics is None else proposal_numerics
+        sky = getattr(model.data, "sky", None)
 
-        def compressed(values):
-            return sum(
-                b.log_density(t.curve, t.data.time, values)
-                for b, t in zip(self.bands, terms)
+        def curves_at(items):
+            """Prepared proposal curves for (data template, times) pairs."""
+            event = Event(sky=sky)
+            for d, ix in items:
+                event.add(LightCurveData(
+                    d.time[ix], d.flux[ix], d.flux_err[ix], name=d.name,
+                    site=d.site, band=d.band, observatory=d.observatory,
+                    limb_darkening=d.limb_darkening, k=d.k, emin=d.emin,
+                ))
+            out = model.microlensing.curves(event, engine=engine, numerics=numerics)
+            for term in out:
+                if hasattr(term.curve, "prepare"):
+                    term.curve.prepare(initial, times=term.data.time)
+            return out
+
+        self.groups = None
+        if share_nodes:
+            if not all(b.pointwise for b in self.bands):
+                raise ValueError("share_nodes needs the pointwise (fitted-floor) likelihood")
+            self.groups = self._share(
+                lc._terms, physical_pilots, tolerance, max_gap, curves_at, block_rows
             )
+            terms = curves_at([(g["data"], g["nodes"]) for g in self.groups])
+            self.proposal_engines = {
+                lc._terms[i].data.name: t.curve.name
+                for g, t in zip(self.groups, terms) for i in g["members"]
+            }
+
+            def compressed(values):
+                total = 0.0
+                for g, t in zip(self.groups, terms):
+                    mag = t.curve.magnification(t.data.time, values)
+                    for i, nodes, weights in zip(g["members"], g["row_nodes"], g["row_weights"]):
+                        rows = jnp.sum(weights * mag[nodes], axis=1)
+                        total = total + self.bands[i].pointwise_log_density(rows, values)
+                return total
+        else:
+            terms = curves_at([(t.data, b.nodes) for t, b in zip(lc._terms, self.bands)])
+            self.proposal_engines = {t.data.name: t.curve.name for t in terms}
+
+            def compressed(values):
+                return sum(
+                    b.log_density(t.curve, t.data.time, values)
+                    for b, t in zip(self.bands, terms)
+                )
 
         raw = self.full._build_log_density(
             replacements={"light_curve_likelihood": compressed}
@@ -187,23 +268,115 @@ class PhotometricCadence:
         self.log_density = jax.jit(raw)
         self.value_and_grad = jax.jit(jax.value_and_grad(raw))
 
-    def sample(self, *, warmup, draws, seed=0, initial_position=None, **kernel_options):
-        """Single chain. Return post-warmup sampler coordinates and diagnostics."""
+    def _share(self, lc_terms, pilots, tolerance, max_gap, curves_at, block_rows=256):
+        """Group bands whose magnification curves coincide; one node set per group.
+
+        Candidates share the photometric band and limb darkening; a member
+        joins a group only if the group's curve, evaluated at the member's own
+        times, reproduces the member's magnification at every pilot (so any
+        site-dependent geometry keeps datasets apart).  Nodes are picked on
+        the union of the members' observation times with the usual tolerance,
+        measured in each row's own |Fs|/sigma.
+        """
+        from types import SimpleNamespace
+
+        def template(rep, time, flux, flux_err):
+            return SimpleNamespace(
+                time=time, flux=flux, flux_err=flux_err, name=rep.name, site=rep.site,
+                band=rep.band, observatory=rep.observatory,
+                limb_darkening=rep.limb_darkening, k=rep.k, emin=rep.emin,
+            )
+
+        groups = []
+        for i, t in enumerate(lc_terms):
+            d = t.data
+            own = [np.asarray(t.curve.magnification(d.time, p)) for p in pilots]
+            placed = False
+            for g in groups:
+                rep = lc_terms[g["members"][0]].data
+                if (rep.band, repr(rep.limb_darkening)) != (d.band, repr(d.limb_darkening)):
+                    continue
+                probe = curves_at([(template(rep, d.time, d.flux, d.flux_err),
+                                    np.arange(len(d.time)))])[0]
+                diff = max(
+                    float(np.max(np.abs(np.asarray(probe.curve.magnification(d.time, p)) - a)
+                                 * self.bands[i].pilot_weight[k]))
+                    for k, (p, a) in enumerate(zip(pilots, own))
+                )
+                if diff <= 1e-3 * tolerance:
+                    g["members"].append(i)
+                    placed = True
+                    break
+            if not placed:
+                groups.append(dict(members=[i]))
+        for g in groups:
+            members = g["members"]
+            rep = lc_terms[members[0]].data
+            time = np.concatenate([lc_terms[i].data.time for i in members])
+            flux = np.concatenate([lc_terms[i].data.flux for i in members])
+            err = np.concatenate([lc_terms[i].data.flux_err for i in members])
+            weight = np.concatenate([self.bands[i].pilot_weight for i in members], axis=1)
+            tu, first, inv = np.unique(time, return_index=True, return_inverse=True)
+            tmpl = template(rep, tu, flux[first], err[first])
+            curve = curves_at([(tmpl, np.arange(len(tu)))])[0].curve
+            signal = np.asarray([np.asarray(curve.magnification(tu, p)) for p in pilots])
+            w_u = np.zeros((len(pilots), len(tu)))
+            for k in range(len(pilots)):
+                np.maximum.at(w_u[k], inv, weight[k])
+            w_u = np.maximum(w_u, 1e-300)
+            nodes = []
+            u_nodes = np.zeros((len(tu), 8), dtype=int)
+            u_weights = np.zeros((len(tu), 8))
+            for rows, picks, w in _blocks(
+                tu, signal, 1.0 / w_u, tolerance, max_gap, block_rows
+            ):
+                offset = len(nodes)
+                nodes.extend(picks)
+                u_nodes[rows, : len(picks)] = offset + np.arange(len(picks))
+                u_weights[rows, : len(picks)] = w
+            g["data"] = tmpl
+            g["nodes"] = np.asarray(nodes)
+            g["names"] = [lc_terms[i].data.name for i in members]
+            starts = np.cumsum([0] + [len(lc_terms[i].data.time) for i in members])
+            g["row_nodes"] = [jnp.asarray(u_nodes[inv[a:b]]) for a, b in zip(starts[:-1], starts[1:])]
+            g["row_weights"] = [jnp.asarray(u_weights[inv[a:b]]) for a, b in zip(starts[:-1], starts[1:])]
+        return groups
+
+    def sample(
+        self, *, warmup, draws, seed=0, initial_position=None, progress=None,
+        checkpoint=None, checkpoint_every=10, preconditioner=None, **kernel_options,
+    ):
+        """Single chain. Return post-warmup sampler coordinates and diagnostics.
+
+        ``progress`` appends one line per transition to that path.
+        ``checkpoint`` rewrites an ``.npz`` of the draws so far every
+        ``checkpoint_every`` saved draws and at the end.
+        ``preconditioner`` (:class:`moasarc.hmc.AffinePreconditioner`) runs
+        NUTS in ``w`` with ``z = centre + lower @ w``; returned positions are
+        always sampler coordinates ``z`` and ``inverse_mass_matrix`` stays in
+        ``w`` (the chart NumPyro adapts in).
+        """
         from numpyro.infer import NUTS
 
         if warmup < 0 or draws <= 0:
             raise ValueError("require warmup >= 0 and draws > 0")
-        kernel = NUTS(potential_fn=lambda z: -self.log_density(z), **kernel_options)
+        approx = lambda z: -self.log_density(z)  # noqa: E731
+        to_z = (lambda w: w) if preconditioner is None else preconditioner.to_z
+        if preconditioner is not None:
+            approx = preconditioner.potential(approx)
+        kernel = NUTS(potential_fn=approx, **kernel_options)
         key, correction_key = jax.random.split(jax.random.PRNGKey(seed))
         rng = np.random.default_rng(np.asarray(correction_key))
         initial = (
             self.full.initial_position if initial_position is None else initial_position
         )
+        if preconditioner is not None:
+            initial = preconditioner.to_w(initial)
         state = kernel.init(
             key, warmup, init_params=jnp.asarray(initial, dtype=jnp.float64)
         )
         step = jax.jit(lambda s: kernel.sample(s, (), {}))
-        exact = float(self.full.log_density(state.z))
+        exact = float(self.full.log_density(to_z(state.z)))
         if not np.isfinite([exact, float(state.potential_energy)]).all():
             raise ValueError("nonfinite initial density")
         rows = []
@@ -211,7 +384,7 @@ class PhotometricCadence:
             start = perf_counter()
             proposal = step(state)
             moved = not np.array_equal(proposal.z, state.z)
-            candidate = float(self.full.log_density(proposal.z)) if moved else exact
+            candidate = float(self.full.log_density(to_z(proposal.z))) if moved else exact
             ratio = (
                 candidate
                 - exact
@@ -229,20 +402,43 @@ class PhotometricCadence:
                     z_grad=state.z_grad,
                     potential_energy=state.potential_energy,
                 )
-            if i >= warmup:
-                rows.append(
-                    dict(
-                        position=np.asarray(state.z),
-                        exact_logp=exact,
-                        approx_logp=-float(state.potential_energy),
-                        correction_prob=prob,
-                        accept_stat=float(state.accept_prob),
-                        step_size=float(state.adapt_state.step_size),
-                        full_evaluated=moved,
-                        moved=moved and accepted,
-                        diverging=bool(state.diverging),
-                        num_steps=int(state.num_steps),
-                        wall_s=perf_counter() - start,
+            row = dict(
+                position=np.asarray(to_z(np.asarray(state.z))),
+                exact_logp=exact,
+                approx_logp=-float(state.potential_energy),
+                correction_prob=prob,
+                accept_stat=float(state.accept_prob),
+                step_size=float(state.adapt_state.step_size),
+                full_evaluated=moved,
+                moved=moved and accepted,
+                diverging=bool(state.diverging),
+                num_steps=int(state.num_steps),
+                wall_s=perf_counter() - start,
+            )
+            if progress is not None:
+                with open(progress, "a") as stream:
+                    stream.write(
+                        f"{'warmup' if i < warmup else 'sample'} {i + 1}/{warmup + draws}"
+                        f" logp={exact:.4f} approx={row['approx_logp']:.4f}"
+                        f" corr={prob:.4f} accept={row['accept_stat']:.3f}"
+                        f" eps={row['step_size']:.3e} steps={row['num_steps']}"
+                        f" div={int(row['diverging'])} moved={int(row['moved'])}"
+                        f" wall={row['wall_s']:.1f}s\n"
                     )
-                )
+            if i >= warmup:
+                rows.append(row)
+                if checkpoint is not None and (
+                    len(rows) % checkpoint_every == 0 or i == warmup + draws - 1
+                ):
+                    np.savez(
+                        checkpoint,
+                        **{k: np.stack([r[k] for r in rows]) for k in rows[0]},
+                        inverse_mass_matrix=np.asarray(
+                            state.adapt_state.inverse_mass_matrix
+                        ),
+                        **({} if preconditioner is None else {
+                            f"preconditioner_{k}": v
+                            for k, v in preconditioner.metadata().items()
+                        }),
+                    )
         return {key: np.stack([row[key] for row in rows]) for key in rows[0]}
