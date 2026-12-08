@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import inspect
 from typing import Any
 
@@ -117,6 +117,9 @@ class CompiledTarget:
                 "model.reparam() is not supported by the HMC target; declare "
                 "physical parameters and select a built-in chart"
             )
+        radial_bounds = model._parallax_amplitude_bounds
+        if radial_bounds is not None and parameterization.parallax == "auto":
+            parameterization = replace(parameterization, parallax="gaussian_radial" if radial_bounds[0] == 0 else "radial_square")
         parameters = tuple(model._parameters)
         if not parameters:
             raise RuntimeError("HMC model has no sampled parameters")
@@ -133,6 +136,13 @@ class CompiledTarget:
             parameter.name: _prior_initial(parameter.prior)
             for parameter in parameters
         }
+        if radial_bounds is not None and not ({"piEN", "piEE"} & set(initial_values or {})):
+            # Start near a static solution without placing the vector in the excluded hole.
+            lower, upper = radial_bounds
+            if lower == 0 and parameterization.parallax != "gaussian_radial":
+                effective_initial["piEN"] = 0.5 * upper
+            else:
+                effective_initial["piEN"] = np.sqrt(lower) * np.sqrt(upper)
         requested_initial = {}
         sampled_names = {parameter.name for parameter in parameters}
         if initial_values:
@@ -164,7 +174,7 @@ class CompiledTarget:
         if parameterization.orbit_adapter is not None:
             provisional_parameterization = build_parameterization(
                 parameters,
-                config=parameterization,
+                config=parameterization, radial_bounds=radial_bounds,
                 sky=sky,
                 conditional_model=conditional_parallax,
                 initial_values=effective_initial,
@@ -207,7 +217,7 @@ class CompiledTarget:
             # same theta-star-dependent LOM values.
             provisional_parameterization = build_parameterization(
                 parameters,
-                config=parameterization,
+                config=parameterization, radial_bounds=radial_bounds,
                 sky=sky,
                 conditional_model=conditional_parallax,
                 initial_values=effective_initial,
@@ -228,7 +238,7 @@ class CompiledTarget:
         self.model = model
         self.parameterization = build_parameterization(
             parameters,
-            config=parameterization,
+            config=parameterization, radial_bounds=radial_bounds,
             sky=sky,
             conditional_model=conditional_parallax,
             initial_values=effective_initial,
@@ -308,6 +318,10 @@ class CompiledTarget:
         self._terms = tuple(
             (int(term.priority), getattr(term, "label", type(term).__name__), _term_callable(term))
             for term in sorted(model._terms, key=lambda item: item.priority)
+            # In the Gaussian chart this joint prior and its Jacobian form
+            # one standard-normal base density, also for split potentials.
+            if not (self.parameterization.config.parallax == "gaussian_radial"
+                    and term.label == "uniform_parallax_amplitude")
         )
 
         raw_log_density = self._build_log_density()
@@ -394,12 +408,14 @@ class CompiledTarget:
         import jax
         import jax.numpy as jnp
 
+        gaussian_radial = self.parameterization.config.parallax == "gaussian_radial"
         parameters = self._parameters
         fixed = self._fixed
         guards = self._guards
         terms = tuple(
             (priority, label, (replacements or {}).get(label, term))
-            for priority, label, term in self._terms if keep is None or keep(label)
+            for priority, label, term in self._terms
+            if keep is None or keep(label)
         )
         parameterization = self.parameterization
 
@@ -410,7 +426,9 @@ class CompiledTarget:
             return total
 
         def log_density(position):
-            sampled, logdet = parameterization.decode(position, context=fixed)
+            sampled, logdet = parameterization.decode(
+                position, context=fixed, include_gaussian_radial_prior=gaussian_radial
+            )
             values = {**fixed, **sampled}
             total = logdet
             for parameter in parameters:
@@ -541,14 +559,25 @@ class CompiledTarget:
             self._callback_value_and_grad = lower(position).compile()
         return self._callback_value_and_grad
 
+    def parameterization_metadata(self):
+        result = self.parameterization.metadata()
+        curves = getattr(self.model, "_microlensing_curves", None)
+        if curves:
+            geometry = getattr(curves[0].curve, "geometry", None)
+            if geometry is not None and geometry.model.parallax:
+                result["parallax_frame"] = geometry.frame_metadata()
+        return result
+
     def metadata(self):
         result = {
             "dimension": self.dimension,
-            "parameterization": self.parameterization.metadata(),
+            "parameterization": self.parameterization_metadata(),
             "terms": [label for _priority, label, _term in self._terms],
             "galactic_prior": self._has_galactic_prior,
             "initial_values": dict(self._initial_values),
         }
+        if self.model._parallax_amplitude_bounds is not None:
+            result["uniform_parallax_amplitude"] = list(self.model._parallax_amplitude_bounds)
         curves = getattr(self.model, "_microlensing_curves", None)
         if curves is not None:
             plans = {}

@@ -488,6 +488,19 @@ physical trajectory; the engines only compute magnification and its geometry
 Jacobian. Unsupported lens/source combinations and higher effects with legacy
 execution raise explicitly instead of silently dropping an effect.
 
+For a parallax event observed from one spacecraft, the default
+`reference_observer="auto"` defines `t0, u0, tE, alpha, piEN, piEE` in
+that spacecraft's tangent frame at the fixed `t_ref`. This applies to Roman
+data with a spacecraft `Site`, including multiple filters sharing the same
+ephemeris. Ground-only and mixed-observer datasets default to Earth. Set
+`reference_observer="earth"` to read an existing Earth-frame solution, or
+pass a spacecraft `Site` to select a common reference for a mixed event.
+Priors, initial values and physical draws all use the selected frame.
+`rebase_parallax_reference(..., from_observer=..., to_observer=...)`
+transports a physical solution between them; use `None` for Earth. A prior
+declared with identical numerical bounds in different frames can represent
+different physical information.
+
 The effect coefficients themselves remain Bayesian parameters declared with
 `model.prior(...)`; the physical model only defines how they are interpreted.
 Supply every active coefficient, plus `Event.sky` and fixed observation times
@@ -556,12 +569,29 @@ in log space and every other source flux is represented by its log ratio to that
 reference. Physical priors and output samples remain attached to the individual
 `Fs_<dataset>` values.
 
+Declare a uniform parallax amplitude and isotropic position angle with one call.
+
+```python
+model.uniform_parallax_amplitude()
+```
+
+The default amplitude range is `[0, 2]`. MOASARC samples two standard-normal
+coordinates with the `gaussian_radial` chart and maps their radius to
+`piE = upper * (-expm1(-dot(z,z)/2))`. The combined log prior and Jacobian
+have a finite analytic value and gradient at zero. Initial values and saved
+draws use the physical north/east components. Pass `upper=...` to choose a
+different maximum.
+
+For the historical MB21333 prior, `model.uniform_parallax_amplitude(1e-4, 2)`
+preserves its positive lower cutoff and selects the `radial_square` chart.
+An explicit `parallax="direct"` retains the declared physical prior.
+
 Coupled parallax charts are selected through a small supported option set:
 
 ```python
 config = moasarc.hmc.NUTSConfig(
     parameterization=moasarc.ParameterizationConfig(
-        parallax="auto",       # auto, direct, lb_logpolar, lb_conditional
+        parallax="auto",       # auto, direct, gaussian_radial, radial_square, lb_logpolar, lb_conditional
         orbit="auto",          # q is reserved for the next migration slice
     )
 )

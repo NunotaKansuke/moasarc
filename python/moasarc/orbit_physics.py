@@ -141,8 +141,13 @@ def rebase_parallax_reference(
     to_epoch,
     ra_deg,
     dec_deg,
+    *,
+    from_observer=None,
+    to_observer=None,
 ):
-    """Convert a rectilinear parallax state to a fixed MOASARC epoch.
+    """Convert rectilinear parallax coordinates between epochs and observer tangents.
+
+    Use a spacecraft Site for its local observer frame and None for Earth.
 
     This wrapper keeps legacy-chain importers out of the prepared-geometry
     implementation.  The returned ``ParallaxReferenceState`` contains the
@@ -163,6 +168,8 @@ def rebase_parallax_reference(
         to_epoch,
         ra_deg,
         dec_deg,
+        from_observer=from_observer,
+        to_observer=to_observer,
     )
 
 

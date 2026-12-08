@@ -390,3 +390,74 @@ def test_multi_step_auto_plan_is_measured_and_keeps_the_posterior():
     x = np.asarray(result.samples["x"]).ravel()
     assert abs(x.mean() - 0.0027) < 0.01
     assert result.divergences == 0
+
+
+def test_uniform_parallax_amplitude_radial_chart_and_direct_density():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.uniform_parallax_amplitude(1e-4, 2)
+    radial = model.compile()
+    direct = model.compile(parameterization="direct")
+    assert radial.coordinate_names == ("w_piEN", "w_piEE")
+    assert radial.check_gradients().finite
+    for north, east in [(0.003, -0.004), (-0.32, 0.24), (0., -1.7)]:
+        values = {"piEN": north, "piEE": east}
+        w = radial.encode(values)
+        assert np.allclose(w * np.linalg.norm(w), [north, east])
+        radius = np.hypot(north, east)
+        expected = -np.log(np.pi * (2 - 1e-4))
+        assert float(radial.log_density(w)) == pytest.approx(expected)
+        assert float(direct.log_density(direct.encode(values))) == pytest.approx(
+            expected - np.log(2 * radius))
+        np.testing.assert_allclose(radial.value_and_grad(w)[1], 0., atol=1e-9)
+    for radius in [1e-5, 2.01]:
+        assert np.isneginf(radial.log_density(radial.encode({"piEN": radius, "piEE": 0})))
+    with pytest.raises(ValueError, match="nonzero"):
+        radial.encode({"piEN": 0, "piEE": 0})
+
+
+def test_radial_square_chart_preserves_other_priors_and_declaration_order():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("piEE", moasarc.Normal(0, 2))
+    model.prior("piEN", moasarc.Normal(0, 1))
+    with pytest.raises(ValueError, match="declares both"):
+        model.uniform_parallax_amplitude(.1, 2.)
+    initial = {"piEN": -.1, "piEE": .5}
+    direct = model.compile(initial_values=initial, parameterization="direct")
+    radial = model.compile(initial_values=initial, parameterization="radial_square")
+    assert radial.dimension == 2
+    # Normal(0, 2) already contributes an affine Jacobian in the direct chart.
+    _, direct_logdet = direct.parameterization.decode(direct.initial_position)
+    assert float(radial.log_density(radial.initial_position)) == pytest.approx(
+        float(direct.log_density(direct.initial_position) - direct_logdet)
+        + np.log(2 * np.hypot(-.1, .5)))
+
+
+
+def test_gaussian_radial_prior_origin_tail_and_physical_jacobian():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.uniform_parallax_amplitude()
+    target = model.compile()
+    direct = model.compile(parameterization="direct")
+    assert target.parameterization.config.parallax == "gaussian_radial"
+    np.testing.assert_array_equal(target.initial_position, np.zeros(2))
+    base = target.build_group_potential(lambda label: False)
+    np.testing.assert_allclose(base(target.initial_position), np.log(2*np.pi))
+    np.testing.assert_allclose(jax.grad(base)(target.initial_position), 0.)
+    for z in [np.zeros(2), np.array([1e-12, -2e-12]), np.array([-.4, .7]),
+              np.array([1., -2.]), np.array([15., 20.])]:
+        pos = jnp.array(z)
+        value, grad = target.value_and_grad(pos)
+        np.testing.assert_allclose(value, -.5 * z @ z - np.log(2*np.pi))
+        np.testing.assert_allclose(grad, -z, atol=1e-14)
+        values = target.decode(pos)
+        radius = np.hypot(values['piEN'], values['piEE'])
+        np.testing.assert_allclose(radius, -2 * np.expm1(-.5 * z @ z), atol=1e-30)
+        if 0 < radius < 2:
+            np.testing.assert_allclose(target.encode(values), z, atol=1e-14)
+            def physical(v):
+                decoded = target.decode(v)
+                return jnp.array([decoded['piEN'], decoded['piEE']])
+            jac = np.linalg.slogdet(jax.jacfwd(physical)(pos))[1]
+            np.testing.assert_allclose(value, direct.log_density(direct.encode(values)) + jac)
+    with pytest.raises(ValueError, match="below"):
+        target.encode({"piEN": 2., "piEE": 0.})

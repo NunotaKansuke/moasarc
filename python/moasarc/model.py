@@ -120,6 +120,7 @@ class BayesModel:
         self._theta_star_configured = False
         self._theta_star_provider_owned = False
         self._inference_interface = None
+        self._parallax_amplitude_bounds = None
         # Kept empty so stale integrations fail explicitly in CompiledTarget.
         self._reparams = []
 
@@ -412,6 +413,36 @@ class BayesModel:
         if not hasattr(prior, "bounds") or not hasattr(prior, "jax_log_prob"):
             raise TypeError("prior must implement bounds() and jax_log_prob()")
         self._parameters.append(_Parameter(name, prior))
+        return self
+
+    def uniform_parallax_amplitude(self, lower=0.0, upper=2.0):
+        """Declare a uniform amplitude and isotropic direction. The default [0, 2] uses Gaussian latent coordinates."""
+        import math
+        import jax.numpy as jnp
+        from .priors import Flat
+
+        lower, upper = float(lower), float(upper)
+        if not (0 <= lower < upper and math.isfinite(upper)):
+            raise ValueError("parallax amplitude requires 0 <= lower < upper < infinity")
+        if {"piEN", "piEE"} & (set(self.param_names) | set(self._fixed)):
+            raise ValueError("uniform_parallax_amplitude declares both piEN and piEE")
+        self.prior("piEN", Flat())
+        self.prior("piEE", Flat())
+        self._parallax_amplitude_bounds = (lower, upper)
+        normalization = math.log(2 * math.pi) + math.log(upper - lower)
+
+        def parallax_support(piEN, piEE):
+            amplitude = jnp.hypot(piEN, piEE)
+            return (amplitude >= lower) & (amplitude <= upper)
+
+        def parallax_density(piEN, piEE):
+            amplitude = jnp.hypot(piEN, piEE)
+            return jnp.where(parallax_support(piEN, piEE) & (amplitude > 0),
+                             -normalization - jnp.log(amplitude), -jnp.inf)
+
+        if lower > 0:
+            self.guard(parallax_support)
+        self._terms.append(_CallableTerm(parallax_density, priority=10, label="uniform_parallax_amplitude"))
         return self
 
     def param(self, name, prior, *, transform=None):

@@ -83,6 +83,15 @@ rejected, rather than returning a partial time derivative. To predict at new
 times, prepare new data/model. Observation/table arrays are immutable after
 preparation; sky/site/configuration replacement is guarded by the model.
 
+One spacecraft ephemeris shared by all datasets selects its position and
+velocity at `t_ref` as the trajectory reference. The same affine tangent
+is removed from every dataset. A piecewise-linear satellite ephemeris uses
+the slope of the containing Cartesian segment (right-hand segment at an
+interior knot). Mixed-observer events default to Earth and accept a common
+spacecraft reference through `MicrolensModel.reference_observer`. Set this
+option to `"earth"` to reproduce historical spacecraft fits. Physical
+parameters and their declared priors use the chosen reference.
+
 Legacy importers must convert reference epochs before calling the fixed-
 `t_ref` target. `moasarc.rebase_parallax_reference()` converts
 `(t0,tE,u0,alpha,piEN,piEE)` from one parallax linearization epoch to another;

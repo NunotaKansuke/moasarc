@@ -7,6 +7,8 @@ from collections.abc import Mapping
 import math
 from typing import Any, Optional
 
+from .obs import Site
+
 
 @dataclass(frozen=True)
 class LimbDarkening:
@@ -156,6 +158,7 @@ class MicrolensModel:
     orbital_motion: str = "static"
     xallarap: str = "none"
     t_ref: Optional[float] = None
+    reference_observer: str | Site = "auto"
 
     def __post_init__(self):
         if self.lens not in {"binary", "triple"}:
@@ -183,6 +186,26 @@ class MicrolensModel:
         ) and self.t_ref is None:
             raise ValueError("parallax/orbital motion/xallarap requires t_ref")
 
+    def resolve_reference_observer(self, datasets):
+        """Use the common spacecraft when all observed datasets share its orbit."""
+        import numpy as np
+
+        choice = self.reference_observer
+        if isinstance(choice, Site):
+            if choice.kind != "space":
+                raise ValueError("explicit reference Site must be a spacecraft")
+            return choice
+        if choice == "earth":
+            return None
+        if choice != "auto":
+            raise ValueError("reference_observer must be 'auto', 'earth' or a spacecraft Site")
+        sites = [d.site for d in datasets]
+        if sites and all(site is not None and site.kind == "space" for site in sites):
+            first = sites[0]
+            if all(site is first or np.array_equal(site.table, first.table) for site in sites):
+                return first
+        return None
+
     def curves(self, data, *, engine="auto", numerics=None):
         """Build one frozen magnification curve for each observed dataset."""
 
@@ -203,6 +226,7 @@ class MicrolensModel:
             if not isinstance(numerics, Numerics):
                 raise TypeError("numerics must be Numerics or a dataset-name mapping")
             configurations = {dataset.name: numerics for dataset in datasets}
+        reference = self.resolve_reference_observer(datasets) if self.parallax else None
         prepared = {}
         terms = []
         for dataset in datasets:
@@ -214,7 +238,8 @@ class MicrolensModel:
                 curve = selected.curve(limb_darkening=profile, microlensing=self,
                                        numerics=controls,
                                        _geometry=PreparedGeometry(self, times=dataset.time,
-                                           sky=getattr(data, 'sky', None), site=dataset.site))
+                                           sky=getattr(data, 'sky', None), site=dataset.site,
+                                           reference_observer=reference))
                 # Batch adapters are immutable apart from JAX's compilation
                 # cache. Do not share stateful legacy curve instances.
                 if hasattr(curve, "configuration"):

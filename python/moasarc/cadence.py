@@ -1,6 +1,6 @@
 """Observation-time compression and full-density corrected photometric NUTS."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 import jax
@@ -298,6 +298,11 @@ class PhotometricCadence:
         numerics = model.numerics if proposal_numerics is None else proposal_numerics
         sky = getattr(model.data, "sky", None)
 
+        physics = model.microlensing
+        if physics.parallax:
+            reference = physics.resolve_reference_observer([term.data for term in lc._terms])
+            physics = replace(physics, reference_observer=reference or "earth")
+
         def curves_at(items, *, full=False):
             """Prepared proposal curves for (data template, times) pairs."""
             event = Event(sky=sky)
@@ -307,7 +312,7 @@ class PhotometricCadence:
                     site=d.site, band=d.band, observatory=d.observatory,
                     limb_darkening=d.limb_darkening, k=d.k, emin=d.emin,
                 ))
-            out = model.microlensing.curves(
+            out = physics.curves(
                 event, engine=model.engine if full else engine,
                 numerics=model.numerics if full else numerics,
             )

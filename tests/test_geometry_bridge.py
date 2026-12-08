@@ -203,3 +203,55 @@ def test_zero_xallarap_amplitude_has_regular_cartesian_derivatives(mode):
     h = 1e-6
     fd = jnp.stack([(f(zero+h*jnp.eye(2)[i])-f(zero-h*jnp.eye(2)[i]))/(2*h) for i in range(2)],axis=1)
     np.testing.assert_allclose(ad,fd,atol=1e-10,rtol=1e-8)
+
+
+def test_space_reference_is_shared_and_preserves_trajectory_and_gradient():
+    from dataclasses import replace
+
+    epoch = 9500.2
+    sky = moasarc.SkyCoord(267., -34.)
+    site = moasarc.Site("space", [[2459498., 252., -19., .010],
+                                  [2459501., 258., -21., .011],
+                                  [2459503., 260., -21., .012]])
+    times = np.array([9499.5, epoch-1.e-3, epoch, epoch+1.e-3, 9501.])
+    def band(name, site):
+        return moasarc.LightCurveData(times, np.ones(len(times)), np.ones(len(times)),
+                                      name=name, site=site)
+    roman = band("Roman", site)
+    ground = band("ground", None)
+    event = moasarc.Event(sky=sky).add(roman)
+    physics = moasarc.MicrolensModel(parallax=True, t_ref=epoch)
+    def geometry(physics, event):
+        return [term.curve.geometry for term in physics.curves(event, engine="lcbinint")]
+    local, = geometry(physics, event)
+    earth, = geometry(replace(physics, reference_observer="earth"), event)
+    assert local.reference_observer is site
+    second = band("Roman_F2", moasarc.Site("space", site.table.copy()))
+    assert physics.resolve_reference_observer([roman, second]) is site
+    assert local.frame_metadata()["reference_observer"] == "space"
+    assert len(local.frame_metadata()["ephemeris_sha256"]) == 64
+    np.testing.assert_allclose(local.offsets[2], 0., atol=3e-12)
+    np.testing.assert_allclose((local.offsets[3]-local.offsets[1])/.002, 0., atol=3e-8)
+    mixed = moasarc.Event(sky=sky).add(roman).add(ground)
+    raw = geometry(physics, mixed)
+    centered = geometry(replace(physics, reference_observer=site), mixed)
+    assert all(g.reference_observer is None for g in raw)
+    np.testing.assert_allclose(centered[0].offsets-centered[1].offsets,
+                               raw[0].offsets-raw[1].offsets, atol=1e-13)
+    keys = ('t0','tE','u0','alpha','piEN','piEE')
+    start = np.array([P[k] for k in keys])
+    def convert(x, **kw):
+        return np.array(moasarc.rebase_parallax_reference(
+            *x, epoch, epoch, sky.ra_deg, sky.dec_deg, **kw)[:6])
+    moved = convert(start, to_observer=site)
+    np.testing.assert_allclose(convert(moved, from_observer=site), start, atol=3e-12, rtol=0)
+    def xy(g, x):
+        pars = {**P, **dict(zip(keys, x))}
+        return jnp.stack(g.evaluate(times, *g.pack(pars))[:2])
+    for old, new in zip(raw, centered):
+        np.testing.assert_allclose(xy(old, start), xy(new, moved), atol=3e-12)
+    h = 2.e-5
+    jac = np.stack([(convert(start+d,to_observer=site)-convert(start-d,to_observer=site))/(2*h)
+                    for d in h*np.eye(6)],axis=1)
+    np.testing.assert_allclose(jax.jacfwd(lambda x: xy(local,x))(moved) @ jac,
+                               jax.jacfwd(lambda x: xy(earth,x))(start), atol=2e-8)

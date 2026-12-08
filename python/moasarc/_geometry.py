@@ -109,7 +109,7 @@ def _annual_basis(times, ra, dec, reference):
     return result
 
 
-def _annual_reference_displacement(time, ra_deg, dec_deg, reference):
+def _annual_reference_displacement(time, ra_deg, dec_deg, reference, *, tangent=False):
     """Evaluate one prepared-table displacement without starting a JAX trace."""
 
     table = _earth_table()
@@ -124,13 +124,15 @@ def _annual_reference_displacement(time, ra_deg, dec_deg, reference):
     ):
         raise ValueError("observation/reference times outside bundled Earth ephemeris")
 
-    def interpolate(query):
+    def interpolate(query, *, with_slope=False):
         upper = int(np.searchsorted(table[:, 0], query, side="right"))
         upper = min(max(upper, 1), len(table) - 1)
         lower = upper - 1
         width = table[upper, 0] - table[lower, 0]
         weight = (query - table[lower, 0]) / width
-        return table[lower, 1:] + weight * (table[upper, 1:] - table[lower, 1:])
+        delta = table[upper, 1:] - table[lower, 1:]
+        state = table[lower, 1:] + weight * delta
+        return (state, delta[:3] / width) if with_slope else state
 
     ra, dec = np.deg2rad((float(ra_deg), float(dec_deg)))
     direction = np.asarray(
@@ -146,19 +148,52 @@ def _annual_reference_displacement(time, ra_deg, dec_deg, reference):
 
     def emission_time(query):
         emit = float(query)
+        rate = 1.0
         for _ in range(5):
-            position = interpolate(emit)[:3]
-            emit = query - float(position @ direction) * _AU_LIGHT_TRAVEL_DAYS
-        return emit
+            state, slope = interpolate(emit, with_slope=True)
+            emit = query - float(state[:3] @ direction) * _AU_LIGHT_TRAVEL_DAYS
+            rate = 1.0 - float(slope @ direction) * rate * _AU_LIGHT_TRAVEL_DAYS
+        return emit, rate
 
-    position = interpolate(emission_time(observation))
-    reference_state = interpolate(emission_time(reference_observation))
+    emit_ref, rate = emission_time(reference_observation)
+    reference_state, slope = interpolate(emit_ref, with_slope=True)
+    if tangent:
+        # Derivative of the actual interpolated, light-time-corrected annual
+        # displacement, including its legacy subtracted Horizons velocity.
+        return (slope * rate - reference_state[3:]) @ basis
+    position = interpolate(emission_time(observation)[0])
     projected = position[:3] @ basis
     projected_reference = reference_state[:3] @ basis
     projected_velocity = reference_state[3:] @ basis
     return projected - projected_reference - (
         observation - reference_observation
     ) * projected_velocity
+
+
+def _observer_tangent(site, reference, ra_deg, dec_deg):
+    """Value and slope of the old Earth-frame offset at a spacecraft epoch."""
+    if site is None:
+        return np.zeros(2), np.zeros(2)
+    if getattr(site, "kind", None) != "space":
+        raise ValueError("reference observer must be a spacecraft Site or None (Earth)")
+    table = site.table
+    jd = reference if reference >= 2450000 else reference + 2450000
+    if len(table) < 2 or not table[0, 0] <= jd <= table[-1, 0]:
+        raise ValueError("reference epoch outside spacecraft ephemeris")
+    hi = np.clip(np.searchsorted(table[:, 0], jd, side="right"), 1, len(table)-1)
+    epochs = table[hi-1:hi+1, 0]
+    # The spacecraft offset is linear in Cartesian position on this segment.
+    sat_ra, sat_dec = np.deg2rad(table[hi-1:hi+1, 1:3]).T
+    cartesian = table[hi-1:hi+1, 3, None] * np.column_stack((
+        np.cos(sat_dec) * np.cos(sat_ra), np.cos(sat_dec) * np.sin(sat_ra), np.sin(sat_dec)))
+    ra, dec = np.deg2rad([ra_deg, dec_deg])
+    minus_north = [np.cos(ra)*np.sin(dec), np.sin(ra)*np.sin(dec), -np.cos(dec)]
+    minus_east = [np.sin(ra), -np.cos(ra), 0.]
+    offsets = cartesian @ np.array([minus_north, minus_east]).T
+    velocity = (offsets[1] - offsets[0]) / (epochs[1] - epochs[0])
+    position = offsets[0] + (jd - epochs[0]) * velocity
+    velocity += _annual_reference_displacement(reference, ra_deg, dec_deg, reference, tangent=True)
+    return position, velocity
 
 
 def rebase_parallax_reference(
@@ -172,8 +207,11 @@ def rebase_parallax_reference(
     to_epoch,
     ra_deg,
     dec_deg,
+    *,
+    from_observer=None,
+    to_observer=None,
 ):
-    """Convert a parallax trajectory between fixed reference epochs.
+    """Convert between reference epochs and observers (None denotes Earth).
 
     The legacy VBMicrolensing convention used by the old Kepler chains takes
     the parallax linearization point to be the sampled ``t0``.  MOASARC's
@@ -203,7 +241,7 @@ def rebase_parallax_reference(
         raise ValueError("tE must be positive")
     if not (-90.0 <= dec_deg <= 90.0):
         raise ValueError("dec_deg must be in [-90, 90]")
-    if abs(to_epoch - from_epoch) <= 1.0e-14:
+    if from_epoch == to_epoch and from_observer is to_observer:
         return ParallaxReferenceState(
             float(t0), float(tE), float(u0), float(alpha),
             float(piEN), float(piEE), 0.0,
@@ -212,14 +250,17 @@ def rebase_parallax_reference(
     # E(time; reference) is the two-column projected displacement used by the
     # prepared model.  At ``from`` the old displacement is zero, so the
     # difference old-minus-new is -E(from; to).  At ``to`` it is E(to; from).
-    old_at_new = _annual_reference_displacement(
-        from_epoch, ra_deg, dec_deg, to_epoch
-    )
-    new_at_old = _annual_reference_displacement(
-        to_epoch, ra_deg, dec_deg, from_epoch
-    )
-    difference_at_from = -old_at_new
-    difference_slope = (new_at_old - difference_at_from) / (to_epoch - from_epoch)
+    if from_epoch == to_epoch:
+        difference_at_from = np.zeros(2)
+        difference_slope = np.zeros(2)
+    else:
+        difference_at_from = -_annual_reference_displacement(from_epoch, ra_deg, dec_deg, to_epoch)
+        difference_at_to = _annual_reference_displacement(to_epoch, ra_deg, dec_deg, from_epoch)
+        difference_slope = (difference_at_to - difference_at_from) / (to_epoch - from_epoch)
+    old_pos, old_vel = _observer_tangent(from_observer, from_epoch, ra_deg, dec_deg)
+    new_pos, new_vel = _observer_tangent(to_observer, to_epoch, ra_deg, dec_deg)
+    difference_at_from += new_pos + (from_epoch - to_epoch) * new_vel - old_pos
+    difference_slope += new_vel - old_vel
 
     parallax_matrix = np.asarray(
         ((piEN, piEE), (-piEE, piEN)), dtype=float
@@ -277,11 +318,12 @@ def rebase_parallax_reference(
 
 
 class PreparedGeometry:
-    def __init__(self, model, *, times=None, sky=None, site=None):
+    def __init__(self, model, *, times=None, sky=None, site=None, reference_observer=None):
         if model.lens != 'binary' or model.source != 'single':
             raise NotImplementedError('geometry bridge currently requires binary lens and single source')
         self.model = model
         self.names = list(BASE)
+        self.reference_observer = reference_observer
         self.offsets = None
         self.times = None
         if model.parallax:
@@ -303,6 +345,9 @@ class PreparedGeometry:
                     raise ValueError('terrestrial parallax requires a positioned ground Site')
                 a, b = _orbits.terrestrial_parallax_offsets(self.times, 1., 0., sky.ra_deg, sky.dec_deg, site.lat_deg, site.lon_deg)
                 displacement += np.column_stack([a, b])
+            if reference_observer is not None:
+                pos, vel = _observer_tangent(reference_observer, model.t_ref, sky.ra_deg, sky.dec_deg)
+                displacement -= pos + (t - model.t_ref)[:, None] * vel
             self.offsets = jnp.asarray(displacement)
             self.names += ['piEN', 'piEE']
         if model.orbital_motion != 'static':
@@ -368,8 +413,17 @@ class PreparedGeometry:
             valid = valid & (p['ecc_xa'] >= 0) & (p['ecc_xa'] < 1)
         return jnp.where(valid, beta*sn-tau*c, jnp.nan), jnp.where(valid, -beta*c-tau*sn, jnp.nan), p['rho'], p['q'], jnp.broadcast_to(separation, times.shape)
 
+    def frame_metadata(self):
+        import hashlib
+        result = {"reference_observer": "earth", "t_ref": self.model.t_ref}
+        if self.reference_observer is not None:
+            table = self.reference_observer.table
+            result.update(reference_observer="space",
+                          ephemeris_sha256=hashlib.sha256(table.tobytes()).hexdigest())
+        return result
+
     def metadata(self):
         return dict(owner='moasarc', parameters=list(self.names), parallax=self.model.parallax,
                     terrestrial=self.model.terrestrial, orbital_motion=self.model.orbital_motion,
-                    xallarap=self.model.xallarap, t_ref=self.model.t_ref,
+                    xallarap=self.model.xallarap, **self.frame_metadata(),
                     ephemeris='bundled-Horizons/HJD-like' if self.model.parallax else None)

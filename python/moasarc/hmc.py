@@ -1302,6 +1302,10 @@ class NUTS:
         requested_initial = dict(config.init_param)
 
         is_precompiled = isinstance(self.subject, CompiledTarget)
+        if (not is_precompiled and self.subject._parallax_amplitude_bounds is not None
+                and parameterization.parallax == "auto"):
+            lower, _ = self.subject._parallax_amplitude_bounds
+            parameterization = replace(parameterization, parallax="gaussian_radial" if lower == 0 else "radial_square")
         if config.init_positions is not None and not is_precompiled:
             raise TypeError(
                 "init_positions are sampler coordinates and require a "
@@ -1467,7 +1471,7 @@ class NUTS:
             sampler_positions=selected.sampler_positions,
             extra_fields=selected.extra_fields,
             diagnostics=selected.diagnostics,
-            parameterization=selected.target.parameterization.metadata(),
+            parameterization=selected.target.parameterization_metadata(),
             attempts=attempts,
             mcmc=selected.mcmc,
             adaptation=selected.adaptation,

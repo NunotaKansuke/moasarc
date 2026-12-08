@@ -29,9 +29,9 @@ _PARALLAX_NAMES = ("piEN", "piEE")
 class ParameterizationConfig:
     """Small set of supported sampler-chart choices.
 
-    ``parallax='auto'`` starts from a direct pilot and permits the NUTS runner
-    to fit and select an ``lb_conditional`` chart when the pilot has a
-    ring-like parallax posterior.  ``orbit`` selects an orbit-coordinate
+    ``parallax='auto'`` selects Gaussian latent coordinates for a uniform
+    amplitude starting at zero and radial-square coordinates for a positive lower limit. Otherwise NUTS can fit an ``lb_conditional`` chart
+    when a direct pilot shows a ring-like posterior.  ``orbit`` selects an orbit-coordinate
     family; ``velocity_stereographic`` is a reusable coordinate hook for the
     MB21333 chart and does not replace the existing ``q`` reservation.
     ``timescale_invariants`` samples ``log tE``, ``tE*u0``, ``log(tE*rho)`` and
@@ -50,9 +50,9 @@ class ParameterizationConfig:
     def __post_init__(self):
         if not isinstance(self.timescale_invariants, bool):
             raise TypeError("timescale_invariants must be a bool")
-        if self.parallax not in {"auto", "direct", "lb_logpolar", "lb_conditional"}:
+        if self.parallax not in {"auto", "direct", "radial_square", "gaussian_radial", "lb_logpolar", "lb_conditional"}:
             raise ValueError(
-                "parallax must be 'auto', 'direct', 'lb_logpolar', or "
+                "parallax must be 'auto', 'direct', 'radial_square', 'gaussian_radial', 'lb_logpolar', or "
                 "'lb_conditional'"
             )
         if self.orbit not in {
@@ -566,6 +566,62 @@ class _LogIntervalBlock(_Block):
         return result
 
 
+class _GaussianRadialBlock(_Block):
+    """Rayleigh CDF transports a standard Gaussian pair to a uniform radius."""
+    names = _PARALLAX_NAMES
+    coordinate_names = ("z_piEN", "z_piEE")
+
+    def __init__(self, upper):
+        self.upper = upper
+
+    def decode(self, coordinates, *, include_prior=False):
+        import jax.numpy as jnp
+
+        squared = jnp.dot(coordinates, coordinates)
+        amplitude = -self.upper * jnp.expm1(-0.5 * squared)
+        safe_radius = jnp.sqrt(jnp.where(squared > 0, squared, 1.0))
+        pi = coordinates * (amplitude / safe_radius)
+        if include_prior:
+            # Analytic limit at the origin, where log |J| and log p(pi)
+            # separately diverge. No second Gaussian prior is added.
+            measure = -math.log(2 * math.pi) - 0.5 * squared
+        else:
+            measure = jnp.log(amplitude) + math.log(self.upper) - 0.5 * squared
+        return dict(zip(self.names, pi)), measure
+
+    def encode(self, values):
+        pi = np.array([values[k] for k in self.names], dtype=float)
+        amplitude = math.hypot(*pi)
+        if not amplitude < self.upper:
+            raise ValueError("gaussian_radial requires amplitude below its upper limit")
+        if amplitude == 0:
+            return np.zeros(2)
+        radius = math.sqrt(-2 * math.log1p(-amplitude / self.upper))
+        return (pi / amplitude) * radius
+
+    def metadata(self):
+        return {**super().metadata(), "upper": self.upper}
+
+
+class _RadialSquareBlock(_Block):
+    names = _PARALLAX_NAMES
+    coordinate_names = ("w_piEN", "w_piEE")
+
+    def decode(self, coordinates):
+        import jax.numpy as jnp
+
+        radius = jnp.hypot(coordinates[0], coordinates[1])
+        pi = coordinates * radius
+        return dict(zip(self.names, pi)), math.log(2.0) + 2 * jnp.log(radius)
+
+    def encode(self, values):
+        pi = np.array([values[name] for name in self.names], dtype=float)
+        radius = math.hypot(*pi)
+        if not (math.isfinite(radius) and radius > 0):
+            raise ValueError("radial_square requires finite nonzero initial parallax")
+        return pi / math.sqrt(radius)
+
+
 class _LBLogPolarBlock(_Block):
     def __init__(self, basis_lb_from_ne, initial):
         basis = np.asarray(basis_lb_from_ne, dtype=float)
@@ -845,7 +901,7 @@ class ParameterizationPlan:
     def dimension(self):
         return len(self.coordinate_names)
 
-    def decode(self, position, *, context=None):
+    def decode(self, position, *, context=None, include_gaussian_radial_prior=False):
         import jax.numpy as jnp
 
         position = jnp.asarray(position)
@@ -858,9 +914,11 @@ class ParameterizationPlan:
         logdet = jnp.asarray(0.0, dtype=position.dtype)
         offset = 0
         for block in self.blocks:
-            decoded, block_logdet = block.decode(
-                position[offset:offset + block.dimension]
-            )
+            coordinates = position[offset:offset + block.dimension]
+            if include_gaussian_radial_prior and isinstance(block, _GaussianRadialBlock):
+                decoded, block_logdet = block.decode(coordinates, include_prior=True)
+            else:
+                decoded, block_logdet = block.decode(coordinates)
             values.update(decoded)
             logdet = logdet + block_logdet
             offset += block.dimension
@@ -974,6 +1032,7 @@ def build_parameterization(
     conditional_model: ConditionalParallaxModel | None = None,
     initial_values: Mapping[str, float] | None = None,
     source_flux_chart: Mapping[str, Any] | None = None,
+    radial_bounds=None,
 ):
     """Build the concrete plan selected by moasarc's supported options."""
 
@@ -1154,8 +1213,14 @@ def build_parameterization(
                 )
                 skipped.update(source_flux_names)
             continue
-        if parameter.name == "piEN" and parallax != "direct":
-            if parallax == "lb_logpolar":
+        if parameter.name in _PARALLAX_NAMES and parallax != "direct":
+            if parallax == "gaussian_radial":
+                if radial_bounds is None or radial_bounds[0] != 0:
+                    raise ValueError("gaussian_radial requires uniform_parallax_amplitude(0, upper)")
+                block = _GaussianRadialBlock(radial_bounds[1])
+            elif parallax == "radial_square":
+                block = _RadialSquareBlock()
+            elif parallax == "lb_logpolar":
                 block = _LBLogPolarBlock(
                     basis, [initial["piEN"], initial["piEE"]]
                 )
@@ -1166,7 +1231,7 @@ def build_parameterization(
                     )
                 block = _LBConditionalBlock(conditional_model)
             blocks.append(block)
-            skipped.add("piEE")
+            skipped.update(_PARALLAX_NAMES)
             continue
         blocks.append(_scalar_block(parameter))
 
