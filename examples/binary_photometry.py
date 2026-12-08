@@ -21,4 +21,4 @@ def fit(event, candidate, *, t_ref=None, warmup=500, draws=500, chains=2, seed=0
     model.likelihood("profile")
     return model.inference.nuts(init_param=candidate, num_warmup=warmup,
                                 num_samples=draws, num_chains=chains, seed=seed,
-                                potential_evaluation="inline")
+                                potential_evaluation="inline", progress_bar=False)

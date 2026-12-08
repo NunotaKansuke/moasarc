@@ -28,13 +28,14 @@ Enable JAX float64 before constructing a photometric model.
 
 ## Analysis notebooks
 
-Install Jupyter in the environment above and open the notebooks from the
-`examples` directory. The examples run each solution with two sequential
+The executed notebooks include observed light curves with fitted models, corner plots and chain diagnostics. Both use simulated Roman photometry from the RGES PIT. [RMDC26 data guide](https://rges-pit.org/data-challenge/data/) · [Dataset DOI](https://doi.org/10.57967/hf/10718) · [Bundled data and source revision](examples/data/README.md).
+To rerun them, install `jupyterlab` and `corner` in the environment above
+and open them from the `examples` directory. The examples run each solution with two sequential
 chains, 500 warmup iterations and 500 retained draws per chain.
 
 | Notebook | Inputs | Outputs |
 | --- | --- | --- |
-| [Static lens and Roman parallax](examples/binary_photometry.ipynb) | Generates synthetic photometry and a spacecraft ephemeris | Lens and parallax posteriors, ESS, R-hat and divergences |
+| [Static lens and Roman parallax](examples/binary_photometry.ipynb) | Bundled RMDC26 F146 photometry (319738 and 321529) and spacecraft ephemeris | Lens and parallax posteriors, ESS, R-hat and divergences |
 | [Roman photometry with GAPMOE](examples/galactic_photometry.ipynb) | Calibrated two-band photometry, ephemeris, sightline histogram and CMD table | Joint source, lens mass and distance posteriors |
 
 ## Roman example in physical parameters
