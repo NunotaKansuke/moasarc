@@ -2102,6 +2102,86 @@ def _kepler_galactic_map(theta, theta_star, v_earth, *, config, safe=False):
     )
 
 
+_KEPLER_ORBIT_PRIOR_MODES = ("true-anomaly", "time-thermal", "time-uniform")
+
+
+@dataclass(frozen=True)
+class KeplerOrbitPrior:
+    """Orbit-phase and eccentricity factor on top of the Galactic Kepler term.
+
+    The Galactic Kepler term (GAPMOE density times the Jacobian of
+    :func:`_kepler_galactic_map`) is flat in ``(e_p, e_q, cos_i, Om_NE, lam)``.
+    That is a thermal eccentricity, ``p(e) = 2e``, and a phase that is uniform
+    in the true anomaly.  This factor reweights it to
+
+    * ``"true-anomaly"``: no change (the historical prior);
+    * ``"time-thermal"``: uniform in time (mean anomaly), thermal ``e``;
+    * ``"time-uniform"``: uniform in time and ``p(e) ~ e / sqrt(e^2+core^2)``,
+      i.e. uniform ``e`` with a soft core so the density in ``(e_p, e_q)`` is
+      ``1/sqrt(e^2+core^2)`` -- smooth at the circular orbit, gradient bounded
+      by ``1/(2 core)``.
+
+    Everything is written in the light-curve invariants ``(g1, g2, g3,
+    lom_szs, lom_ar)``, without trigonometric functions or square roots.
+    With ``r ~ (1, 0, z)`` and ``v ~ g`` (common scale cancels),
+    vis-viva and ``h^2 = GM a (1-e^2)`` give
+
+        1 - e^2 = Y / X,   X = |g|^2 (1+z^2) ar^2,
+                           Y = |(1,0,z) x g|^2 (2 ar - 1),
+
+    and ``1 + e cos(nu) = ar (1 - e^2)``.  The time weight
+    ``dM/dnu = (1-e^2)^{3/2} / (1 + e cos nu)^2`` is therefore
+    ``sqrt(X/Y) / ar^2``.  The ``nu``-marginal of the weight is 2 pi for every
+    ``e``, so the time weight leaves the eccentricity marginal unchanged.
+    """
+
+    mode: str = "time-uniform"
+    core: float = 0.05
+
+    names = ("g1", "g2", "g3", "lom_szs", "lom_ar")
+
+    def __post_init__(self):
+        if self.mode not in _KEPLER_ORBIT_PRIOR_MODES:
+            raise ValueError(
+                "KeplerOrbitPrior mode must be one of "
+                + ", ".join(_KEPLER_ORBIT_PRIOR_MODES)
+            )
+        if not (math.isfinite(self.core) and self.core > 0.0):
+            raise ValueError("KeplerOrbitPrior core must be finite and positive")
+
+    def log_density(self, values):
+        if self.mode == "true-anomaly":
+            return jnp.zeros_like(jnp.asarray(values["lom_ar"]))
+        g1 = jnp.asarray(values["g1"])
+        g2 = jnp.asarray(values["g2"])
+        g3 = jnp.asarray(values["g3"])
+        zs = jnp.asarray(values["lom_szs"])
+        ar = jnp.asarray(values["lom_ar"])
+        tiny = jnp.finfo(jnp.result_type(g1, ar)).tiny
+        rho2 = 1.0 + zs * zs
+        cz = zs * g1 - g3
+        gam2 = g1 * g1 + g2 * g2 + g3 * g3
+        hc2 = g2 * g2 * rho2 + cz * cz
+        x = gam2 * rho2 * ar * ar
+        # Unbound states are rejected by the adapter support; the clamp only
+        # keeps this factor finite on the discarded branch.
+        y = jnp.maximum(hc2 * (2.0 * ar - 1.0), tiny)
+        log_x = jnp.log(jnp.maximum(x, tiny))
+        log_y = jnp.log(y)
+        two_log_ar = 2.0 * jnp.log(ar)
+        if self.mode == "time-thermal":
+            return 0.5 * (log_x - log_y) - two_log_ar
+        # e^2 + core^2 = ((1+core^2) X - Y) / X
+        core_term = jnp.log(jnp.maximum((1.0 + self.core * self.core) * x - y, tiny))
+        return log_x - 0.5 * (log_y + core_term) - two_log_ar
+
+    def jax_log_density(self, values):
+        return self.log_density(values)
+
+    def metadata(self):
+        return {"kind": "KeplerOrbitPrior", "mode": self.mode, "core": float(self.core)}
+
+
 class KeplerGalacticPhysicalAdapter:
     """Map decoded Kepler light-curve values to Galactic physical values.
 
@@ -2633,6 +2713,7 @@ __all__ = [
     "kepler_natural_mirror",
     "KeplerOrbitState",
     "KeplerGalacticPhysicalAdapter",
+    "KeplerOrbitPrior",
     "OrbitPhysicalAdapterProtocol",
     "circular_gamma_from_ratios",
     "circular_orbit_scale_squared",

@@ -24,7 +24,10 @@ class _GalacticPriorTerm:
 
     hmc_compatible = True
 
-    def __init__(self, provider, *, physical_adapter=None, priority=200, derived_priors=None):
+    def __init__(
+        self, provider, *, physical_adapter=None, priority=200, derived_priors=None,
+        orbit_prior=None,
+    ):
         if provider is None:
             raise TypeError("model.galactic_prior() requires a provider")
         raw_names = getattr(provider, "names", None)
@@ -152,6 +155,18 @@ class _GalacticPriorTerm:
                     "derived_priors names are not physical adapter outputs: "
                     + ", ".join(unknown)
                 )
+        # Joint orbit-phase/eccentricity factor evaluated on the merged values.
+        self.orbit_prior = orbit_prior
+        if orbit_prior is not None:
+            if physical_adapter is None:
+                raise ValueError("orbit_prior requires a physical_adapter")
+            known = set(output_names) | set(getattr(physical_adapter, "required_model_names", ()))
+            missing = [n for n in orbit_prior.names if n not in known]
+            if missing:
+                raise ValueError(
+                    "orbit_prior needs values the adapter does not see: "
+                    + ", ".join(missing)
+                )
 
     def log_density(self, values):
         if self.physical_adapter is None:
@@ -171,6 +186,9 @@ class _GalacticPriorTerm:
             lambda _: self.provider.log_density(merged) + logdet + sum(
                 (prior.jax_log_prob(merged[name]) for name, prior in self.derived_priors.items()),
                 jnp.zeros_like(logdet),
+            ) + (
+                self.orbit_prior.log_density(merged)
+                if self.orbit_prior is not None else jnp.zeros_like(logdet)
             ),
             lambda _: jnp.asarray(-jnp.inf, dtype=logdet.dtype),
             operand=None,
@@ -228,6 +246,10 @@ class _GalacticPriorTerm:
             "physical_adapter": (
                 self.physical_adapter.metadata()
                 if self.physical_adapter is not None else None
+            ),
+            "orbit_prior": (
+                self.orbit_prior.metadata()
+                if self.orbit_prior is not None else None
             ),
         }
 

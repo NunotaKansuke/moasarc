@@ -483,7 +483,8 @@ class BayesModel:
         return fn
 
     def galactic_prior(
-        self, provider, *, physical_adapter=None, priority=200, derived_priors=None
+        self, provider, *, physical_adapter=None, priority=200, derived_priors=None,
+        orbit_prior=None,
     ):
         """Activate the physical/Galactic model route.
 
@@ -499,6 +500,9 @@ class BayesModel:
 
         ``derived_priors`` maps names of decoded physical quantities (adapter
         outputs, e.g. ``"orbital_radi"``) to priors evaluated on them.
+        ``orbit_prior`` (e.g. :class:`KeplerOrbitPrior`) is a joint factor on
+        the decoded orbit, such as a time-uniform phase and uniform
+        eccentricity.
         """
 
         from .galactic import _GalacticPriorTerm
@@ -516,6 +520,7 @@ class BayesModel:
             physical_adapter=physical_adapter,
             priority=priority,
             derived_priors=derived_priors,
+            orbit_prior=orbit_prior,
         )
         self._galactic_prior_term = term
         if physical_adapter is not None:
