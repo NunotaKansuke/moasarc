@@ -7,8 +7,6 @@ import math
 import numpy as np
 import pytest
 
-import jax
-
 import moasarc
 from moasarc.lightcurve import MarginalLightCurveLikelihood
 
@@ -205,11 +203,14 @@ def test_flux_integration_matches_dense_quadrature_of_sampled_version(nodes):
     cv, sv = (float(v) for v in component._flux_grid(component._terms[1], values))
     fi = np.linspace(ci - 10 * si, ci + 10 * si, 161)
     fv = np.linspace(cv - 10 * sv, cv + 10 * sv, 161)
-    grid = np.empty((fi.size, fv.size))
-    for i, a in enumerate(fi):
-        for j, b in enumerate(fv):
-            v = dict(values, Fs_I=a, Fs_V=b)
-            grid[i, j] = float(ref.log_density(v)) + float(relation.log_density(v))
+
+    def sampled_log_density(fs_i, fs_v):
+        point = dict(values, Fs_I=fs_i, Fs_V=fs_v)
+        return ref.log_density(point) + relation.log_density(point)
+
+    # Batch one row at a time to bound memory on the full reference grid.
+    row = jax.jit(jax.vmap(sampled_log_density, in_axes=(None, 0)))
+    grid = np.stack([np.asarray(row(fs_i, fv)) for fs_i in fi])
     top = grid.max()
     total = np.trapz(np.trapz(np.exp(grid - top), fv, axis=1), fi)
     assert integrated == pytest.approx(top + math.log(total), abs=5.0e-3)
