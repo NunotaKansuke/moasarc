@@ -415,6 +415,44 @@ class BayesModel:
         self._parameters.append(_Parameter(name, prior))
         return self
 
+    def binary_lens_priors(
+        self, *, t0, tE=(0.3, 250.0), u0=(-1.0, 1.0), q=(1e-4, 0.1),
+        s=(0.5, 2.0), rho=(1e-4, 0.1),
+    ):
+        """Declare the static 2L1S priors, including radial parallax if enabled.
+
+        Supply physical (lower, upper) bounds, with t0 in the observation time
+        system and tE in days. tE, q and rho are log-uniform. t0, u0 and s
+        are uniform, as is alpha on [-pi, pi]. With parallax enabled, the
+        amplitude is uniform on [0, 2] and the position angle is isotropic.
+        """
+        import math
+        from .priors import LogUniform, Uniform
+
+        lens = self.microlensing
+        if (lens.lens, lens.source, lens.orbital_motion, lens.xallarap) != (
+            "binary", "single", "static", "none"
+        ):
+            raise ValueError("binary_lens_priors requires a static binary lens and single source")
+        priors = {
+            "t0": Uniform(*t0), "tE": LogUniform(*tE), "u0": Uniform(*u0),
+            "alpha": Uniform(-math.pi, math.pi), "q": LogUniform(*q),
+            "s": Uniform(*s), "rho": LogUniform(*rho),
+        }
+        if priors["s"].lower <= 0:
+            raise ValueError("binary separation s must have positive bounds")
+        names = set(priors)
+        if lens.parallax:
+            names.update(("piEN", "piEE"))
+        overlap = names.intersection(self.param_names + list(self._fixed))
+        if overlap:
+            raise ValueError(f"parameters already declared: {', '.join(sorted(overlap))}")
+        for name, prior in priors.items():
+            self.prior(name, prior)
+        if lens.parallax:
+            self.uniform_parallax_amplitude()
+        return self
+
     def uniform_parallax_amplitude(self, lower=0.0, upper=2.0):
         """Declare a uniform amplitude and isotropic direction. The default [0, 2] uses Gaussian latent coordinates."""
         import math
