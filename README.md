@@ -577,45 +577,39 @@ normal users attach photometry through `model.photometry(reference=...)`.
 
 ### Static binary lens with optional parallax
 
-For a finite-source binary lens and a single source, opt in to the common
-physical priors with one call. Pass the time interval in the same units and
-time origin as the event photometry. Choose it independently of the fitted
-peak. The following example uses the full observing window.
+The RMDC static fit below uses fixed photometric errors and profiles the
+linear source and blend fluxes. Its prior bounds are choices for this
+analysis. Times use the same origin as the event photometry.
 
 ```python
+from math import pi
+
 model = moasarc.BayesModel(event=event, microlensing=moasarc.MicrolensModel())
-model.binary_lens_priors(t0=(min(d.time.min() for d in event),
-                             max(d.time.max() for d in event)))
+model.prior("t0", moasarc.Uniform(min(d.time.min() for d in event),
+                                  max(d.time.max() for d in event)))
+model.prior("tE", moasarc.LogUniform(0.3, 250))
+model.prior("u0", moasarc.Uniform(-1, 1))
+model.prior("alpha", moasarc.Uniform(-pi, pi))
+model.prior("s", moasarc.Uniform(0.5, 2))
+model.prior("q", moasarc.LogUniform(1e-4, 0.1))
+model.prior("rho", moasarc.LogUniform(1e-4, 0.1))
 model.likelihood("profile")
 result = model.inference.nuts(initialization="auto", init_param=best_fit)
 ```
 
-| Physical parameter | Prior | Default bounds |
-| --- | --- | --- |
-| `t0` | Uniform | Required observation-time interval |
-| `tE` | Log-uniform | 0.3–250 days |
-| `q` | Log-uniform | 0.0001–0.1 |
-| `rho` | Log-uniform | 0.0001–0.1 |
-| `u0` | Uniform | −1 to 1 |
-| `s` | Uniform | 0.5–2 |
-| `alpha` | Uniform | −π to π radians |
-| Parallax amplitude and angle (when enabled) | Uniform amplitude, isotropic angle | Amplitude 0–2 |
-
-The optional bounds for `tE`, `q`, `rho`, `u0` and `s` are keyword pairs
-in physical units. For parallax, construct `MicrolensModel(parallax=True,
-t_ref=reference_epoch)` with the event sky position and observer information.
-The same prior call then declares both physical parallax components using
-the Gaussian radial coordinates described below. Use individual `prior`
-declarations for other prior families or the existing
-`uniform_parallax_amplitude` method for a different amplitude interval.
+For a parallax fit, use `MicrolensModel(parallax=True, t_ref=reference_epoch)`
+with the event sky position and observer information. Call
+`model.uniform_parallax_amplitude()` before attaching the likelihood to
+declare a uniform amplitude on [0, 2] and an isotropic direction.
 
 Use the candidate fit as the starting point for NUTS or Fisher–Laplace.
 Gaussian SVI can start from that Fisher–Laplace result. All three use the
 declared physical priors. For static fits with symmetric bounds the
 reflection `(u0, alpha) → (−u0, −alpha)` gives an equivalent light curve.
 For parallax fits, initialize plausible branches separately and inspect their
-diagnostics. The number of chains started on each branch does not measure its
-posterior probability.
+diagnostics. Report divergences and parameter-specific effective sample
+sizes within each branch. Estimating relative branch probabilities requires
+additional information beyond the number of chains started on each branch.
 
 The RMDC26-319738 static benchmark used this log-uniform `rho` prior.
 The RMDC26-321529 parallax benchmark used a linear-uniform `rho`; its

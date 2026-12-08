@@ -461,36 +461,3 @@ def test_gaussian_radial_prior_origin_tail_and_physical_jacobian():
             np.testing.assert_allclose(value, direct.log_density(direct.encode(values)) + jac)
     with pytest.raises(ValueError, match="below"):
         target.encode({"piEN": 2., "piEE": 0.})
-
-
-@pytest.mark.parametrize("parallax", [False, True])
-def test_binary_lens_priors_match_physical_declarations(parallax):
-    lens = moasarc.MicrolensModel(parallax=parallax, t_ref=10. if parallax else None)
-    model = moasarc.BayesModel(microlensing=lens)
-    reference = moasarc.BayesModel(microlensing=lens)
-    model.binary_lens_priors(t0=(8, 12), q=(1e-5, .3))
-    for name, prior in {
-        "t0": moasarc.Uniform(8, 12), "tE": moasarc.LogUniform(.3, 250),
-        "u0": moasarc.Uniform(-1, 1), "alpha": moasarc.Uniform(-np.pi, np.pi),
-        "q": moasarc.LogUniform(1e-5, .3), "s": moasarc.Uniform(.5, 2),
-        "rho": moasarc.LogUniform(.0001, .1),
-    }.items():
-        reference.prior(name, prior)
-    if parallax:
-        reference.uniform_parallax_amplitude()
-    actual, expected = model.compile(), reference.compile()
-    assert model.param_names == reference.param_names
-    assert actual.coordinate_names == expected.coordinate_names
-    assert ("z_piEN" in actual.coordinate_names) == parallax
-    point = actual.initial_position + .4
-    for name, value in expected.decode(point).items():
-        assert float(actual.decode(point)[name]) == pytest.approx(float(value))
-    assert float(actual.log_density(point)) == pytest.approx(float(expected.log_density(point)))
-
-
-def test_binary_lens_priors_conflict_leaves_declarations_intact():
-    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel(parallax=True, t_ref=10))
-    model.fixed("piEE", .1)
-    with pytest.raises(ValueError, match="piEE"):
-        model.binary_lens_priors(t0=(8, 12))
-    assert model.param_names == []
