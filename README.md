@@ -26,50 +26,16 @@ The separate two-engine example requires access to autodiff-vbm as well.
 Enable JAX float64 before constructing a photometric model.
 [LCBININT build instructions](https://github.com/NunotaKansuke/lcbinint/blob/4fa626d36f56934d55469b559eb779b937489a67/README.md#developer-install)
 
-## Fit a static or parallax solution
+## Analysis notebooks
 
-The [binary photometry example](examples/binary_photometry.py) uses fixed
-measurement errors and fits the linear source and blend fluxes at each trial
-lens geometry. It declares every prior, including log-uniform timescale, mass
-ratio and source radius. The bounds are choices for this example.
+Install Jupyter in the environment above and open the notebooks from the
+`examples` directory. The examples run each solution with two sequential
+chains, 500 warmup iterations and 500 retained draws per chain.
 
-From the repository root, with a three-column file of time (days), flux and
-one-sigma flux error, and a physical starting solution:
-
-```python
-import jax
-import numpy as np
-import moasarc as m
-from examples.binary_photometry import fit
-
-jax.config.update("jax_enable_x64", True)
-t, flux, error = np.loadtxt("photometry.txt", unpack=True)
-event = m.Event().add(m.LightCurveData(t, flux, error, name="I"))
-candidate = dict(t0=9481.6, u0=0.53, tE=17.8, alpha=0.3,
-                 s=1.2, q=0.005, rho=0.001)
-result = fit(event, candidate)
-samples = result.samples
-print(result.divergences, result.diagnostics["cadence"])
-```
-
-For parallax, supply the event sky coordinates, observer and reference epoch.
-A Roman spacecraft table contains full JD, geocentric RA and Dec in degrees,
-and geocentric distance in AU. For photometry in JD − 2450000, use the same
-offset for the candidate epoch and reference epoch. For a single spacecraft,
-the default trajectory parameters refer to that observer.
-
-```python
-roman = m.Site("space", np.loadtxt("roman_ephemeris.txt"))
-event = m.Event(sky=m.SkyCoord(ra_deg, dec_deg))
-event.add(m.LightCurveData(t, flux, error, name="F146", site=roman))
-result = fit(event, dict(candidate, piEN=0.03, piEE=0.16), t_ref=candidate["t0"])
-```
-
-The example samples both parallax components with a uniform amplitude on
-[0, 2] and isotropic angle. Start other plausible solutions separately.
-NUTS selects interpolation nodes for supported light curves and corrects
-proposals against all observations. Inspect the correction acceptance,
-divergences, and parameter-specific effective sample sizes for each solution.
+| Notebook | Inputs | Outputs |
+| --- | --- | --- |
+| [Static lens and Roman parallax](examples/binary_photometry.ipynb) | Generates synthetic photometry and a spacecraft ephemeris | Lens and parallax posteriors, ESS, R-hat and divergences |
+| [Roman photometry with GAPMOE](examples/galactic_photometry.ipynb) | Calibrated two-band photometry, ephemeris, sightline histogram and CMD table | Joint source, lens mass and distance posteriors |
 
 ## Roman example in physical parameters
 

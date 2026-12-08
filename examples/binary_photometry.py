@@ -4,7 +4,7 @@ from math import pi
 import moasarc as m
 
 
-def fit(event, candidate, *, t_ref=None, warmup=500, draws=1000, seed=0):
+def fit(event, candidate, *, t_ref=None, warmup=500, draws=500, chains=2, seed=0):
     """Use event times and t0 in the same units (days) and reference frame."""
     lens = m.MicrolensModel(parallax=t_ref is not None, t_ref=t_ref)
     model = m.BayesModel(event=event, microlensing=lens, engine="lcbinint")
@@ -20,5 +20,5 @@ def fit(event, candidate, *, t_ref=None, warmup=500, draws=1000, seed=0):
         model.uniform_parallax_amplitude(upper=2)
     model.likelihood("profile")
     return model.inference.nuts(init_param=candidate, num_warmup=warmup,
-                                num_samples=draws, num_chains=1, seed=seed,
+                                num_samples=draws, num_chains=chains, seed=seed,
                                 potential_evaluation="inline")
