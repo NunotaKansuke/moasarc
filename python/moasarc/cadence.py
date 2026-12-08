@@ -182,6 +182,83 @@ class _Band:
         return -0.5 * (jnp.sum(residual**2) + self.log_norm) - self.n * jnp.log(scale)
 
 
+def auto_cadence(target, positions, covariance, seed):
+    """Freeze one proposal shared by the chains in this attempt."""
+    model = target.model
+    lc = getattr(model, "_pending_light_curve", None)
+    if not isinstance(lc, LightCurveLikelihood) or target.term_labels.count("light_curve_likelihood") != 1:
+        return None, {"mode": "full", "reason": "no supported photometric term"}
+    observations = {d.name: len(d) for d in lc.data}
+    report = {"mode": "full", "observations": observations}
+    if max(observations.values(), default=0) <= 8:
+        return None, {**report, "nodes": observations, "reason": "too few epochs"}
+    pilots = [dict(target.decode(z)) for z in positions]
+    if covariance is not None:
+        rng = np.random.default_rng(seed)
+        scale = np.asarray(covariance)
+        lower = np.linalg.cholesky(scale) if scale.ndim == 2 else np.diag(np.sqrt(scale))
+        for direction in rng.standard_normal((2, target.dimension)):
+            z = positions[0] + lower @ direction
+            if np.isfinite(float(target.log_density(z))):
+                pilots.append(dict(target.decode(z)))
+    # Budget the norm of the pilot flux residual in photometric sigma.
+    # This controls proposal accuracy; the MH step still uses the full target.
+    tolerance = min(0.01, 0.25 / np.sqrt(sum(observations.values())))
+    report["tolerance_sigma"] = float(tolerance)
+    try:
+        cadence = model.prepare_cadence(pilots, target=target, tolerance=tolerance)
+    except (ValueError, FloatingPointError, NotImplementedError) as exc:
+        return None, {**report, "reason": f"unavailable interpolation: {exc}"}
+    nodes = {b.name: len(b.nodes) for b in cadence.bands}
+    report["nodes"] = nodes
+    # Leave sparse events on the full target when less than 10% can be saved.
+    if sum(nodes.values()) >= .9 * sum(observations.values()):
+        return None, {**report, "reason": "little compression"}
+    for point in positions:
+        value, gradient = cadence.value_and_grad(point)
+        if not np.isfinite(value) or not np.isfinite(gradient).all():
+            return None, {**report, "reason": "nonfinite proposal at chain start"}
+    return cadence, {**report, "mode": "interpolated"}
+
+
+def corrected_nuts(kernel_class, exact_log_density):
+    """Wrap a reversible proposal transition in a full-density MH correction."""
+    from collections import namedtuple
+    from numpyro.infer.hmc import HMCState
+
+    state_type = namedtuple("CorrectedHMCState", (*HMCState._fields, "exact_logp",
+                                                  "correction_prob", "correction_accepted"))
+
+    class CorrectedNUTS(kernel_class):
+        def init(self, *args, **kwargs):
+            state = super().init(*args, **kwargs)
+            evaluate = exact_log_density if state.z.ndim == 1 else jax.vmap(exact_log_density)
+            exact = evaluate(state.z)
+            return state_type(*state, exact, jnp.ones_like(exact), jnp.ones_like(exact, dtype=bool))
+
+        def sample(self, state, model_args, model_kwargs):
+            previous = HMCState(*(getattr(state, name) for name in HMCState._fields))
+            proposal = super().sample(previous, model_args, model_kwargs)
+
+            def correct(old, new, current):
+                key, next_key = jax.random.split(new.rng_key)
+                moved = jnp.any(new.z != old.z)
+                candidate = jax.lax.cond(moved, exact_log_density, lambda _: current, new.z)
+                ratio = (candidate - current) + (new.potential_energy - old.potential_energy)
+                prob = jnp.where(jnp.isfinite(candidate), jnp.exp(jnp.minimum(0., ratio)), 0.)
+                accept = jax.random.bernoulli(key, prob)
+                kept = new._replace(z=jnp.where(accept, new.z, old.z),
+                                    z_grad=jnp.where(accept, new.z_grad, old.z_grad),
+                                    potential_energy=jnp.where(accept, new.potential_energy, old.potential_energy),
+                                    rng_key=next_key)
+                return state_type(*kept, jnp.where(accept, candidate, current), prob, accept)
+
+            apply = correct if previous.z.ndim == 1 else jax.vmap(correct)
+            return apply(previous, proposal, state.exact_logp)
+
+    return CorrectedNUTS
+
+
 @dataclass(frozen=True)
 class FarFieldProposal:
     """Blend binary and point-lens magnification at the proposal nodes."""

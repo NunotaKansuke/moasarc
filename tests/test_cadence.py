@@ -217,3 +217,63 @@ def test_shared_nodes_use_full_engine_pilots_and_correct_to_same_target():
     assert len(cadence.groups[0]["nodes"]) < 2 * times.size
     result = cadence.sample(warmup=3, draws=4, seed=17, max_tree_depth=2)
     np.testing.assert_allclose(result["exact_logp"], [target.log_density(p) for p in result["position"]])
+
+
+@pytest.mark.parametrize("method", ["sequential", "vectorized"])
+def test_corrected_numpyro_keeps_full_density_after_rejection(method):
+    from numpyro.infer import MCMC, NUTS
+    from moasarc.cadence import corrected_nuts
+
+    exact = lambda z: -20 * jnp.sum(z**2)
+    kernel = corrected_nuts(NUTS, exact)(
+        potential_fn=lambda z: .5 * jnp.sum(z**2), max_tree_depth=3,
+        step_size=.6, adapt_step_size=False, adapt_mass_matrix=False,
+    )
+    sampler = MCMC(kernel, num_warmup=0, num_samples=120, num_chains=2,
+                   chain_method=method, progress_bar=False)
+    sampler.run(jax.random.PRNGKey(17), init_params=jnp.zeros((2, 1)),
+                extra_fields=("exact_logp", "correction_accepted", "potential_energy"))
+    z = np.asarray(sampler.get_samples(group_by_chain=True))[:, :, 0]
+    fields = sampler.get_extra_fields(group_by_chain=True)
+    assert np.any(~fields["correction_accepted"]) and np.any(np.diff(z, axis=1))
+    np.testing.assert_allclose(fields["exact_logp"], -20 * z**2, atol=1e-10)
+    np.testing.assert_allclose(fields["potential_energy"], .5 * z**2, atol=1e-10)
+
+
+def test_default_nuts_selects_nodes_and_off_keeps_full_target():
+    import moasarc as m
+
+    t = np.linspace(.1, .2, 128)
+    data = LightCurveData(t, 2+t, np.ones_like(t)*.1, name="I")
+    model = m.BayesModel(event=m.Event().add(data), engine="lcbinint", microlensing=m.MicrolensModel())
+    model.prior("t0", m.Normal(0., .01))
+    for name, value in dict(tE=1., u0=.6, q=.1, s=1.2, alpha=.3, rho=.005).items():
+        model.fixed(name, value)
+    model.likelihood("profile")
+    options = dict(num_warmup=5, num_samples=5, num_chains=1, max_retries=0,
+                   max_tree_depth=2, progress_bar=False)
+    result = model.inference.nuts(**options)
+    info = result.diagnostics["cadence"]
+    assert info["mode"] == "interpolated" and info["nodes"]["I"] < len(t)
+    target = result.attempts[-1].target
+    expected = [target.log_density(z) for z in result.sampler_positions[0]]
+    np.testing.assert_allclose(result.extra_fields["exact_logp"][0], expected)
+    full = model.inference.nuts(**options, cadence="off")
+    assert full.diagnostics["cadence"]["mode"] == "full"
+
+
+def test_sparse_observations_report_full_target_fallback():
+    import moasarc as m
+    from moasarc.cadence import auto_cadence
+
+    time = np.arange(12, dtype=float)
+    data = LightCurveData(time, np.ones(12), np.ones(12), name="I")
+    model = m.BayesModel(event=m.Event().add(data), engine="lcbinint", microlensing=m.MicrolensModel())
+    model.prior("t0", m.Normal(0., .01))
+    for name, value in dict(tE=1., u0=.6, q=.1, s=1.2, alpha=.3, rho=.005).items():
+        model.fixed(name, value)
+    model.likelihood("profile")
+    target = model.compile()
+    proposal, report = auto_cadence(target, target.initial_position[None, :], None, 0)
+    assert proposal is None and report["reason"] == "little compression"
+    assert report["observations"] == report["nodes"] == {"I": 12}

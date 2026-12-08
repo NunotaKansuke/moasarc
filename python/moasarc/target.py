@@ -454,7 +454,7 @@ class CompiledTarget:
 
         return log_density
 
-    def _build_callback_potential(self):
+    def _build_callback_potential(self, value_and_grad=None):
         """Build a reverse-mode potential with a fixed JAX callback boundary.
 
         ``self.value_and_grad`` is already a compiled target. Calling it
@@ -479,7 +479,7 @@ class CompiledTarget:
         )
 
         def evaluate(position):
-            evaluator = target._callback_value_and_grad
+            evaluator = value_and_grad if value_and_grad is not None else target._callback_value_and_grad
             if evaluator is None:
                 evaluator = target.value_and_grad
             value, gradient = evaluator(

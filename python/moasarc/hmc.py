@@ -584,8 +584,11 @@ class NUTSConfig:
     multi_step_slow_terms: tuple = ("light_curve_likelihood",)
     precondition: bool = False
     initialization: str = "auto"
+    cadence: str = "auto"
 
     def __post_init__(self):
+        if self.cadence not in {"auto", "off"}:
+            raise ValueError("cadence must be auto or off")
         if self.initialization not in {"auto", "local", "manual"}:
             raise ValueError("initialization must be auto, local or manual")
         for name in ("num_warmup", "num_samples", "num_chains"):
@@ -831,13 +834,14 @@ class _IterationLogger:
                     else f"{name}=[array{value.shape}]"
                 )
             depth = int(round(np.log2(steps + 1)))
+            potential = -state.exact_logp if hasattr(state, "exact_logp") else state.potential_energy
             self._write(
                 f"it={iteration} steps={steps} depth={depth} "
                 f"sat={int(saturated)} div={int(diverging)} "
                 f"eps={float(state.adapt_state.step_size):.4e} "
                 f"accept={float(state.accept_prob):.3f} "
                 f"mean_accept={float(state.mean_accept_prob):.3f} "
-                f"U={float(state.potential_energy):.6f} | " + " ".join(values)
+                f"U={float(potential):.6f} | " + " ".join(values)
             )
         if len(self.window) >= self.SUMMARY_EVERY:
             saturated_fraction = np.mean([item[0] for item in self.window])
@@ -1126,9 +1130,6 @@ class NUTS:
                     f"gradient={check.gradient}"
                 )
         check_position = check_positions[0]
-        prepare_callback = getattr(target, "prepare_callback_evaluator", None)
-        if callable(prepare_callback):
-            prepare_callback(check_position)
         initial_metric = None
         if self.config.fisher_metric is not None:
             estimate = estimate_fisher_covariance(
@@ -1168,11 +1169,24 @@ class NUTS:
                     f"{inverse_mass_matrix.shape} != "
                     f"({target.dimension}, {target.dimension})"
                 )
-        potential_fn = (
-            target.callback_potential_fn
-            if self.config.potential_evaluation == "callback"
-            else target.potential_fn
-        )
+        cadence = None
+        cadence_report = {"mode": "full", "reason": "disabled"}
+        if self.config.cadence == "auto" and self.config.multi_step is None:
+            from .cadence import auto_cadence
+            cadence, cadence_report = auto_cadence(target, check_positions, inverse_mass_matrix, seed)
+        elif self.config.multi_step is not None:
+            cadence_report["reason"] = "multi-step integrator"
+        if cadence is None:
+            potential_fn = target.potential_fn
+            if self.config.potential_evaluation == "callback":
+                target.prepare_callback_evaluator(check_position)
+                potential_fn = target.callback_potential_fn
+        elif self.config.potential_evaluation == "callback":
+            evaluator = cadence.value_and_grad.lower(check_position).compile()
+            potential_fn = target._build_callback_potential(evaluator)
+        else:
+            def potential_fn(z):
+                return -cadence.log_density(z)
         preconditioner = None
         kernel_inverse_mass = inverse_mass_matrix
         if self.config.precondition:
@@ -1189,9 +1203,17 @@ class NUTS:
             initial = preconditioner.to_w(initial)
             kernel_inverse_mass = None  # identity in the preconditioned chart
         kernel_class = NumPyroNUTS
+        extra_fields = ("diverging", "num_steps", "accept_prob")
+        if cadence is not None:
+            from .cadence import corrected_nuts
+            exact = target.log_density
+            if preconditioner is not None:
+                exact = preconditioner.potential(exact)
+            kernel_class = corrected_nuts(kernel_class, exact)
+            extra_fields += ("exact_logp", "correction_prob", "correction_accepted")
         if self.config.iteration_log_path is not None:
             kernel_class = _logging_nuts(
-                NumPyroNUTS,
+                kernel_class,
                 _IterationLogger(
                     self.config.iteration_log_path,
                     target,
@@ -1220,7 +1242,7 @@ class NUTS:
         with _progress_log(self.config.progress_log_path):
             print(
                 f"[moasarc] role={role} chains={chains} warmup={warmup} "
-                f"samples={samples} seed={seed}",
+                f"samples={samples} seed={seed} cadence={cadence_report}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1248,7 +1270,7 @@ class NUTS:
                 mcmc.run(
                     jax.random.PRNGKey(int(seed)),
                     init_params=initial,
-                    extra_fields=("diverging", "num_steps", "accept_prob"),
+                    extra_fields=extra_fields,
                 )
         positions = np.asarray(mcmc.get_samples(group_by_chain=True))
         if preconditioner is not None:
@@ -1278,6 +1300,10 @@ class NUTS:
         if plan is not None:
             adaptation["multi_step_plan"] = plan.metadata()
         diagnostics = _diagnostics(physical, extra)
+        if cadence is not None:
+            cadence_report["correction_acceptance"] = float(np.mean(extra["correction_accepted"]))
+            cadence_report["mean_correction_probability"] = float(np.mean(extra["correction_prob"]))
+        diagnostics["cadence"] = cadence_report
         diagnostics["potential_evaluation"] = self.config.potential_evaluation
         diagnostics["max_depth_fraction"] = float(np.mean(
             extra["num_steps"] >= 2 ** self.config.max_tree_depth - 1
