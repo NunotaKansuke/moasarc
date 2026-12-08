@@ -167,19 +167,40 @@ the user normally supplies the nonlinear microlensing parameters through
 
 ### Full-rank SVI and event-specific cadence
 
-The Roman RMDC26 full-rank Gaussian fit is available on the model's compiled
-sampler coordinates. The fit uses the full log density and its first gradient.
-The reported ELBO improvement compares the fitted Gaussian with the initial
-Gaussian on fresh paired batches. Physical samples come from decoding draws
-through the same target.
+MOASARC builds the posterior once, including the physical priors, coordinate
+Jacobians and observing geometry. Each inference entry point uses that target:
+
+| Entry point | Implementation | Result |
+| --- | --- | --- |
+| `model.inference.nuts(init_param=best_fit)` | MOASARC initialization and NumPyro NUTS | Posterior chains for event analysis |
+| `model.inference.fisher_laplace(initial_values=best_fit)` | MOASARC Gauss–Newton curvature at the local posterior mode | Local Gaussian approximation for fixed-error Gaussian residuals |
+| `model.inference.svi(init=laplace)` | NumPyro full-rank Gaussian (`AutoMultivariateNormal`) | Variational approximation in the same sampler coordinates |
+
+NUTS can start directly from a physical solution. For a quick local approximation
+with fixed errors and profiled or sampled linear fluxes, use:
 
 ```python
-target = model.compile()
+laplace = model.inference.fisher_laplace(initial_values=best_fit)
+guide = model.inference.svi(init=laplace, seed=12)
+```
+
+Fisher–Laplace combines the standardized residual Jacobian with the curvature
+of the remaining log density. Its `relative_width_change` diagnostic compares
+marginal widths after halving the finite-difference step. SVI starts at the
+Fisher mode with the full Fisher covariance by fitting in whitened coordinates.
+Its `elbo_improvement` diagnostic compares the final and initial Gaussians on
+fresh paired draws. Both results expose decoded physical draws in `samples`
+and sampler-coordinate `covariance`.
+
+With sampled errors or a marginalized likelihood, the full posterior's observed
+Hessian can supply the initial covariance for SVI:
+
+```python
+target = model.compile(initial_values=best_fit)
 mode = model.inference.optimize(target=target)
 metric = moasarc.estimate_fisher_covariance(target, position=mode.sampler_position)
 guide = model.inference.svi(target=target, initial_position=mode,
                             initial_covariance=metric, seed=12)
-posterior = model.inference.nuts(target=target, init=guide)
 ```
 
 For Gaussian photometry, the guide can also initialize a corrected cadence

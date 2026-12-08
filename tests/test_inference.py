@@ -87,6 +87,49 @@ def test_least_squares_rejects_scalar_only_likelihood():
         model.inference.least_squares()
 
 
+def test_fisher_laplace_linear_residuals_and_svi_target():
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("x", moasarc.Normal(0, 1))
+    model.add_engine(_ResidualLikelihood())
+    result = model.inference.fisher_laplace(initial_values={"x": -2}, num_draws=64, seed=3)
+    assert isinstance(result, moasarc.FisherLaplaceResult)
+    assert result.mode.values["x"] == pytest.approx(1.5)
+    assert result.covariance[0, 0] == pytest.approx(1 / 6)
+    assert result.samples["x"].shape == (64,)
+    assert result.diagnostics["backend"] == "moasarc"
+    assert result.diagnostics["curvature"] == "gauss_newton_with_prior"
+    assert result.diagnostics["relative_width_change"] < 1e-8
+    guide = model.inference.svi(init=result, num_steps=2, num_draws=8)
+    assert guide.target is result.target
+    assert guide.diagnostics["backend"] == "numpyro"
+    assert guide.diagnostics["guide"] == "AutoMultivariateNormal"
+    with pytest.raises(ValueError, match="different BayesModel"):
+        _gaussian_model().inference.svi(init=result)
+
+
+def test_native_svi_uses_driver_gradient(monkeypatch):
+    from moasarc.native import NativeTarget
+
+    target = NativeTarget(None, ("x",))
+    def request(op, position, count):
+        x, = np.asarray(position)
+        if op == "X":
+            return np.array([x])
+        assert op == "G" and count == 2
+        return np.array([-0.5 * (x - 2)**2, 2 - x])
+
+    monkeypatch.setattr(target, "_request", request)
+    result = target.svi(seed=17, num_draws=8)
+    assert result.mean[0] == pytest.approx(2, abs=0.15)
+    assert result.diagnostics["backend"] == "numpyro"
+    np.testing.assert_allclose(result.samples["x"], result.sampler_positions[:, 0])
+
+
+def test_fisher_laplace_rejects_scalar_only_likelihood():
+    with pytest.raises(TypeError, match="fisher_laplace.*jax_residuals"):
+        _gaussian_model().inference.fisher_laplace()
+
+
 def test_pathfinder_recovers_gaussian_location_and_scale():
     model = _gaussian_model()
     result = model.inference.pathfinder(

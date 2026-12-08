@@ -100,8 +100,29 @@ class NativeTarget:
         """Fit the shared full-rank guide, starting in the native whitening chart."""
         from .variational import SVIConfig, _fit_gaussian
 
-        return _fit_gaussian(self, np.zeros(self.dimension), np.eye(self.dimension),
-                             SVIConfig(**options))
+        import jax
+
+        # The driver supplies exact first derivatives over its request pipe.
+        # Keep a single serial host evaluation per NumPyro gradient call.
+        def evaluate(point):
+            shapes = (jax.ShapeDtypeStruct((), point.dtype),
+                      jax.ShapeDtypeStruct(point.shape, point.dtype))
+
+            def request(p):
+                value, grad = self.value_and_grad(p)
+                return np.asarray(value, dtype=p.dtype), np.asarray(grad, dtype=p.dtype)
+
+            return jax.pure_callback(request, shapes, point, vmap_method="sequential")
+
+        @jax.custom_vjp
+        def log_density(point):
+            return evaluate(point)[0]
+
+        log_density.defvjp(evaluate, lambda grad, cotangent: (cotangent * grad,))
+        return _fit_gaussian(
+            self, np.zeros(self.dimension), np.eye(self.dimension), SVIConfig(**options),
+            jax_log_density=log_density,
+        )
 
 
 @contextmanager

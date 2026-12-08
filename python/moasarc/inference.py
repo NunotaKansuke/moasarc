@@ -165,6 +165,18 @@ class OptimizeConfig:
 
 
 @dataclass
+class FisherLaplaceResult:
+    """Local Gaussian in sampler coordinates and its decoded physical draws."""
+
+    target: CompiledTarget = field(repr=False)
+    mode: OptimizationResult
+    covariance: np.ndarray
+    sampler_positions: np.ndarray
+    samples: dict[str, np.ndarray]
+    diagnostics: dict
+
+
+@dataclass
 class OptimizationResult:
     """Posterior mode estimate and its sampler-coordinate provenance."""
 
@@ -577,7 +589,7 @@ def _run_optimizer(
     )
 
 
-def _residual_functions(target):
+def _residual_functions(target, operation="least_squares"):
     import jax
     import jax.numpy as jnp
 
@@ -585,7 +597,7 @@ def _residual_functions(target):
     included = []
     ignored = []
     unsupported_likelihood = []
-    for term in sorted(target.model._terms, key=lambda item: item.priority):
+    for term in target._component_terms:
         component = getattr(term, "component", None)
         method = None
         if component is not None:
@@ -603,7 +615,7 @@ def _residual_functions(target):
                 sampled_noise = sorted(noise_names & set(target.physical_names))
                 if sampled_noise:
                     raise ValueError(
-                        "least_squares cannot optimize sampled error scales because "
+                        f"{operation} requires fixed error scales because "
                         "chi-square alone is reduced by inflating them; fix these "
                         "parameters first: "
                         + ", ".join(sampled_noise)
@@ -620,17 +632,17 @@ def _residual_functions(target):
                 unsupported_likelihood.append(label)
     if unsupported_likelihood:
         raise TypeError(
-            "least_squares requires likelihood components exposing "
+            f"{operation} requires likelihood components exposing "
             "jax_residuals(values); unsupported term(s): "
             + ", ".join(unsupported_likelihood)
         )
     if not providers:
         raise TypeError(
-            "least_squares requires at least one likelihood component exposing "
+            f"{operation} requires at least one likelihood component exposing "
             "jax_residuals(values)"
         )
 
-    guards = tuple(target.model._guards)
+    guards = target._guards
 
     def residuals(position):
         values = target.decode(position)
@@ -1229,11 +1241,81 @@ class Inference:
             diagnostics=diagnostics,
         )
 
+    def fisher_laplace(
+        self, *, target=None, initial_values=None, parameterization="auto",
+        conditional_parallax=None, jit=True, num_draws=1000, seed=0,
+    ):
+        """Approximate a fixed-error Gaussian residual likelihood at a local mode.
+
+        Residual providers must represent -0.5 * sum(r**2) up to a constant.
+        Use J.T @ J for those terms and the exact curvature of the remaining
+        log density (including priors and chart Jacobians). The covariance is
+        in sampler coordinates, while samples are in physical coordinates.
+        """
+        import jax
+        from ._initial_geometry import prepare_geometry
+
+        if isinstance(num_draws, bool) or not isinstance(num_draws, (int, np.integer)) or num_draws < 1:
+            raise ValueError("num_draws must be a positive integer")
+        rng = np.random.default_rng(seed)
+        self._enable_x64(True)
+        target = self._resolve_target(
+            target, initial_values=initial_values, parameterization=parameterization,
+            conditional_parallax=conditional_parallax, jit=jit,
+        )
+        residuals, _, included, remaining = _residual_functions(target, "fisher_laplace")
+        if set(included).intersection(remaining):
+            raise ValueError("residual and non-residual terms must have distinct labels")
+        center, scale, _ = prepare_geometry(target, target.initial_position)
+        if scale is None:
+            scale = np.eye(target.dimension)
+        mode = _run_optimizer(
+            target, center, OptimizeConfig(maxiter=250, maxls=40, ftol=1e-14, gtol=1e-5),
+            initial_covariance=scale, reference_position=center,
+        )
+        gradient_norm = np.linalg.norm(np.linalg.cholesky(scale).T @ mode.gradient, ord=np.inf)
+        if not mode.success or gradient_norm > 0.03:
+            raise RuntimeError(f"Fisher-Laplace mode fit failed: {mode.message}, scaled gradient {gradient_norm:g}")
+        position = mode.sampler_position
+        remaining_potential = target.build_group_potential(lambda label: label not in included)
+        other_curvature = np.asarray(jax.hessian(remaining_potential)(position))
+
+        # Central differences also work for engines providing reverse-mode AD only.
+        def covariance_at_step(fraction):
+            steps = fraction * np.sqrt(np.diag(scale))
+            columns = []
+            for step, delta in zip(steps, np.diag(steps)):
+                plus = np.asarray(residuals(position + delta))
+                minus = np.asarray(residuals(position - delta))
+                columns.append((plus - minus) / (2 * step))
+            jacobian = np.column_stack(columns)
+            information = jacobian.T @ jacobian + other_curvature
+            if not np.isfinite(information).all():
+                raise ValueError("nonfinite Fisher-Laplace information at the fitted mode")
+            lower = np.linalg.cholesky((information + information.T) / 2)
+            inverse = np.linalg.solve(lower, np.eye(target.dimension))
+            return inverse.T @ inverse
+
+        coarse = covariance_at_step(0.005)
+        covariance = covariance_at_step(0.0025)
+        width_change = np.max(np.abs(np.sqrt(np.diag(coarse) / np.diag(covariance)) - 1))
+        draws = position + rng.normal(size=(num_draws, target.dimension)) @ np.linalg.cholesky(covariance).T
+        return FisherLaplaceResult(
+            target, mode, covariance, draws, target.decode_samples(draws),
+            {
+                "backend": "moasarc",
+                "curvature": "gauss_newton_with_prior",
+                "scaled_gradient_norm": float(gradient_norm),
+                "relative_width_change": float(width_change),
+            },
+        )
+
     def svi(
         self,
         config: SVIConfig | None = None,
         *,
         target: CompiledTarget | None = None,
+        init: FisherLaplaceResult | None = None,
         initial_position=None,
         initial_covariance=None,
         initial_values=None,
@@ -1242,10 +1324,11 @@ class Inference:
         jit=True,
         **options,
     ):
-        """Fit a full-rank Gaussian to the compiled sampler density.
+        """Fit NumPyro's AutoMultivariateNormal to the compiled sampler density.
 
-        Seed with an optimization result or a sampler-coordinate position and
-        covariance. The fit uses only first derivatives of the full target.
+        Pass a FisherLaplaceResult as init to reuse its target, local mode,
+        and positive-definite covariance. An explicit sampler-coordinate
+        position and covariance are also supported.
         """
         if config is not None and options:
             raise TypeError("provide SVIConfig or keyword options, not both")
@@ -1253,6 +1336,12 @@ class Inference:
         if not isinstance(config, SVIConfig):
             raise TypeError("config must be SVIConfig")
         self._enable_x64(config.x64)
+        if init is not None:
+            if not isinstance(init, FisherLaplaceResult):
+                raise TypeError("SVI init must be a FisherLaplaceResult")
+            if initial_position is not None or initial_covariance is not None:
+                raise TypeError("init already supplies the initial position and covariance")
+            initial_position = init.mode
         target = self._target_from_start(target, initial_position)
         target = self._resolve_target(
             target,
@@ -1264,13 +1353,14 @@ class Inference:
         if target.dimension == 0:
             raise ValueError("SVI requires at least one sampled coordinate")
         center, _ = self._sampler_center(target, initial_position)
-        covariance = (
-            np.eye(target.dimension)
-            if initial_covariance is None
-            else _coerce_initial_covariance(
+        if init is not None:
+            covariance = init.covariance
+        elif initial_covariance is None:
+            covariance = np.eye(target.dimension)
+        else:
+            covariance = _coerce_initial_covariance(
                 initial_covariance, target.dimension, config, target.coordinate_names
             )
-        )
         return _fit_gaussian(target, center, covariance, config)
 
     def nuts(
@@ -1385,6 +1475,7 @@ class Inference:
 
 __all__ = [
     "Inference",
+    "FisherLaplaceResult",
     "LeastSquaresConfig",
     "LeastSquaresResult",
     "OptimizationResult",

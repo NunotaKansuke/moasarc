@@ -19,6 +19,7 @@ from .hmc import (
 )
 from .inference import (
     Inference,
+    FisherLaplaceResult,
     LeastSquaresConfig,
     LeastSquaresResult,
     OptimizationResult,
@@ -114,6 +115,7 @@ __all__ = [
     "Flat",
     "AffinePreconditioner",
     "FisherCovariance",
+    "FisherLaplaceResult",
     "FarFieldProposal",
     "FisherMetricConfig",
     "HalfCauchy",

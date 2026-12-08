@@ -189,7 +189,8 @@ class CompiledTarget:
         # likelihood) the decoded physical initial values before they suggest
         # dependent values such as source/blend fluxes. Explicit values for a
         # dependent parameter still win over the suggestion below.
-        for term in sorted(model._terms, key=lambda item: item.priority):
+        self._component_terms = tuple(sorted(model._terms, key=lambda item: item.priority))
+        for term in self._component_terms:
             method = getattr(
                 getattr(term, "component", None), "suggest_initial_values", None
             )
@@ -317,7 +318,7 @@ class CompiledTarget:
                 )
         self._terms = tuple(
             (int(term.priority), getattr(term, "label", type(term).__name__), _term_callable(term))
-            for term in sorted(model._terms, key=lambda item: item.priority)
+            for term in self._component_terms
             # In the Gaussian chart this joint prior and its Jacobian form
             # one standard-normal base density, also for split potentials.
             if not (self.parameterization.config.parallax == "gaussian_radial"

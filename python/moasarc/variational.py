@@ -10,7 +10,6 @@ class VariationalTarget(Protocol):
     dimension: int
     coordinate_names: tuple[str, ...]
 
-    def value_and_grad(self, position): ...
     def log_density(self, position): ...
     def decode_samples(self, positions): ...
 
@@ -70,97 +69,88 @@ class SVIResult:
         return positions[0] if num_chains == 1 else positions
 
 
-def _fit_gaussian(target, center, initial_covariance, config):
+def _fit_gaussian(target, center, initial_covariance, config, *, jax_log_density=None):
+    import jax
+    import jax.numpy as jnp
+    import numpyro
+    import numpyro.distributions as dist
+    from numpyro.infer import SVI, Trace_ELBO
+    from numpyro.infer.autoguide import AutoMultivariateNormal
+    from numpyro.infer.initialization import init_to_value
     from scipy.special import ndtri
     from scipy.stats import qmc
 
-    rng = np.random.default_rng(config.seed)
+    if config.x64:
+        jax.config.update("jax_enable_x64", True)
     dimension = target.dimension
     whitening = np.linalg.cholesky(initial_covariance)
-    mean = np.zeros(dimension)
-    factor_params = np.zeros((dimension, dimension))
-    first_moment = np.zeros(dimension + dimension**2)
-    second_moment = np.zeros_like(first_moment)
-    diagonal = np.diag_indices(dimension)
-    sobol_power = config.batch_size.bit_length() - 2
+    base = dist.Normal(jnp.zeros(dimension), 1.0).to_event(1)
+    log_density = target.log_density if jax_log_density is None else jax_log_density
 
-    def factor():
-        lower = np.tril(factor_params)
-        lower[diagonal] = np.exp(factor_params[diagonal])
-        if not np.all(np.isfinite(lower)) or np.any(lower[diagonal] == 0):
-            raise FloatingPointError("SVI Cholesky factor became nonfinite or singular")
-        return lower
+    def model():
+        white = numpyro.sample("white", base)
+        # The affine Jacobian is constant. Cancel the base site density so
+        # the compiled target remains the sole source of priors and Jacobians.
+        numpyro.factor("posterior", log_density(center + whitening @ white) - base.log_prob(white))
 
-    def noise():
-        seed = int(rng.integers(2**32))
-        uniform = qmc.Sobol(dimension, scramble=True, seed=seed).random_base2(sobol_power)
-        normal = ndtri(np.clip(uniform, np.finfo(float).eps, 1 - np.finfo(float).eps))
-        return np.concatenate((normal, -normal))
+    guide = AutoMultivariateNormal(
+        model, init_loc_fn=init_to_value(values={"white": jnp.zeros(dimension)}),
+        init_scale=1.0,
+    )
 
-    def positions(white):
-        return center + white @ whitening.T
+    def rate(step):
+        return config.learning_rate / (1 + step / 80) ** 0.65
 
-    def log_density(points):
+    svi = SVI(
+        model, guide, numpyro.optim.Adam(rate, b1=0.9, b2=0.99),
+        Trace_ELBO(num_particles=config.batch_size, vectorize_particles=False),
+    )
+    state = svi.init(jax.random.PRNGKey(config.seed))
+    update = jax.jit(svi.update)
+    for step in range(config.num_steps):
+        state, loss = update(state)
+        if not np.isfinite(float(loss)):
+            raise FloatingPointError(f"SVI encountered a nonfinite ELBO at step {step + 1}")
+    fitted = guide.get_posterior(svi.get_params(state))
+    mean = center + whitening @ np.asarray(fitted.loc)
+    lower = np.asarray(fitted.scale_tril)
+    fitted_factor = whitening @ lower
+    if not np.isfinite(fitted_factor).all() or not np.all(np.diag(lower) > 0):
+        raise FloatingPointError("SVI Cholesky factor became nonfinite or singular")
+
+    rng = np.random.default_rng(config.seed)
+    draws = mean + rng.normal(size=(config.num_draws, dimension)) @ fitted_factor.T
+
+    def scores(points):
         return np.asarray([float(target.log_density(point)) for point in points])
 
-    for step in range(1, config.num_steps + 1):
-        lower = factor()
-        normal = noise()
-        points = positions(mean + normal @ lower.T)
-        evaluations = [target.value_and_grad(point) for point in points]
-        values = np.asarray([value for value, _ in evaluations], dtype=float)
-        gradients = np.asarray([gradient for _, gradient in evaluations], dtype=float)
-        if not np.all(np.isfinite(values)) or not np.all(np.isfinite(gradients)):
-            raise FloatingPointError(
-                f"SVI batch {step} encountered a nonfinite target value or gradient; "
-                "check target support and the initial position/covariance"
-            )
-        # Pathwise ELBO gradient with the zero-mean guide score removed.
-        residual = gradients @ whitening + np.linalg.solve(lower.T, normal.T).T
-        factor_gradient = np.tril(residual.T @ normal / len(normal))
-        factor_gradient[diagonal] *= lower[diagonal]
-        gradient = np.r_[residual.mean(axis=0), factor_gradient.ravel()]
-        first_moment = 0.9 * first_moment + 0.1 * gradient
-        second_moment = 0.99 * second_moment + 0.01 * gradient**2
-        rate = config.learning_rate / (1 + (step - 1) / 80) ** 0.65
-        update = rate * (first_moment / (1 - 0.9**step)) / (
-            np.sqrt(second_moment / (1 - 0.99**step)) + 1e-8
-        )
-        mean += update[:dimension]
-        factor_params += update[dimension:].reshape(factor_params.shape)
-
-    lower = factor()
-    fitted_factor = whitening @ lower
-    draws = positions(mean + rng.normal(size=(config.num_draws, dimension)) @ lower.T)
-    logp = log_density(draws)
+    logp = scores(draws)
     if not np.all(np.isfinite(logp)):
         raise FloatingPointError("SVI approximation drew nonfinite target positions")
-    # Fresh paired batches compare the learned guide with its starting Gaussian.
-    log_volume = np.log(lower[diagonal]).sum()
+    # Estimate the ELBO gain on independent paired draws in the same chart.
+    log_volume = np.log(np.diag(lower)).sum()
     differences = []
     for _ in range(8):
-        normal = noise()
-        fitted = log_density(positions(mean + normal @ lower.T))
-        initial = log_density(positions(normal))
-        if np.all(np.isfinite(fitted)) and np.all(np.isfinite(initial)):
-            differences.append(float(np.mean(fitted - initial) + log_volume))
-        else:
-            differences.append(np.nan)
+        sobol = qmc.Sobol(dimension, scramble=True, seed=int(rng.integers(2**32)))
+        uniform = sobol.random_base2(config.batch_size.bit_length() - 2)
+        normal = ndtri(np.clip(uniform, np.finfo(float).eps, 1 - np.finfo(float).eps))
+        normal = np.concatenate((normal, -normal))
+        final = scores(mean + normal @ fitted_factor.T)
+        initial = scores(center + normal @ whitening.T)
+        differences.append(float(np.mean(final - initial) + log_volume))
     paired = np.asarray(differences)
-    valid_elbo = np.all(np.isfinite(paired))
+    finite = np.isfinite(paired)
     return SVIResult(
-        target=target,
-        mean=positions(mean),
-        covariance=fitted_factor @ fitted_factor.T,
-        sampler_positions=draws,
-        samples=target.decode_samples(draws),
-        log_density=logp,
+        target=target, mean=mean, covariance=fitted_factor @ fitted_factor.T,
+        sampler_positions=draws, samples=target.decode_samples(draws), log_density=logp,
         diagnostics={
+            "backend": "numpyro",
+            "guide": "AutoMultivariateNormal",
             "num_steps": config.num_steps,
             "training_evaluations": config.num_steps * config.batch_size,
-            "elbo_improvement": float(paired.mean()) if valid_elbo else None,
-            "elbo_improvement_se": float(paired.std(ddof=1) / np.sqrt(paired.size)) if valid_elbo else None,
-            "finite_paired_elbo_batches": int(np.isfinite(paired).sum()),
+            "elbo_improvement": float(paired.mean()) if finite.all() else None,
+            "elbo_improvement_se": float(paired.std(ddof=1) / np.sqrt(len(paired))) if finite.all() else None,
+            "finite_paired_elbo_batches": int(finite.sum()),
             "coordinate_names": list(target.coordinate_names),
         },
     )
