@@ -293,6 +293,9 @@ class BayesModel:
         keyed by the exact :class:`LightCurveData` names and returns
         ``(log_centre, log_sigma)`` in natural-log space.
 
+        A general relation may instead implement log_radius_density(log_theta_mas,
+        source_flux), normalized with respect to d ln(theta_star / mas).
+
         The method also works as a decorator::
 
             @model.theta_star

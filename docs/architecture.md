@@ -68,9 +68,10 @@ to `theta_star()`; it is not an object attached to `BayesModel`. Its
 surface-brightness builder accepts a user callback for dataset-specific
 calibration and dereddening, while
 `StellarModel.surface_brightness_relation()` remains a pure dereddened
-colour--magnitude formula. This leaves room for future
-stellar-model builders such as isochrones without making the Bayesian model
-depend on one fixed calibration scheme.
+colour--magnitude formula. The independent `moasarc.source_star` module also provides
+`StellarModel.isochrone()`, a normalized conditional mixture from absolute
+band magnitudes, radii, and explicit grid weights. Both approaches use the
+same [source-star interface](research/source-star-model.md).
 
 Priors are densities in physical space.  Each built-in prior supplies a
 `jax_log_prob` implementation.  The HMC compiler adds the sampler-to-physical

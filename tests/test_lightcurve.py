@@ -630,3 +630,25 @@ def test_galactic_prior_requires_theta_star_and_joint_photometry():
     model.likelihood("gaussian")
     with pytest.raises(ValueError, match="theta_star"):
         model.compile()
+
+
+def test_isochrone_radius_compiles_with_joint_source_photometry():
+    data = moasarc.LightCurveData(np.linspace(-0.1, 0.1, 4), np.ones(4),
+                                  np.full(4, 0.03), name="I")
+    model = moasarc.BayesModel(data=data, engine="vbm", microlensing=moasarc.MicrolensModel())
+    for name, value in PARAMETERS.items():
+        model.fixed(name, value)
+    model.photometry(reference="I")
+    _declare_m1_photometry(model)
+    relation = moasarc.StellarModel.isochrone(
+        lambda flux: jnp.array([20. - 2.5*jnp.log10(flux["I"])]),
+        absolute_magnitudes=[[3.], [4.]], radius_rsun=[1., 2.],
+        weights=[.4, .6], magnitude_covariance=[[.01]],
+    )
+    model.theta_star(relation)
+    model.likelihood("gaussian")
+    target = model.compile()
+    values = target.decode(target.initial_position)
+    start = relation.initial_log_radius({"I": values["Fs_I"]})
+    assert np.log(values["theta_star"]) == pytest.approx(float(start))
+    assert target.check_gradients().finite

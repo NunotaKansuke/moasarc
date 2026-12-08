@@ -3,7 +3,7 @@
 from . import obs
 from . import native
 from . import dist
-from . import stellar
+from . import source_star, stellar
 from .engines import (
     Engine, EvaluationPlan, NativeM1Batch,
     compile_m1_curve, magnification,
@@ -84,7 +84,7 @@ from .orbit_physics import (
 )
 from .physics import LimbDarkening, MicrolensModel, Numerics
 from ._preparation import PreparationReport
-from .stellar import StellarModel
+from .source_star import StellarModel, ThetaStarEstimate, theta_star_from_cmd
 from .dist import Cauchy, CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftCeiling, SoftLogUniform, Uniform
 from .target import CompiledTarget, GradientCheck
 
@@ -162,6 +162,8 @@ __all__ = [
     "Site",
     "SkyCoord",
     "StellarModel",
+    "ThetaStarEstimate",
+    "theta_star_from_cmd",
     "dist",
     "hmc",
     "Uniform",
@@ -169,6 +171,7 @@ __all__ = [
     "inverse_stereographic_velocity",
     "obs",
     "native",
+    "source_star",
     "stellar",
     "velocity_stereographic_log_abs_det_jacobian",
     "velocity_to_stereographic",
