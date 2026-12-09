@@ -33,10 +33,12 @@ To rerun them, install `jupyterlab` and `corner` in the environment above
 and open them from the `examples` directory. The examples run each solution with two sequential
 chains, 500 warmup iterations and 500 retained draws per chain.
 
-| Notebook | Inputs | Outputs |
+| Event notebook | Photometry | Fits |
 | --- | --- | --- |
-| [Static lens and Roman parallax](examples/binary_photometry.ipynb) | Bundled RMDC26 F146 photometry (319738 and 321529) and spacecraft ephemeris | Lens and parallax posteriors, ESS, R-hat and divergences |
-| [Roman photometry with GAPMOE](examples/galactic_photometry.ipynb) | Calibrated two-band photometry, ephemeris, sightline histogram and CMD table | Joint source, lens mass and distance posteriors |
+| [RMDC 334943](examples/RMDC_334943.ipynb) | Peak season, F146 | Static binary lens, fixed errors and profiled flux |
+| [RMDC 321529](examples/RMDC_321529.ipynb) | Three seasons, F087 and F146 | Parallax with a uniform amplitude prior, then with a joint GAPMOE Galactic and source prior |
+
+Each fit prints its elapsed wall time alongside the sampler diagnostics. The corner plots mark the catalog injections.
 
 ## Roman example in physical parameters
 

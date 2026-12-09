@@ -1,8 +1,7 @@
 # Modeling reference
 
-The [static and parallax notebook](../examples/binary_photometry.ipynb) starts
-from a candidate lens solution. The [physical inference notebook](../examples/galactic_photometry.ipynb)
-adds two-band source photometry and a GAPMOE Galactic prior.
+[RMDC 334943](../examples/RMDC_334943.ipynb) fits a static binary lens from a candidate solution.
+[RMDC 321529](../examples/RMDC_321529.ipynb) fits spacecraft parallax on the same two-band data with a uniform amplitude prior and a joint GAPMOE Galactic prior.
 
 ## Observations and geometry
 

@@ -4,9 +4,9 @@ from math import pi
 import moasarc as m
 
 
-def fit(event, candidate, *, t_ref=None, warmup=500, draws=500, chains=2, seed=0):
+def fit(event, candidate, *, t_ref=None, reference_observer="auto", warmup=500, draws=500, chains=2, seed=0):
     """Use event times and t0 in the same units (days) and reference frame."""
-    lens = m.MicrolensModel(parallax=t_ref is not None, t_ref=t_ref)
+    lens = m.MicrolensModel(parallax=t_ref is not None, t_ref=t_ref, reference_observer=reference_observer)
     model = m.BayesModel(event=event, microlensing=lens, engine="lcbinint")
     model.prior("t0", m.Uniform(min(d.time.min() for d in event),
                                 max(d.time.max() for d in event)))

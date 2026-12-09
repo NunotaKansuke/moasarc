@@ -2,21 +2,8 @@
 import argparse
 import json
 from pathlib import Path
-import shutil
 
 import numpy as np
-
-
-def write_photometry(out):
-    data_dir = Path(__file__).resolve().parent / "data"
-    with np.load(data_dir / "rmdc26_321529.npz") as data:
-        peak = (data["time"] > 12908) & (data["time"] < 12980)
-        jd = data["time"][peak] + 2450000
-        np.savetxt(out / "F146.txt", np.column_stack([jd, data["flux"][peak], data["flux_err"][peak]]))
-        np.savetxt(out / "F087.txt", np.column_stack([data["time_f087"] + 2450000,
-                                                       data["flux_f087"], data["flux_err_f087"]]))
-        np.savetxt(out / "satellite.txt", data["ephemeris_peak"])
-    shutil.copyfile(data_dir / "rmdc26_321529_calibration.json", out / "event.json")
 
 
 if __name__ == "__main__":
@@ -31,8 +18,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    write_photometry(out)
-    cfg = json.loads((out / "event.json").read_text())
+    calibration = Path(__file__).with_name("data") / "rmdc26_321529_calibration.json"
+    cfg = json.loads(calibration.read_text())
     PreRunner(genulens_root=args.genulens_root.resolve(), output_dir=out, backend="cli").run(
         ra_deg=cfg["ra_deg"], dec_deg=cfg["dec_deg"], run_name="tables",
         rho_step_pc=10, murel_distance_step_pc=1000, n_simu=100000, seed=321529)
