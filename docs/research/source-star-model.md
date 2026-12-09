@@ -85,3 +85,11 @@ supplies the conditional angular-radius density. In joint mode this call
 registers the two flux supports as well. To use an empirical surface-brightness
 relation, set `source_from_provider=False` and configure `model.theta_star(relation)`.
 In that case register `CmdFluxSupport()` for each flux in joint mode.
+
+For a Roman WFI pair, prepare the GAPMOE histogram with
+`source_bands=("F087mag", "F146mag")`. Its CMD and conditional stellar radii
+come from the genulens Roman2024 Vega grid. For observed fluxes in µJy,
+`MagnitudeCalibration.roman_microjy("F146mag", "Fs_F146")` applies the
+F146 AB-to-Vega offset. For datasets in instrument flux units use their
+measured Vega zero points, as in the RMDC notebook. Set band extinction on
+the GAPMOE Model and pass the calibrations to `galactic_prior`.
