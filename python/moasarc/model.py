@@ -487,7 +487,8 @@ class BayesModel:
 
     def galactic_prior(
         self, provider, *, physical_adapter=None, priority=200, derived_priors=None,
-        orbit_prior=None, source_from_provider=False,
+        orbit_prior=None, source_from_provider=False, source_photometry=None,
+        calibrations=None, source_context=None,
     ):
         """Activate the physical/Galactic model route.
 
@@ -507,6 +508,9 @@ class BayesModel:
         the decoded orbit, such as a time-uniform phase and uniform
         eccentricity.
 
+        Pass a GAPMOE Model with source_photometry="conditional" or "joint_cmd"
+        and band calibrations to choose the source-flux measure at inference.
+        A conditional provider requires separate proper priors for sampled fluxes.
         With source_from_provider=True, call photometry first. A joint provider
         supplies the two calibrated flux densities and the log angular-radius
         density. This registers their sampling measures together.
@@ -522,6 +526,17 @@ class BayesModel:
                 "galactic_prior requires likelihood('gaussian'); profile "
                 "likelihoods cannot carry the physical Galactic route"
             )
+        if source_photometry is None and callable(getattr(provider, "moasarc_prior", None)):
+            source_photometry = "conditional"
+        if source_photometry is not None:
+            if source_photometry not in ("conditional", "joint_cmd"):
+                raise ValueError("source_photometry must be conditional or joint_cmd")
+            provider = provider.moasarc_prior(
+                mode=source_photometry, calibrations=calibrations,
+                theta_star_owned=source_from_provider, context=source_context,
+            )
+        elif calibrations is not None or source_context is not None:
+            raise ValueError("calibrations and source_context require source_photometry")
         term = _GalacticPriorTerm(
             provider,
             physical_adapter=physical_adapter,
@@ -532,8 +547,8 @@ class BayesModel:
         if source_from_provider:
             from .priors import CmdFluxSupport
 
-            if term.mode != "joint_cmd" or not term.provider_metadata.get("theta_star_owned"):
-                raise ValueError("source_from_provider requires a joint provider owning theta_star")
+            if not term.provider_metadata.get("theta_star_owned"):
+                raise ValueError("source_from_provider requires a provider owning theta_star")
             if (term.provider_metadata.get("theta_star_measure") != "log"
                     or term.provider_metadata["units"].get("theta_star") != "mas"):
                 raise ValueError("source_from_provider requires density in log(theta_star / mas)")
@@ -545,11 +560,13 @@ class BayesModel:
             required = {"theta_star", *fluxes}
             if not required.issubset(term.names) or required.intersection(term.physical_output_names):
                 raise ValueError("the joint provider must consume theta_star and both sampled fluxes")
-            if self._theta_star_configured or required.intersection((*self.param_names, *self._fixed)):
+            managed = required if term.mode == "joint_cmd" else {"theta_star"}
+            if self._theta_star_configured or managed.intersection((*self.param_names, *self._fixed)):
                 raise ValueError("source_from_provider requires undeclared source fluxes and theta_star")
             self.theta_star(provider_owned=True)
-            for flux in fluxes:
-                self.prior(flux, CmdFluxSupport())
+            if term.mode == "joint_cmd":
+                for flux in fluxes:
+                    self.prior(flux, CmdFluxSupport())
         self._galactic_prior_term = term
         if physical_adapter is not None:
             # An adapted Galactic state can be outside physical support before
@@ -569,9 +586,9 @@ class BayesModel:
             return
         provider_meta = self._galactic_prior_term.provider_metadata
         provider_owns_theta = bool(provider_meta.get("theta_star_owned", False))
-        if provider_owns_theta and provider_meta["mode"] != "joint_cmd":
+        if provider_owns_theta and provider_meta["mode"] == "conditional" and provider_meta.get("theta_star_measure") != "log":
             raise ValueError(
-                "theta_star_owned is valid only for a joint_cmd Galactic provider"
+                "provider-owned radius requires a density in log(theta_star / mas)"
             )
         if not self._theta_star_configured:
             raise ValueError("galactic_prior requires theta_star configuration")
@@ -584,7 +601,7 @@ class BayesModel:
         elif provider_meta["mode"] == "conditional":
             flux_names = [f"Fs_{dataset}" for dataset in self._flux_dataset_names]
             priors = {parameter.name: parameter.prior for parameter in self._parameters}
-            improper = [name for name in flux_names if name not in priors or type(priors[name]).__name__ in {"LogFlat", "Flat"}]
+            improper = [name for name in flux_names if name not in priors or type(priors[name]).__name__ in {"LogFlat", "Flat", "CmdFluxSupport"}]
             if improper:
                 raise ValueError("conditional Galactic provider requires separate proper Fs priors: " + ", ".join(improper))
         else:

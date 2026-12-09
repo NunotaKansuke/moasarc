@@ -60,3 +60,28 @@ model.galactic_prior(prior, source_from_provider=True)
 ```
 
 Map each band to its apparent-magnitude calibration, for example `gapmoe.MagnitudeCalibration("Fs_surveyI", zp_I)` for the I band. GAPMOE evaluates the joint flux and angular-radius density at each source distance. MOASARC registers the two calibrated source fluxes and the sampled angular radius. Configure blend fluxes, noise and the light-curve likelihood as usual.
+
+
+### Choose the source photometry when attaching a galaxy
+
+A GAPMOE histogram prepared with two source bands already contains its galaxy's
+CMD and radius moments. Open it once and pass the GAPMOE Model to the inference
+declaration after configuring photometry:
+
+```python
+model.galactic_prior(
+    galaxy,
+    source_photometry="conditional",
+    calibrations=calibrations,
+    source_context={"vEarth": v_earth},
+    source_from_provider=True,
+)
+```
+
+The default for a GAPMOE Model is `conditional`. Use it to condition on colour and brightness and give each sampled
+source flux its own proper prior. Use `joint_cmd` to assign the population CMD
+prior to the two fluxes. With `source_from_provider=True`, the population also
+supplies the conditional angular-radius density. In joint mode this call
+registers the two flux supports as well. To use an empirical surface-brightness
+relation, set `source_from_provider=False` and configure `model.theta_star(relation)`.
+In that case register `CmdFluxSupport()` for each flux in joint mode.

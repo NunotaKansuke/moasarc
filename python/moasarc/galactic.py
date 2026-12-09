@@ -123,7 +123,7 @@ class _GalacticPriorTerm:
             )
         calibration = metadata.get("calibration")
         calibration_flux_names = ()
-        if mode == "joint_cmd":
+        if mode == "joint_cmd" or metadata.get("theta_star_owned"):
             calibration_flux_names = _validate_joint_calibration(calibration)
         normalized_metadata = dict(metadata)
         normalized_metadata["murel_interpolation"] = interpolation

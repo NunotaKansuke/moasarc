@@ -118,7 +118,7 @@ def test_provider_term_has_finite_reverse_gradient_in_named_values():
     assert float(derivative) == pytest.approx(-0.3)
 
 
-def test_conditional_provider_cannot_claim_theta_star_ownership():
+def test_conditional_radius_owner_requires_calibrated_fluxes():
     class InvalidConditionalOwner(_Provider):
         def __init__(self):
             super().__init__(mode="conditional", sampled_distance=False)
@@ -137,12 +137,35 @@ def test_conditional_provider_cannot_claim_theta_star_ownership():
     model.prior("Fs_I", moasarc.LogNormal(1.0, 1.0))
     model.prior("Fb_I", moasarc.Normal(0.0, 1.0))
     model.fixed("log_k_I", 0.0)
-    model.galactic_prior(InvalidConditionalOwner())
-    model.theta_star(provider_owned=True)
+    with pytest.raises(ValueError, match="calibration metadata"):
+        model.galactic_prior(InvalidConditionalOwner())
+
+
+@pytest.mark.parametrize("mode", [None, "conditional", "joint_cmd"])
+def test_inference_selects_cmd_measure_with_population_radius(mode):
+    class Galaxy:
+        def moasarc_prior(self, *, mode, calibrations, theta_star_owned, context):
+            assert theta_star_owned and context == {"test": 1}
+            class Provider(_Provider):
+                def metadata(self):
+                    meta = super().metadata()
+                    return dict(meta, mode=mode, theta_star_measure="log")
+            return Provider()
+
+    event = moasarc.Event("source-mode")
+    for band in ("V", "I"):
+        event.add(moasarc.LightCurveData(np.array([0.0]), np.ones(1), np.ones(1), name=band))
+    model = moasarc.BayesModel(event=event, microlensing=moasarc.MicrolensModel())
+    model.photometry(reference="I")
+    if mode != "joint_cmd":
+        for band in ("V", "I"):
+            model.prior("Fs_" + band, moasarc.LogNormal(1., 1.))
+    model.galactic_prior(Galaxy(), source_photometry=mode, source_from_provider=True,
+                         calibrations={}, source_context={"test": 1})
+    assert model._galactic_prior_term.mode == (mode or "conditional")
+    assert model._theta_star_provider_owned
     model._pending_light_curve = SimpleNamespace(likelihood="gaussian")
-    model._source_flux_chart = {"reference": "Fs_I", "names": ("Fs_I",)}
-    with pytest.raises(ValueError, match="only for a joint_cmd"):
-        model.compile(jit=False)
+    model._validate_configuration()
 
 
 def test_derived_priors_add_to_galactic_density_and_validate_names():
