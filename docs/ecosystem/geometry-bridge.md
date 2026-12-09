@@ -163,14 +163,7 @@ behavior. Existing static tests are retained, including historical fixtures.
 `scripts/benchmark_geometry_bridge.py` separates preparation/compilation,
 packed-vector steady-state geometry, exact repeats and changed inputs with
 cache enabled/disabled. It synchronizes CPU float64 evaluation with one native
-thread and records inputs, plans and source/binary hashes. See the saved
-`artifacts/geometry-bridge-20260908/` report for measured results. The small
-three-epoch workload is not a throughput, HMC speedup or global-accuracy claim.
-No new long HMC or integrator-accuracy campaign is required for this connection.
-
-Remaining extensions are other lens/source multiplicities, GP/Student-t terms,
-and engine-specific continuation/multiband-moment reuse. Those do not require
-moving physical geometry back into the magnification engines.
+thread and records inputs, plans and source/binary hashes.
 
 ## Source provenance
 

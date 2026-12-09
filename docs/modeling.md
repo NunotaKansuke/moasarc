@@ -36,6 +36,7 @@ and [Galactic provider contract](ecosystem/contract.md)
 
 | Entry point | Use |
 | --- | --- |
+| `model.inference.optimize(initial_values=candidate)` | Optimize the compiled posterior. Use `least_squares` for a residual fit. |
 | `model.inference.nuts(init_param=candidate)` | Start near one physical solution, prepare its local geometry, and sample with NumPyro. |
 | `model.inference.fisher_laplace(initial_values=candidate)` | Local Gaussian approximation for fixed-error Gaussian residuals. |
 | `model.inference.svi(init=laplace)` | NumPyro full-rank Gaussian approximation initialized from the local mode and covariance. |
