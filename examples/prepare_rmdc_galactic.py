@@ -6,7 +6,9 @@ from pathlib import Path
 import numpy as np
 
 
-if __name__ == "__main__":
+def main():
+    from astropy.coordinates import SkyCoord
+    from gapmoe import Histogram
     from gapmoe.pre_runner import PreRunner
     from gapmoe.priors.high_level import IsochroneModel
     from gapmoe.source_selection import GenulensSourceModel
@@ -20,11 +22,30 @@ if __name__ == "__main__":
     calibration = Path(__file__).with_name("data") / "rmdc26_321529_calibration.json"
     cfg = json.loads(calibration.read_text())
     bands = ("F087mag", "F146mag")
+    if args.genulens_root is None:
+        sky = SkyCoord(cfg["ra_deg"], cfg["dec_deg"], unit="deg").galactic
+        Histogram.prepare(out / "tables", l=sky.l.deg, b=sky.b.deg,
+                          source_bands=bands, rho_step_pc=10,
+                          murel_distance_step_pc=1000, n_simu=100000, seed=321529)
+        return
+
     iso = IsochroneModel(bands[1], bands)
     table = iso.build(
         reference_edges=np.arange(-8, 18.01, .1), color_edges=np.arange(-1.5, 6.01, .05),
         source_model=GenulensSourceModel(bands=bands),
     ).table
-    PreRunner(genulens_root=args.genulens_root, output_dir=out).run(
+    result = PreRunner(genulens_root=args.genulens_root, output_dir=out).run(
         ra_deg=cfg["ra_deg"], dec_deg=cfg["dec_deg"], run_name="tables", cmd_prior=table,
-        rho_step_pc=10, murel_distance_step_pc=1000, n_simu=100000, seed=321529)
+        rho_step_pc=10, murel_distance_step_pc=1000, n_simu=100000, seed=321529,
+        murel_options={"JOINTMOTION": 1})
+    with result.murel_path.open() as stream:
+        for line in stream:
+            if line.strip() == "# gapmoe_schema: joint_motion_v1":
+                return
+            if not line.startswith("#"):
+                break
+    raise RuntimeError("The specified genulens checkout did not generate joint_motion_v1.")
+
+
+if __name__ == "__main__":
+    main()
