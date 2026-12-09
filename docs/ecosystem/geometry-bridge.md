@@ -30,7 +30,7 @@ physical gradient         ← JAX chain rule ← native geometry Jacobian
 
 The internal canonical boundary is `(x, y, rho, q, separation)` in VBM COM
 coordinates; `x`, `y`, `separation` are epoch arrays and `rho`, `q` are scalars.
-The engine adapter owns the LCBININT sign changes and reciprocal mass ratio,
+The engine adapter owns the lcbinint sign changes and reciprocal mass ratio,
 including their derivatives. Fixed LD, finite/point mask, numerical policy and
 error budgets are separate execution controls. The native Jacobian has only
 five geometry columns. Physical parameters never become native-engine ABI
@@ -120,7 +120,7 @@ There is no Python per-epoch dispatch. An ordinary value/JVP uses one native
 Jacobian call and no separate forward solve; diagnostic prediction uses one
 forward call. Configuration inspection performs no solve.
 
-LCBININT owns a bounded worker-local workspace behind its existing batch FFI:
+lcbinint owns a bounded worker-local workspace behind its existing batch FFI:
 
 - One retained magnifier per worker preserves its existing lens-keyed caches.
   A change of fixed LD rebuilds that magnifier. No mutable instance is shared
@@ -171,7 +171,7 @@ Orbital primitives were adapted into MOASARC from
 `lcbinint/python/lcbinint_jax/higher_order.py` at `08c9e39`; all runtime ownership
 and subsequent fixes are local to MOASARC. Native comparisons use the isolated
 integration checkout, not the concurrently edited original working tree.
-The Earth table is copied unchanged from LCBININT's
+The Earth table is copied unchanged from lcbinint's
 `data/earth_orbital_parallax_table.txt` and packaged with MOASARC. Its original
 Horizons/DE441/ICRF header is retained; SHA-256 is
 `15215b372b6e4ebdedb99832080c7fff4e21f8125624da9318ae13e2057e5db0`.

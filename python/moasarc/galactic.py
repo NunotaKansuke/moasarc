@@ -177,7 +177,7 @@ class _GalacticPriorTerm:
         physical, logdet = self.physical_adapter.decode_values(values, safe=True)
         merged = dict(values)
         merged.update(physical)
-        # Do not call an expensive provider (for example GAPMOE) when the
+        # Do not call an expensive provider (for example gapmoe) when the
         # adapter has already rejected the physical state.  The model also
         # installs ``support`` as an early target guard, but keeping this
         # conditional here makes the term safe when used directly.

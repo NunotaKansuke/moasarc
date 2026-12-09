@@ -338,10 +338,10 @@ def _resolve_plan(engine, prototype):
             if prototype.refinement_policy_id == "algebraic-critical-events-v2":
                 raise ValueError("the requested critical-event policy requires the integration ABI")
             if prototype.fixed_limb_darkening[1] != 0.0:
-                raise ValueError("LCBININT experiment supports uniform or linear limb darkening")
+                raise ValueError("lcbinint experiment supports uniform or linear limb darkening")
             integrator = native_policy = "lcbinint-algebraic-batch-v2"
         else:
-            raise RuntimeError("LCBININT needs a CPU build with LCBININT_ENABLE_JAX_FFI=ON")
+            raise RuntimeError("lcbinint needs a CPU build with LCBININT_ENABLE_JAX_FFI=ON")
     else:
         raise ValueError("engine must be 'vbm' or 'lcbinint'")
     return replace(prototype, engine_id=engine, integrator_id=integrator,
@@ -1126,7 +1126,7 @@ def _lcbinint_pipeline_max_source_bins(options):
 
     The algebraic critical-event ABI is intentionally strict and may return a
     missing value when its root certificate cannot be completed.  The ordinary
-    LCBININT pipeline has its own point/multipole/inverse-ray route selection
+    lcbinint pipeline has its own point/multipole/inverse-ray route selection
     and is the value-producing fallback for the high-level curve adapter.
     """
 
@@ -1150,14 +1150,14 @@ def _ordinary_lcbinint_pipeline_result(
     dynamic_separation,
     limb_darkening=(0.0, 0.0),
 ):
-    """Evaluate a source through LCBININT's ordinary routed pipeline.
+    """Evaluate a source through lcbinint's ordinary routed pipeline.
 
     This route is differentiable and has a stopped-gradient support/convergence
     decision.  It is deliberately kept above ``NativeM1Batch``: callers that
     ask for the low-level algebraic certificate still receive that ABI's exact
     status/NaN contract, while model likelihoods get a finite value whenever
     the ordinary point/hexadecapole/inverse-ray pipeline converges.  The
-    route is selected independently for every epoch by LCBININT; MOASARC does
+    route is selected independently for every epoch by lcbinint; MOASARC does
     not force all limb-darkened epochs through finite-source integration.
     """
 

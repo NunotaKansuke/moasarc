@@ -1,7 +1,7 @@
 # Modeling reference
 
 [RMDC 334943](../examples/RMDC_334943.ipynb) fits a static binary lens from a candidate solution.
-[RMDC 321529](../examples/RMDC_321529.ipynb) fits spacecraft parallax on the same two-band data with a uniform amplitude prior and a joint GAPMOE Galactic prior.
+[RMDC 321529](../examples/RMDC_321529.ipynb) fits spacecraft parallax on the same two-band data with a uniform amplitude prior and a joint gapmoe Galactic prior.
 
 ## Observations and geometry
 
@@ -55,7 +55,7 @@ relative probabilities.
 
 ## Engines and development
 
-LCBININT on CPU with float64 supports the two notebooks. Explicit
+lcbinint on CPU with float64 supports the two notebooks. Explicit
 `engine="auto"` can select autodiff-vbm for a uniform source. The
 [two-engine example](../examples/api_pipeline.py) exercises both backends.
 See the [installation instructions](../README.md#installation) and

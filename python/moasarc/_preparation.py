@@ -201,7 +201,7 @@ def _native_route_reference(
 
 
 def _native_method_plan(result, *, finite_mask, planned):
-    """Translate the ordinary LCBININT dispatcher into planned route codes.
+    """Translate the ordinary lcbinint dispatcher into planned route codes.
 
     ``trajectory`` reports the native route actually used at each epoch:
     4=point, 0=hexadecapole, 1=Cartesian inverse-ray, 2=polar inverse-ray,
@@ -260,10 +260,10 @@ def _fixed_fallback_methods(methods, resolutions, *, planned, maximum):
 
 
 def _make_planned_function(planned, methods, resolutions, moment_mode, plan):
-    """Call both supported LCBININT planned-ABI generations.
+    """Call both supported lcbinint planned-ABI generations.
 
     The repository's current branch accepts explicit tolerance controls, while
-    the installed stable LCBININT wheel keeps those controls in its route
+    the installed stable lcbinint wheel keeps those controls in its route
     defaults.  MOASARC can use either without changing the public engine API.
     """
 
@@ -286,12 +286,12 @@ def prepare_lcbinint_geometry(
     engine="lcbinint",
     policy="prepared",
 ):
-    """Calibrate a LCBININT route for a geometry batch.
+    """Calibrate a lcbinint route for a geometry batch.
 
     Static binaries use grouped fixed-route kernels.  For an orbiting binary
     finite-source rows use the native trajectory dispatcher when that ABI is
     available (otherwise a fixed Cartesian plan), retaining one compiled call.
-    For a static limb-darkened curve, the ordinary LCBININT finite-source dispatcher
+    For a static limb-darkened curve, the ordinary lcbinint finite-source dispatcher
     is the preparation reference; the algebraic critical-event result is not
     used because it is undefined away from a caustic.  Uniform-source plans
     retain their established algebraic reference.
@@ -335,7 +335,7 @@ def prepare_lcbinint_geometry(
         native_reference = None
         native_support = None
         native_reference_value = None
-        # For a limb-darkened static binary, the ordinary LCBININT dispatcher
+        # For a limb-darkened static binary, the ordinary lcbinint dispatcher
         # is the route oracle.  The result is consumed only at preparation;
         # the installed callable below is still a fixed grouped plan.
         if constant_separation and (c != 0.0 or d != 0.0):

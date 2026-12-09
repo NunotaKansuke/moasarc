@@ -495,7 +495,7 @@ class BayesModel:
         method.  If ``physical_adapter`` is supplied, it owns the named
         sampler/light-curve-to-physical map and its Jacobian; the provider is
         evaluated only on the resulting final physical values.  This keeps a
-        GAPMOE-backed provider as a density service rather than a second
+        gapmoe-backed provider as a density service rather than a second
         parameterization layer.  Calling this method is intentionally an
         early declaration: the complete route is checked at compilation, once
         photometry, the conditional ``theta_star`` relation, and the
@@ -551,7 +551,7 @@ class BayesModel:
         if not self._theta_star_configured:
             raise ValueError("galactic_prior requires theta_star configuration")
         if provider_owns_theta and not getattr(self, "_theta_star_provider_owned", False):
-            raise ValueError("GAPMOE-owned theta_star requires model.theta_star(provider_owned=True)")
+            raise ValueError("gapmoe-owned theta_star requires model.theta_star(provider_owned=True)")
         if not provider_owns_theta and getattr(self, "_theta_star_provider_owned", False):
             raise ValueError("provider-owned theta_star was requested but provider does not own it")
         if provider_meta["mode"] == "conditional" and getattr(self, "_flux_integrated", False):

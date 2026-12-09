@@ -49,7 +49,7 @@ def test_explicit_vbm_selects_linear_ld_and_rejects_two_coefficient_ld():
         moasarc.Engine("vbm").resolve(
             moasarc.LimbDarkening.square_root(0.2, 0.1)
         )
-    # Keep the default route stable and explicit: auto remains LCBININT for LD.
+    # Keep the default route stable and explicit: auto remains lcbinint for LD.
     assert (
         moasarc.Engine().resolve(moasarc.LimbDarkening.linear(COEFFICIENT))
         == "lcbinint"

@@ -50,7 +50,7 @@ target and filters retry initial values to sampled names only.
 
 The Kepler map follows the MB21333 q-chart algebra. `q1,q2` construct the
 instantaneous circular state `(r0,v0_circ,GM)`. The eccentricity vector then
-constructs the instantaneous elliptic velocity and the natural GAPMOE block:
+constructs the instantaneous elliptic velocity and the natural gapmoe block:
 
 ```text
 szs = sinh(x)
@@ -92,7 +92,7 @@ They remain a reporting-only convention, with
 
 The Galactic provider receives only `(ML,DL,DS,mu_N,mu_E)` and evaluates a
 density.  MOASARC owns the LC-to-Galactic map and its Jacobian exactly once;
-GAPMOE is not asked to repeat that transformation.
+gapmoe is not asked to repeat that transformation.
 
 The photometric Kepler kernel also uses the same reference-state idea.  It
 reconstructs `(r0,v0,GM)` and applies elliptic f/g propagation, differentiating

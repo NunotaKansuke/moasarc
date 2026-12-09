@@ -10,10 +10,10 @@ to the old linear/manual coordinates
 ``(DS_raw, gamma1/gamma3, gamma2/gamma3)``.
 
 The event-side conversion from this old sampler block to physical
-``(g1, g2, g3)`` and a GAPMOE interface is provided separately by
+``(g1, g2, g3)`` and a gapmoe interface is provided separately by
 ``moasarc.orbit_physics.CircularOrbitPhysicalAdapter``. Keeping that conversion
 outside this chart module prevents an event-specific likelihood, source-radius
-model, or GAPMOE Jacobian from being silently duplicated here.
+model, or gapmoe Jacobian from being silently duplicated here.
 
 The velocity coordinates use the same radial construction as the reference
 implementation: ``v = scales * z_v``, ``disk = tanh(|v|) v / |v|``, followed

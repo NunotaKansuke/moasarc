@@ -4,14 +4,14 @@ The velocity-stereographic chart owns only the sampler-coordinate change of
 variables.  This module owns the event/context-dependent part of the old
 MB21333 circular HMC map: converting the old ratio block, ``theta_star``, and
 parallax into a physical ``gamma=(g1,g2,g3)`` vector and the ordered circular
-GAPMOE light-curve vector.
+gapmoe light-curve vector.
 
 No theta-star relation is inferred here.  A caller supplies the realized
 ``theta_star`` (including whatever stochastic scatter its model samples), and
 the adapters preserve it unchanged.  The Kepler Galactic adapter below is the
-MOASARC-owned replacement for the old GAPMOE light-curve-to-Galactic map: it
+MOASARC-owned replacement for the old gapmoe light-curve-to-Galactic map: it
 receives the already decoded light-curve values, returns the final physical
-coordinates, and contributes that map's Jacobian exactly once.  GAPMOE is then
+coordinates, and contributes that map's Jacobian exactly once.  gapmoe is then
 used only as a density provider on those final physical coordinates.
 """
 
@@ -76,7 +76,7 @@ class OrbitPhysicalAdapterProtocol(Protocol):
     Adapters decode a named raw orbit block plus already-decoded model context.
     They return only derived physical orbit values and the Jacobian owned by
     that raw-to-orbit map.  Priors on raw coordinates and any downstream
-    GAPMOE LC-to-physical Jacobian remain outside this contract.
+    gapmoe LC-to-physical Jacobian remain outside this contract.
     """
 
     name: str
@@ -559,7 +559,7 @@ def hmc_to_circular_log_abs_det_jacobian(
     canonical order ``(t0,log_tE,u0,log_q,log_s,rho_raw,alpha)`` and
     ``gamma_log_abs_det`` must already be the determinant of the physical
     gamma map with respect to the old orbit sampler block.  The function does
-    not add a theta-star term or GAPMOE's LC-to-physical Jacobian.
+    not add a theta-star term or gapmoe's LC-to-physical Jacobian.
     """
 
     theta = _as_float_array(theta)
@@ -589,7 +589,7 @@ def hmc_to_circular_log_abs_det_jacobian(
 
 
 class CircularOrbitPhysicalAdapter:
-    """Connect an old orbit chart to physical gamma and GAPMOE LC values.
+    """Connect an old orbit chart to physical gamma and gapmoe LC values.
 
     Parameters
     ----------
@@ -810,7 +810,7 @@ class CircularOrbitPhysicalAdapter:
         """Return ``log|det d gamma / d(old coordinates)|``.
 
         This includes the configured old-ratio and raw-DS affine scales.  It
-        does *not* include the chart Jacobian or GAPMOE's physical LC-to-model
+        does *not* include the chart Jacobian or gapmoe's physical LC-to-model
         Jacobian.
         """
 
@@ -883,11 +883,11 @@ class CircularOrbitPhysicalAdapter:
         )
 
     def gapmoe_coordinates(self, theta, pi_en, pi_ee, gamma):
-        """Pack values in GAPMOE's circular light-curve order.
+        """Pack values in gapmoe's circular light-curve order.
 
         The returned vector contains ``(t0,tE,u0,rho,q,s,alpha,piEN,piEE,
         g1,g2,g3)`` by default.  It is an interface vector, not a sampler
-        vector; the GAPMOE parameter type remains responsible for mapping it
+        vector; the gapmoe parameter type remains responsible for mapping it
         to ``(ML,DL,DS,mu_N,mu_E)`` and its own Jacobian.
         """
 
@@ -918,10 +918,10 @@ class CircularOrbitPhysicalAdapter:
 
     @staticmethod
     def map_to_physical(state, physical_mapper, context):
-        """Delegate the GAPMOE LC-to-physical map without owning its Jacobian.
+        """Delegate the gapmoe LC-to-physical map without owning its Jacobian.
 
         ``physical_mapper`` may be a callable accepting ``(lc, context)`` or a
-        GAPMOE-like object exposing ``to_physical``.  The returned value is
+        gapmoe-like object exposing ``to_physical``.  The returned value is
         intentionally unmodified; callers that need a density must request
         the provider's corresponding physical Jacobian separately.
         """
@@ -1063,7 +1063,7 @@ class CircularOrbitPhysicalAdapter:
         """Build a target hook with chart and gamma Jacobians added once.
 
         ``physical_target`` receives the complete decoded state and must own
-        only the physical likelihood/prior and any GAPMOE LC-to-physical
+        only the physical likelihood/prior and any gapmoe LC-to-physical
         Jacobian.  The returned target adds the chart old-wrt-new term and the
         adapter's gamma-wrt-old term; it never adds a theta-star scatter term.
         """
@@ -1471,7 +1471,7 @@ def _kepler_natural5_with_config(orbit_raw, theta, theta_star, pi_en, pi_ee, con
 class KeplerOrbitPhysicalAdapter:
     """Decode the MB21333 eccentricity-vector LOM chart.
 
-    The adapter owns only the raw-orbit to natural GAPMOE orbit block
+    The adapter owns only the raw-orbit to natural gapmoe orbit block
     ``(g1,g2,g3,lom_szs,lom_ar)`` and its exact five-dimensional Jacobian.
     The downstream LC-to-Galactic map is provided separately by
     :class:`KeplerGalacticPhysicalAdapter`, so this chart can also be used
@@ -1919,9 +1919,9 @@ def _signed_safe(value, tiny):
 def _kepler_galactic_map_classical(theta, theta_star, v_earth, *, config, safe=False):
     """MOASARC-owned LC-to-Galactic Kepler map.
 
-    The expression intentionally mirrors GAPMOE's historical
+    The expression intentionally mirrors gapmoe's historical
     ``BinaryKeplerParamType`` algebra, but the ownership is different: this
-    function is part of the MOASARC parameterization contract and GAPMOE only
+    function is part of the MOASARC parameterization contract and gapmoe only
     evaluates ``log_density((ML, DL, DS, mu_N, mu_E), ...)`` afterwards.
 
     ``theta`` is ordered as ``(t0,tE,u0,rho,q,s,alpha,piEN,piEE,g1,g2,g3,
@@ -2109,7 +2109,7 @@ _KEPLER_ORBIT_PRIOR_MODES = ("true-anomaly", "time-thermal", "time-uniform")
 class KeplerOrbitPrior:
     """Orbit-phase and eccentricity factor on top of the Galactic Kepler term.
 
-    The Galactic Kepler term (GAPMOE density times the Jacobian of
+    The Galactic Kepler term (gapmoe density times the Jacobian of
     :func:`_kepler_galactic_map`) is flat in ``(e_p, e_q, cos_i, Om_NE, lam)``.
     That is a thermal eccentricity, ``p(e) = 2e``, and a phase that is uniform
     in the true anomaly.  This factor reweights it to

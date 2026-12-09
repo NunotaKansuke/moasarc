@@ -1,4 +1,4 @@
-"""Focused regression tests for fixed LCBININT finite-source routing."""
+"""Focused regression tests for fixed lcbinint finite-source routing."""
 
 import jax
 import jax.numpy as jnp
@@ -71,7 +71,7 @@ def test_linear_limb_darkening_uses_finite_source_routes(execution):
         )
         assert np.isfinite(np.asarray(fallback.magnification)).all()
     else:
-        # Batch/auto uses LCBININT's native per-epoch dispatcher directly;
+        # Batch/auto uses lcbinint's native per-epoch dispatcher directly;
         # route calibration is intentionally not forced before the first
         # likelihood evaluation.
         assert report.status == "not_requested"
