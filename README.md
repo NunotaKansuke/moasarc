@@ -21,7 +21,7 @@ Install from this checkout with Python 3.10+, Git, a C++17 compiler, CMake and G
 python -m pip install .
 ```
 
-This builds the pinned algebraic-boundary version of lcbinint in Release mode with JAX CPU FFI. MOASARC uses it by default for binary-lens photometry. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/84d9fd0f5138d5867e797fe102b387cf3c6098d9/README.md#developer-install)
+The base installation includes the pinned GAPMOE stellar models used by MOASARC. It builds the pinned algebraic-boundary version of lcbinint in Release mode with JAX CPU FFI. MOASARC uses it by default for binary-lens photometry. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/84d9fd0f5138d5867e797fe102b387cf3c6098d9/README.md#developer-install)
 
 For Galactic inference, install `python -m pip install '.[galactic]'`. To run both notebooks, use `python -m pip install '.[galactic,diagnostics]' jupyterlab corner` and open them from `examples/`. The [parallax notebook](examples/RMDC_321529.ipynb) explains how to prepare the sightline-specific prior tables.
 

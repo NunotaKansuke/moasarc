@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .source_star import _relation_callable, log_radius_density
+from gapmoe.source_star import log_radius_density, relation_center_and_scatter
 
 
 class _ThetaStarTerm:
@@ -25,7 +25,7 @@ class _ThetaStarTerm:
         }
 
     def _centre_sigma(self, values):
-        return _relation_callable(self.relation, self._source_flux(values))
+        return relation_center_and_scatter(self.relation, self._source_flux(values))
 
     def log_density(self, values):
         import jax.numpy as jnp

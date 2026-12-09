@@ -1,5 +1,7 @@
 # Angular source radius from photometry
 
+GAPMOE owns the stellar relations, weighted grids, radius densities, and Roman isochrone table. MOASARC exposes those objects and connects them to sampled source fluxes.
+
 Use calibrated, dereddened **source** magnitudes. Specify the color bands, reference magnitude and relation explicitly.
 
 ```python

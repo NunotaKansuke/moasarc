@@ -9,6 +9,7 @@ description = "HMC-first microlensing model construction"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "gapmoe @ git+https://github.com/NunotaKansuke/gapmoe.git@f0c2d1edb56ea4a3181ffcb13df201a104e8e889",
     "lcbinint[jax] @ git+https://github.com/NunotaKansuke/lcbinint.git@84d9fd0f5138d5867e797fe102b387cf3c6098d9",
     "jax>=0.4.31",
     "numpy>=1.24",
@@ -19,7 +20,6 @@ dependencies = [
 [project.optional-dependencies]
 diagnostics = ["arviz>=0.18"]
 galactic = [
-    "gapmoe @ git+https://github.com/NunotaKansuke/gapmoe.git@654cf9e69ad2abdc54fce68bce76b35d037c9beb",
     "genulens>=2.0.0a4",
 ]
 test = ["pytest>=8"]

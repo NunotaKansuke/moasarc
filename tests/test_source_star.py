@@ -29,7 +29,8 @@ def test_radius_grid_matches_normalized_forward_likelihood():
 
 def test_empirical_density_and_legacy_import():
     from moasarc.stellar import StellarModel as LegacyModel
-    assert LegacyModel is StellarModel
+    from gapmoe import StellarModel as GapmoeModel
+    assert LegacyModel is StellarModel is GapmoeModel
     relation = StellarModel.surface_brightness(lambda flux: (1., flux['I']))
     centre, sigma = relation({'I': 15.})
     assert float(log_radius_density(relation, centre, {'I': 15.})) == pytest.approx(
