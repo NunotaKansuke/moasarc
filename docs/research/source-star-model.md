@@ -40,3 +40,11 @@ The grid relation is a conditional density in the natural logarithm of angular r
 `moasarc.source_star.ROMAN_ISOCHRONE_TABLE` supplies Padova CMD 3.9 Roman2024 absolute Vega magnitudes for eight WFI bands and stellar radii. For an F087/F146 grid, pass dereddened F087−F146 and F146 to `theta_star_from_cmd` with `bands=("F087", "F146")` and the grid relation. For source flux in µJy, compute `m_AB = 2.5 * log10(3631e6 / Fs)` and subtract `ROMAN_AB_MINUS_VEGA[band]` and the band extinction to obtain the dereddened Vega magnitude.
 
 The table uses PARSEC v1.2S and COLIBRI at zero extinction. The bundled AB–Vega offsets use the mean effective area across the 18 detectors and the CALSPEC Vega spectrum. Use the calibration of the data product for observed photometry. [Padova photometric systems](https://stev.oapd.inaf.it/cmd_3.8/photsys.html) · [Roman effective areas](https://github.com/RomanSpaceTelescope/roman-technical-information/tree/14a9b0c98b0da723d0f2e4c6277956183c1fdd06/roman_technical_information/data/WideFieldInstrument/Imaging/EffectiveAreas) · [CALSPEC Vega spectrum](https://ssb.stsci.edu/trds/calspec/alpha_lyr_stis_010.fits)
+
+For joint Galactic source inference, construct `gapmoe.Isochrone.from_sample_grids(...)`
+from one weighted grid per Galactic component and pass it as `source` to
+`gapmoe.Model`. Register that model through `gapmoe.MoasarcGalaxyProvider`
+with `mode="joint_cmd"`, calibrated source fluxes, and `theta_star_owned=True`.
+In MOASARC, use `model.galactic_prior(provider)`, `model.theta_star(provider_owned=True)`,
+and `CmdFluxSupport` for the calibrated source fluxes. GAPMOE then supplies
+the photometric and angular-radius factors together at each sampled distance.
