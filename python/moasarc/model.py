@@ -487,7 +487,7 @@ class BayesModel:
 
     def galactic_prior(
         self, provider, *, physical_adapter=None, priority=200, derived_priors=None,
-        orbit_prior=None,
+        orbit_prior=None, source_from_provider=False,
     ):
         """Activate the physical/Galactic model route.
 
@@ -506,6 +506,10 @@ class BayesModel:
         ``orbit_prior`` (e.g. :class:`KeplerOrbitPrior`) is a joint factor on
         the decoded orbit, such as a time-uniform phase and uniform
         eccentricity.
+
+        With source_from_provider=True, call photometry first. A joint provider
+        supplies the two calibrated flux densities and the log angular-radius
+        density. This registers their sampling measures together.
         """
 
         from .galactic import _GalacticPriorTerm
@@ -525,6 +529,27 @@ class BayesModel:
             derived_priors=derived_priors,
             orbit_prior=orbit_prior,
         )
+        if source_from_provider:
+            from .priors import CmdFluxSupport
+
+            if term.mode != "joint_cmd" or not term.provider_metadata.get("theta_star_owned"):
+                raise ValueError("source_from_provider requires a joint provider owning theta_star")
+            if (term.provider_metadata.get("theta_star_measure") != "log"
+                    or term.provider_metadata["units"].get("theta_star") != "mas"):
+                raise ValueError("source_from_provider requires density in log(theta_star / mas)")
+            if self._photometry_spec is None or self._likelihood_configured:
+                raise ValueError("configure photometry before source_from_provider and likelihood after it")
+            fluxes = term.calibration_flux_names
+            if set(fluxes) != {f"Fs_{dataset}" for dataset in self._flux_dataset_names}:
+                raise ValueError("calibrated fluxes must match the sampled photometry datasets")
+            required = {"theta_star", *fluxes}
+            if not required.issubset(term.names) or required.intersection(term.physical_output_names):
+                raise ValueError("the joint provider must consume theta_star and both sampled fluxes")
+            if self._theta_star_configured or required.intersection((*self.param_names, *self._fixed)):
+                raise ValueError("source_from_provider requires undeclared source fluxes and theta_star")
+            self.theta_star(provider_owned=True)
+            for flux in fluxes:
+                self.prior(flux, CmdFluxSupport())
         self._galactic_prior_term = term
         if physical_adapter is not None:
             # An adapted Galactic state can be outside physical support before

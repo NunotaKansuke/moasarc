@@ -9,7 +9,7 @@ description = "HMC-first microlensing model construction"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "gapmoe @ git+https://github.com/NunotaKansuke/gapmoe.git@025adbc6bad812085fb3ea12480433c3def56588",
+    "gapmoe @ git+https://github.com/NunotaKansuke/gapmoe.git@ae09de4cecb108eaf2ef5e72ddf83ec7e2a7bfd1",
     "lcbinint[jax] @ git+https://github.com/NunotaKansuke/lcbinint.git@84d9fd0f5138d5867e797fe102b387cf3c6098d9",
     "jax>=0.4.31",
     "numpy>=1.24",

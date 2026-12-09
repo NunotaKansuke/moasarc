@@ -41,10 +41,22 @@ The grid relation is a conditional density in the natural logarithm of angular r
 
 The table uses PARSEC v1.2S and COLIBRI at zero extinction. The bundled AB–Vega offsets use the mean effective area across the 18 detectors and the CALSPEC Vega spectrum. Use the calibration of the data product for observed photometry. [Padova photometric systems](https://stev.oapd.inaf.it/cmd_3.8/photsys.html) · [Roman effective areas](https://github.com/RomanSpaceTelescope/roman-technical-information/tree/14a9b0c98b0da723d0f2e4c6277956183c1fdd06/roman_technical_information/data/WideFieldInstrument/Imaging/EffectiveAreas) · [CALSPEC Vega spectrum](https://ssb.stsci.edu/trds/calspec/alpha_lyr_stis_010.fits)
 
-For joint Galactic source inference, construct `gapmoe.Isochrone.from_sample_grids(...)`
-from one weighted grid per Galactic component and pass it as `source` to
-`gapmoe.Model`. Register that model through `gapmoe.MoasarcGalaxyProvider`
-with `mode="joint_cmd"`, calibrated source fluxes, and `theta_star_owned=True`.
-In MOASARC, use `model.galactic_prior(provider)`, `model.theta_star(provider_owned=True)`,
-and `CmdFluxSupport` for the calibrated source fluxes. GAPMOE then supplies
-the photometric and angular-radius factors together at each sampled distance.
+## Joint Galactic source inference
+
+Build the stellar population once in GAPMOE. Each component supplies an isochrone grid of absolute magnitudes, stellar radii and row probability masses. The intrinsic widths below are in reference magnitude, colour and natural log radius.
+
+```python
+stars = gapmoe.StellarModel.population(
+    grids, bands=("V", "I"), cmd_sigma=(sigma_I, sigma_VI),
+    log_radius_sigma=sigma_ln_R,
+)
+galaxy = gapmoe.Model(
+    gapmoe.ParamType(parallax=True, distance="sample"),
+    l=l_deg, b=b_deg, source=stars, backend=backend, extinction=extinction_at_rc,
+)
+prior = galaxy.moasarc_prior(calibrations=calibrations, context={"vEarth": v_earth})
+model.photometry(reference="surveyI")
+model.galactic_prior(prior, source_from_provider=True)
+```
+
+Map each band to its apparent-magnitude calibration, for example `gapmoe.MagnitudeCalibration("Fs_surveyI", zp_I)` for the I band. GAPMOE evaluates the joint flux and angular-radius density at each source distance. MOASARC registers the two calibrated source fluxes and the sampled angular radius. Configure blend fluxes, noise and the light-curve likelihood as usual.

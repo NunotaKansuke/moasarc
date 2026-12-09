@@ -25,7 +25,7 @@ existing solution between frames. [Geometry conventions](ecosystem/geometry-brid
 | `model.photometry(reference=...)` with `model.likelihood("gaussian")` | Sample band fluxes jointly. Declare flux priors and fix or model each residual error scale. |
 | `model.uniform_parallax_amplitude(upper=2)` | Uniform amplitude from zero to the upper limit and isotropic direction, sampled using two Gaussian latent coordinates. Draws contain north and east components. |
 | `model.theta_star(relation)` | Conditional source angular radius given sampled source fluxes. Supply the band calibration, extinction and model scatter. |
-| `model.galactic_prior(provider)` | Evaluate the Galactic density in the posterior. In joint CMD mode, use calibrated fluxes with `CmdFluxSupport` and declare which component supplies the source-radius density. |
+| `model.galactic_prior(provider)` | Evaluate the Galactic density in the posterior. After photometry, use `source_from_provider=True` for a joint provider that supplies calibrated flux and log angular-radius densities. This registers both flux supports and the sampled radius. |
 
 Priors apply to physical parameters. The compiled target includes the
 Jacobian for its sampler coordinates. Declare any desired additional joint
