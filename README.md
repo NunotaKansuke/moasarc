@@ -15,13 +15,14 @@ Each notebook includes the fitted light curve, corner plots, injected values, sa
 
 ## Installation
 
-From this checkout, use Python 3.10 or later with a C++17 compiler, CMake and the GSL development libraries. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/4fa626d36f56934d55469b559eb779b937489a67/README.md#developer-install)
+Install from this checkout with Python 3.10+, Git, a C++17 compiler, CMake and GSL development headers and libraries. Set `GSL_ROOT` if GSL is installed outside the compiler’s search path.
 
 ```sh
-python -m pip install '.[diagnostics]' jupyterlab corner
-python -m pip install 'lcbinint @ git+https://github.com/NunotaKansuke/lcbinint.git@4fa626d36f56934d55469b559eb779b937489a67'
+python -m pip install .
 ```
 
-Open the notebooks from `examples/`. The parallax notebook includes the additional gapmoe setup for its Galactic fit.
+This builds the pinned algebraic-boundary version of lcbinint in Release mode with JAX CPU FFI. MOASARC uses it by default for binary-lens photometry. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/84d9fd0f5138d5867e797fe102b387cf3c6098d9/README.md#developer-install)
+
+For Galactic inference, install `python -m pip install '.[galactic]'`. To run both notebooks, use `python -m pip install '.[galactic,diagnostics]' jupyterlab corner` and open them from `examples/`. The [parallax notebook](examples/RMDC_321529.ipynb) explains how to prepare the sightline-specific prior tables.
 
 [Modeling reference](docs/modeling.md) · [Source-star models](docs/research/source-star-model.md) · [Architecture](docs/architecture.md)
