@@ -15,3 +15,5 @@ The three-season ephemeris for 321529 retains one row per distinct epoch time wi
 The two-band example uses [the calibration for 321529](rmdc26_321529_calibration.json). Its foreground extinction uses the median over other RMDC events within 0.01 degrees. Band offsets and extinction slopes were calibrated on nine other simulated stars, excluding 321529. These values are specific to this RMDC example. The candidate solution initializes the chains.
 
 For 334943, the static injection uses the lens center of mass, with the trajectory angle and impact parameter expressed in the fitted convention. For 321529, the mass marker includes the host and planet.
+
+For 321529, the bundled catalog fields `t0lens1` (BJD), `u0lens1`, `alpha` (degrees), `thetaE` (mas), and `murel_helio_delta` and `murel_helio_alpha` (north and east, mas/yr) define the trajectory markers. The [321529 notebook](../RMDC_321529.ipynb) uses the Roman tangent at primary closest approach, shifts the origin to the binary center of mass, and expresses the trajectory in the Earth tangent at the fit's reference epoch.
