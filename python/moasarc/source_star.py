@@ -1,4 +1,4 @@
-"""Compatibility imports for the GAPMOE source-star models used by MOASARC."""
+"""Compatibility imports for the gapmoe source-star models used by moasarc."""
 
 from gapmoe.source_star import (
     ROMAN_AB_MINUS_VEGA,

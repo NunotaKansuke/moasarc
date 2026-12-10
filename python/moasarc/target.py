@@ -492,7 +492,7 @@ class CompiledTarget:
 
         def value_and_grad_callback(position):
             # Keep the memory contract explicit when vectorized or parallel
-            # chains are requested. The default MOASARC chain method is
+            # chains are requested. The default moasarc chain method is
             # sequential, so this is normally one callback per evaluation.
             return jax.pure_callback(
                 evaluate,

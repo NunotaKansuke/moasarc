@@ -1,6 +1,6 @@
 # Velocity-stereographic orbit chart
 
-This document records the first MOASARC migration of the MB21333 HMC orbit
+This document records the first moasarc migration of the MB21333 HMC orbit
 chart. It is an independent chart family; it does not replace `linear` or the
 reserved `q` chart, and it does not add the Kepler eccentricity-vector
 coordinates.
@@ -159,7 +159,7 @@ The implementation follows
 5. The chart and gamma-map targets add their respective JAX autodiff
    `slogdet` terms once; the gapmoe physical Jacobian remains external.
 
-The MOASARC implementation additionally makes the radial origin differentiable
+The moasarc implementation additionally makes the radial origin differentiable
 and exposes configuration/metadata instead of hard-coding MB21333 values.
 
 ## Verification and scope

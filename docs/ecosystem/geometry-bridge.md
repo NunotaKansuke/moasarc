@@ -1,8 +1,8 @@
-# MOASARC-owned geometry bridge — 2026-09-08
+# moasarc-owned geometry bridge — 2026-09-08
 
 ## Ownership and execution
 
-MOASARC owns the event-to-geometry equations and their derivatives. The native
+moasarc owns the event-to-geometry equations and their derivatives. The native
 engines do not receive time, sky coordinates, orbital elements or a Bayesian
 model on the batch route. The existing public entry points remain unchanged:
 
@@ -112,7 +112,7 @@ term. Out-of-table observations fail at preparation instead of extrapolating.
 
 ## Caches, lifetime and numerical semantics
 
-MOASARC keeps resolved adapters/JIT targets for prediction and likelihood.
+moasarc keeps resolved adapters/JIT targets for prediction and likelihood.
 Annual projections are shared through a bounded preparation cache; distinct
 observer datasets retain their own prepared geometry. Under a compiled target,
 geometry, its chain rule and the native invocation form one JAX executable.
@@ -167,12 +167,12 @@ thread and records inputs, plans and source/binary hashes.
 
 ## Source provenance
 
-Orbital primitives were adapted into MOASARC from
+Orbital primitives were adapted into moasarc from
 `lcbinint/python/lcbinint_jax/higher_order.py` at `08c9e39`; all runtime ownership
-and subsequent fixes are local to MOASARC. Native comparisons use the isolated
+and subsequent fixes are local to moasarc. Native comparisons use the isolated
 integration checkout, not the concurrently edited original working tree.
 The Earth table is copied unchanged from lcbinint's
-`data/earth_orbital_parallax_table.txt` and packaged with MOASARC. Its original
+`data/earth_orbital_parallax_table.txt` and packaged with moasarc. Its original
 Horizons/DE441/ICRF header is retained; SHA-256 is
 `15215b372b6e4ebdedb99832080c7fff4e21f8125624da9318ae13e2057e5db0`.
 No magnification-engine installation is needed to construct geometry itself.

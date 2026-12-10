@@ -1,4 +1,4 @@
-"""Engine-specific preparation owned by a MOASARC curve adapter.
+"""Engine-specific preparation owned by a moasarc curve adapter.
 
 Preparation is intentionally separate from the numerical target.  It records
 which backend plan was calibrated and may provide a fixed grouped callable,
@@ -143,7 +143,7 @@ def _candidate_resolution(options, plan):
 
 
 # ``binary_magnification_native_pipeline_trajectory`` accepts only the
-# calibrated resolution buckets.  Keep this small copy in the MOASARC
+# calibrated resolution buckets.  Keep this small copy in the moasarc
 # preparation boundary rather than making a private lcbinint implementation
 # detail part of the public API.
 _NATIVE_RESOLUTION_BUCKETS = (
@@ -174,7 +174,7 @@ def _native_route_reference(
     """Evaluate lcbinint's ordinary finite-source dispatcher once at prepare.
 
     The returned route/magnification is a preparation-time oracle.  The
-    steady-state MOASARC callable is still built from ``planned`` fixed-route
+    steady-state moasarc callable is still built from ``planned`` fixed-route
     functions below, so no route discovery is performed inside an HMC trace.
     """
 
@@ -264,7 +264,7 @@ def _make_planned_function(planned, methods, resolutions, moment_mode, plan):
 
     The repository's current branch accepts explicit tolerance controls, while
     the installed stable lcbinint wheel keeps those controls in its route
-    defaults.  MOASARC can use either without changing the public engine API.
+    defaults.  moasarc can use either without changing the public engine API.
     """
 
     kwargs = {"moment_mode": moment_mode}

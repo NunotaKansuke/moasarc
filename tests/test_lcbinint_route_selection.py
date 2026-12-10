@@ -171,7 +171,7 @@ def test_uniform_batch_curve_uses_ordinary_pipeline_for_finite_values_and_gradie
 
 
 def test_uniform_ordinary_pipeline_chunks_long_dataset():
-    # Keep this just above the MOASARC chunk boundary.  The assertion is about
+    # Keep this just above the moasarc chunk boundary.  The assertion is about
     # the public curve contract: chunking must not expose padding or turn a
     # finite ordinary integration into the algebraic NaN contract.
     times = np.linspace(7980.0, 8020.0, 257)

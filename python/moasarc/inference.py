@@ -474,7 +474,7 @@ def _residual_functions(target, operation="least_squares"):
     return (
         jax.jit(residuals),
         # Light curves normally have many more residuals than parameters, and
-        # MOASARC's native engines expose JVPs. Forward-mode therefore avoids
+        # moasarc's native engines expose JVPs. Forward-mode therefore avoids
         # one reverse sweep per observation while still materializing only the
         # finite residual-by-parameter matrix required by SciPy LM/TRF.
         jax.jit(jax.jacfwd(residuals)),

@@ -123,7 +123,7 @@ def test_prepared_observation_times_cannot_silently_change():
 
 
 def _check_linear_native_reference(site, times, actual, native):
-    # MOASARC owns the trajectory and retains linear observer interpolation.
+    # moasarc owns the trajectory and retains linear observer interpolation.
     # The experiment LightCurve switched its observer ephemeris to Hermite.
     from lcbinint_jax import cpp_backend
 

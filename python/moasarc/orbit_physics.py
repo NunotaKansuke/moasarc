@@ -9,7 +9,7 @@ gapmoe light-curve vector.
 No theta-star relation is inferred here.  A caller supplies the realized
 ``theta_star`` (including whatever stochastic scatter its model samples), and
 the adapters preserve it unchanged.  The Kepler Galactic adapter below is the
-MOASARC-owned replacement for the old gapmoe light-curve-to-Galactic map: it
+moasarc-owned replacement for the old gapmoe light-curve-to-Galactic map: it
 receives the already decoded light-curve values, returns the final physical
 coordinates, and contributes that map's Jacobian exactly once.  gapmoe is then
 used only as a density provider on those final physical coordinates.
@@ -111,7 +111,7 @@ def rebase_kepler_reference(
     This public boundary converts ``(s, alpha, g1, g2, g3, r_s, a_s)``
     together.  It is useful when importing a legacy chain whose orbital state
     was defined at a sampled ``t0`` into a target with a fixed ``t_ref``.
-    The dynamics remain the MOASARC Kepler kernel; no event-specific
+    The dynamics remain the moasarc Kepler kernel; no event-specific
     coordinate algebra belongs in the caller.
     """
 
@@ -176,10 +176,10 @@ def rebase_parallax_reference(
 def _theta_from_named_values(values: Mapping[str, Any], config):
     """Assemble the adapter's canonical log/rho-raw theta from model values.
 
-    MOASARC's public geometry names are physical (``tE``, ``rho``, ``q``,
+    moasarc's public geometry names are physical (``tE``, ``rho``, ``q``,
     ``s``), while the historical MB21333 helper used log/interval coordinates.
     The low-level adapter still accepts the historical vector unchanged; this
-    bridge lets the compiled target use ordinary MOASARC physical names without
+    bridge lets the compiled target use ordinary moasarc physical names without
     asking callers to write another closure.
     """
 
@@ -277,13 +277,13 @@ class CircularOrbitAdapterConfig:
 
     The defaults reproduce the physical constants and DS interval used by
     the MB21333 driver.  The sampler-side chart is still configured
-    separately, so a generic MOASARC chart is not forced to inherit an event's
+    separately, so a generic moasarc chart is not forced to inherit an event's
     bounds or coordinate calibration.
 
     ``ds_raw_center`` and ``ds_raw_scale`` describe the old HMC context's
     affine map from the chart's first coordinate to the raw coordinate passed
     to the historical ``gamma_from_ds_ratios`` helper.  They default to an
-    identity map, which is the natural MOASARC contract.
+    identity map, which is the natural moasarc contract.
     """
 
     ds_config: DSRawConfig = field(
@@ -1917,11 +1917,11 @@ def _signed_safe(value, tiny):
 
 
 def _kepler_galactic_map_classical(theta, theta_star, v_earth, *, config, safe=False):
-    """MOASARC-owned LC-to-Galactic Kepler map.
+    """moasarc-owned LC-to-Galactic Kepler map.
 
     The expression intentionally mirrors gapmoe's historical
     ``BinaryKeplerParamType`` algebra, but the ownership is different: this
-    function is part of the MOASARC parameterization contract and gapmoe only
+    function is part of the moasarc parameterization contract and gapmoe only
     evaluates ``log_density((ML, DL, DS, mu_N, mu_E), ...)`` afterwards.
 
     ``theta`` is ordered as ``(t0,tE,u0,rho,q,s,alpha,piEN,piEE,g1,g2,g3,

@@ -1,6 +1,6 @@
 # Angular source radius from photometry
 
-GAPMOE owns the stellar relations, weighted grids, radius densities, and Roman isochrone table. MOASARC exposes those objects and connects them to sampled source fluxes.
+gapmoe owns the stellar relations, weighted grids, radius densities, and Roman isochrone table. moasarc exposes those objects and connects them to sampled source fluxes.
 
 Use calibrated, dereddened **source** magnitudes. Specify the color bands, reference magnitude and relation explicitly.
 
@@ -43,7 +43,7 @@ The table uses PARSEC v1.2S and COLIBRI at zero extinction. The bundled AB–Veg
 
 ## Joint Galactic source inference
 
-Build the stellar population once in GAPMOE. Each component supplies an isochrone grid of absolute magnitudes, stellar radii and row probability masses. The intrinsic widths below are in reference magnitude, colour and natural log radius.
+Build the stellar population once in gapmoe. Each component supplies an isochrone grid of absolute magnitudes, stellar radii and row probability masses. The intrinsic widths below are in reference magnitude, colour and natural log radius.
 
 ```python
 stars = gapmoe.StellarModel.population(
@@ -59,13 +59,13 @@ model.photometry(reference="surveyI")
 model.galactic_prior(prior, source_from_provider=True)
 ```
 
-Map each band to its apparent-magnitude calibration, for example `gapmoe.MagnitudeCalibration("Fs_surveyI", zp_I)` for the I band. GAPMOE evaluates the joint flux and angular-radius density at each source distance. MOASARC registers the two calibrated source fluxes and the sampled angular radius. Configure blend fluxes, noise and the light-curve likelihood as usual.
+Map each band to its apparent-magnitude calibration, for example `gapmoe.MagnitudeCalibration("Fs_surveyI", zp_I)` for the I band. gapmoe evaluates the joint flux and angular-radius density at each source distance. moasarc registers the two calibrated source fluxes and the sampled angular radius. Configure blend fluxes, noise and the light-curve likelihood as usual.
 
 
 ### Choose the source photometry when attaching a galaxy
 
-A GAPMOE histogram prepared with two source bands already contains its galaxy's
-CMD and radius moments. Open it once and pass the GAPMOE Model to the inference
+A gapmoe histogram prepared with two source bands already contains its galaxy's
+CMD and radius moments. Open it once and pass the gapmoe Model to the inference
 declaration after configuring photometry:
 
 ```python
@@ -78,7 +78,7 @@ model.galactic_prior(
 )
 ```
 
-The default for a GAPMOE Model is `conditional`. Use it to condition on colour and brightness and give each sampled
+The default for a gapmoe Model is `conditional`. Use it to condition on colour and brightness and give each sampled
 source flux its own proper prior. Use `joint_cmd` to assign the population CMD
 prior to the two fluxes. With `source_from_provider=True`, the population also
 supplies the conditional angular-radius density. In joint mode this call
@@ -86,10 +86,10 @@ registers the two flux supports as well. To use an empirical surface-brightness
 relation, set `source_from_provider=False` and configure `model.theta_star(relation)`.
 In that case register `CmdFluxSupport()` for each flux in joint mode.
 
-For a Roman WFI pair, prepare the GAPMOE histogram with
+For a Roman WFI pair, prepare the gapmoe histogram with
 `source_bands=("F087mag", "F146mag")`. Its CMD and conditional stellar radii
 come from the genulens Roman2024 Vega grid. For observed fluxes in µJy,
 `MagnitudeCalibration.roman_microjy("F146mag", "Fs_F146")` applies the
 F146 AB-to-Vega offset. For datasets in instrument flux units use their
 measured Vega zero points, as in the RMDC notebook. Set band extinction on
-the GAPMOE Model and pass the calibrations to `galactic_prior`.
+the gapmoe Model and pass the calibrations to `galactic_prior`.

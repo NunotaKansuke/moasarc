@@ -1,4 +1,4 @@
-"""Prepared physical geometry, owned entirely by MOASARC.
+"""Prepared physical geometry, owned entirely by moasarc.
 
 Native boundary order is x,y,rho,q,s in the VBM centre-of-mass frame.
 Observation-dependent parallax coefficients are prepared once in float64.
@@ -214,7 +214,7 @@ def rebase_parallax_reference(
     """Convert between reference epochs and observers (None denotes Earth).
 
     The legacy VBMicrolensing convention used by the old Kepler chains takes
-    the parallax linearization point to be the sampled ``t0``.  MOASARC's
+    the parallax linearization point to be the sampled ``t0``.  moasarc's
     prepared geometry uses one fixed ``MicrolensModel.t_ref`` so that
     ephemeris coefficients are immutable inside HMC.  The two conventions are
     related by an exact affine change of the rectilinear trajectory:

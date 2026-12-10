@@ -1,6 +1,6 @@
 # Unified orbit-adapter target pipeline
 
-MOASARC now has one explicit route for event-side orbit adapters:
+moasarc now has one explicit route for event-side orbit adapters:
 
 ```text
 raw sampler coordinates
@@ -91,7 +91,7 @@ They remain a reporting-only convention, with
 `nu=lam-omega` away from `e=0`.
 
 The Galactic provider receives only `(ML,DL,DS,mu_N,mu_E)` and evaluates a
-density.  MOASARC owns the LC-to-Galactic map and its Jacobian exactly once;
+density.  moasarc owns the LC-to-Galactic map and its Jacobian exactly once;
 gapmoe is not asked to repeat that transformation.
 
 The photometric Kepler kernel also uses the same reference-state idea.  It

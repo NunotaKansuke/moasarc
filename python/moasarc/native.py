@@ -1,4 +1,4 @@
-"""Run an existing pure_cpp photometry configuration from the MOASARC API."""
+"""Run an existing pure_cpp photometry configuration from the moasarc API."""
 
 import csv
 import io

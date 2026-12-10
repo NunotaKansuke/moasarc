@@ -5,7 +5,7 @@ chain methods.  Callback-backed native photometry can still benefit from
 independent OS processes: each process owns its native target and one
 sequential chain, so host callbacks do not serialize through one process.
 
-MOASARC provides the reusable outer runner for that case:
+moasarc provides the reusable outer runner for that case:
 
 ```python
 import moasarc

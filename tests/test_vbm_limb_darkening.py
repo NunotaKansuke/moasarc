@@ -1,4 +1,4 @@
-"""MOASARC integration tests for autodiff-vbm linear limb darkening."""
+"""moasarc integration tests for autodiff-vbm linear limb darkening."""
 
 import numpy as np
 import pytest
@@ -123,7 +123,7 @@ def test_moasarc_vbm_linear_ld_matches_direct_curve_and_has_jvp():
     # Do not finite-difference the coarse adaptive radial mesh here: a tiny
     # primal perturbation may legitimately select a different annulus set.
     # Fixed-mesh/plateau FD acceptance is covered in autodiff-vbm itself; this
-    # integration test verifies that MOASARC preserves that analytic JVP.
+    # integration test verifies that moasarc preserves that analytic JVP.
 
 
 def test_vbm_linear_ld_diagnostics_and_compiled_metadata_are_explicit():

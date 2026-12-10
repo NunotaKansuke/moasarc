@@ -1,4 +1,4 @@
-"""MOASARC-owned orbital primitives.
+"""moasarc-owned orbital primitives.
 
 Adapted from lcbinint/python/lcbinint_jax/higher_order.py at 08c9e39.
 Runtime dependencies are JAX/NumPy only; magnification engines do not own
@@ -237,7 +237,7 @@ def kepler_orbital_motion(
 ):
     """Propagate a bound Kepler state through a Cartesian reference state.
 
-    ``r0`` and ``v0`` are reconstructed directly from the natural MOASARC
+    ``r0`` and ``v0`` are reconstructed directly from the natural moasarc
     coordinates and propagated with the elliptic f/g equations.  This is
     algebraically equivalent to the former LRL-unit-vector implementation
     away from the circular limit, but does not form ``A/|A|``.  Therefore the

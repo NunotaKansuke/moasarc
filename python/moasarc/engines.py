@@ -285,7 +285,7 @@ def _resolve_plan(engine, prototype):
         if c != 0.0:
             _vbm_limb_darkening_api()
                 # The VBM LD ABI owns the complete point/hexadecapole/finite
-                # route.  MOASARC passes geometry and tolerances only.
+                # route.  moasarc passes geometry and tolerances only.
             integrator = "autodiff-vbm-linear-limb-darkening-v3"
             native_policy = "vbm-linear-limb-darkening-v3"
         else:
@@ -379,7 +379,7 @@ def _vbm_limb_darkening_api():
 
 
 def _vbm_native_contract_available():
-    """Whether the loaded backend still exposes MOASARC's old native ABI."""
+    """Whether the loaded backend still exposes moasarc's old native ABI."""
 
     backend = _import_backend("autodiff_vbm")
     kernel = getattr(backend, "_kernel", None)
@@ -538,7 +538,7 @@ def _trajectory(values, times):
 def _vbm_limb_darkening_result(geometry, plan, *, jacobian):
     """Evaluate linear LD through VBM's one-call route dispatcher.
 
-    The native handler owns point -> hexadecapole -> finite selection.  MOASARC
+    The native handler owns point -> hexadecapole -> finite selection.  moasarc
     only removes the fixed limb-profile lane from the public geometry Jacobian.
     """
 
@@ -1157,7 +1157,7 @@ def _ordinary_lcbinint_pipeline_result(
     ask for the low-level algebraic certificate still receive that ABI's exact
     status/NaN contract, while model likelihoods get a finite value whenever
     the ordinary point/hexadecapole/inverse-ray pipeline converges.  The
-    route is selected independently for every epoch by lcbinint; MOASARC does
+    route is selected independently for every epoch by lcbinint; moasarc does
     not force all limb-darkened epochs through finite-source integration.
     """
 

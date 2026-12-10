@@ -206,7 +206,7 @@ class BayesModel:
         before ``likelihood('gaussian')``.  ``noise='absolute_ratio'`` enables
         the dataset-local absolute-error-scale/floor-ratio parameterization;
         the default retains the legacy ``log_k_<dataset>`` route.  By default,
-        MOASARC samples the HMC flux chart as ``(Fs, Fbase)``
+        moasarc samples the HMC flux chart as ``(Fs, Fbase)``
         while exposing the physical blend flux ``Fb = Fbase - Fs`` to the
         likelihood and downstream model terms.  The explicit
         ``flux_parameterization='independent'`` value is retained only as a
@@ -508,7 +508,7 @@ class BayesModel:
         the decoded orbit, such as a time-uniform phase and uniform
         eccentricity.
 
-        Pass a GAPMOE Model with source_photometry="conditional" or "joint_cmd"
+        Pass a gapmoe Model with source_photometry="conditional" or "joint_cmd"
         and band calibrations to choose the source-flux measure at inference.
         A conditional provider requires separate proper priors for sampled fluxes.
         With source_from_provider=True, call photometry first. A joint provider

@@ -53,7 +53,7 @@ class PhotometricNoiseConfig:
     ``legacy_scale`` preserves the existing API and samples one
     ``log_k_<dataset>`` per dataset.  ``absolute_ratio`` samples instead the
     positive physical parameters ``error_scale_<dataset>`` and
-    ``error_floor_ratio_<dataset>``; MOASARC owns their log sampler charts.
+    ``error_floor_ratio_<dataset>``; moasarc owns their log sampler charts.
     For quoted errors ``sigma_i`` and the dataset reference scale
     ``sigma_*``, the latter is
 

@@ -797,7 +797,7 @@ def test_lcbinint_corpus_fixture_is_an_exact_source_transcription():
     assert bins == case["source_bins"]
     assert expected == case["expected_source_value"]
 
-    # MOASARC's public q is reciprocal at the lcbinint native boundary.
+    # moasarc's public q is reciprocal at the lcbinint native boundary.
     expected_pack = _packs(case["physical"], case["times"])[1][0]
     np.testing.assert_array_equal(
         expected_pack,
