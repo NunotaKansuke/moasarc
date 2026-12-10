@@ -1231,14 +1231,19 @@ class NUTS:
             adapt_mass_matrix=self.config.adapt_mass_matrix,
             **({} if self.config.step_size is None else {"step_size": self.config.step_size}),
         )
+        show_progress = self.config.progress_bar if progress_bar is None else progress_bar
         mcmc = MCMC(
             kernel,
             num_warmup=int(warmup),
             num_samples=int(samples),
             num_chains=int(chains),
             chain_method=self.config.chain_method,
-            progress_bar=self.config.progress_bar if progress_bar is None else progress_bar,
+            progress_bar=show_progress,
         )
+        if self.config.iteration_log_path is not None and show_progress:
+            # numpyro turns the progress bar off when CI is set, which also
+            # skips the per-iteration hook the iteration log is written from.
+            mcmc.progress_bar = True
         with _progress_log(self.config.progress_log_path):
             print(
                 f"[moasarc] role={role} chains={chains} warmup={warmup} "
