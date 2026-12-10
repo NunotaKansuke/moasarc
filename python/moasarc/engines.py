@@ -984,9 +984,10 @@ def compile_m1_curve(engine, physical, times, plan, *, tangent_ld=None):
 class Engine:
     """Select a magnification implementation without exposing its API.
 
-    ``auto`` chooses ``vbm`` for a uniform source and ``lcbinint`` when a
-    dataset has non-zero limb darkening.  The choice is made once when a
-    likelihood is built and therefore cannot change inside an HMC trajectory.
+    ``auto`` chooses ``lcbinint``, which the base installation builds.
+    ``vbm`` needs the separately installed autodiff-vbm package and is used
+    only when requested by name.  The choice is made once when a likelihood
+    is built and therefore cannot change inside an HMC trajectory.
     """
 
     name: str = "auto"
@@ -1001,9 +1002,7 @@ class Engine:
         limb_darkening = limb_darkening or LimbDarkening.none()
         if not isinstance(limb_darkening, LimbDarkening):
             raise TypeError("limb_darkening must be moasarc.LimbDarkening")
-        has_profile = limb_darkening.c != 0.0 or limb_darkening.d != 0.0
-        selected = "lcbinint" if self.name == "auto" and has_profile else self.name
-        selected = "vbm" if selected == "auto" else selected
+        selected = "lcbinint" if self.name == "auto" else self.name
         if selected == "vbm" and limb_darkening.d != 0.0:
             raise ValueError(
                 "autodiff-vbm currently supports only linear limb darkening "

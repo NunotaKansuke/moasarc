@@ -71,6 +71,7 @@ def test_outer_rejection_retains_matching_cached_values():
         )
 
 
+@pytest.mark.vbm
 def test_public_cadence_two_bands_with_joint_fluxes_and_warmup():
     import moasarc as m
 
@@ -191,6 +192,7 @@ def test_farfield_transitions_and_central_gradient():
         assert values[1] == pytest.approx((2. + pspl) / 2 if kind == "sigmoid" else 2.)
 
 
+@pytest.mark.vbm
 def test_shared_nodes_use_full_engine_pilots_and_correct_to_same_target():
     import moasarc as m
 

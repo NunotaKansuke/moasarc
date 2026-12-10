@@ -87,6 +87,7 @@ def _brute_force(term, values, r, fs=None):
     return top + math.log(total)
 
 
+@pytest.mark.vbm
 @pytest.mark.parametrize("sampled", [(), ("I",)])
 def test_marginal_matches_brute_force_integral_at_fixed_floor(sampled):
     model = _model(sampled)
@@ -102,6 +103,7 @@ def test_marginal_matches_brute_force_integral_at_fixed_floor(sampled):
         assert actual == pytest.approx(expected, abs=2.0e-3)
 
 
+@pytest.mark.vbm
 def test_floor_quadrature_converges():
     values = dict(PARAMETERS)
     coarse = _model().likelihood("marginal", jitter_nodes=24)
@@ -111,6 +113,7 @@ def test_floor_quadrature_converges():
     )
 
 
+@pytest.mark.vbm
 def test_marginal_model_exposes_only_geometry_and_sampled_fluxes():
     model = _model(("I",))
     component = model.likelihood("marginal")
@@ -126,6 +129,7 @@ def test_marginal_model_exposes_only_geometry_and_sampled_fluxes():
         model2.likelihood("gaussian")
 
 
+@pytest.mark.vbm
 def test_marginal_gradient_is_finite():
     component = _model(("I",)).likelihood("marginal")
     names = ("t0", "u0", "tE")
@@ -185,6 +189,7 @@ def _theta_term_of(model):
                 if isinstance(getattr(t, "component", None), _ThetaStarTerm))
 
 
+@pytest.mark.vbm
 @pytest.mark.parametrize("nodes", [16, 32])
 def test_flux_integration_matches_dense_quadrature_of_sampled_version(nodes):
     values = dict(PARAMETERS, theta_star=math.exp(0.3 * math.log(1.2 / 0.8) - 6.0))
@@ -216,6 +221,7 @@ def test_flux_integration_matches_dense_quadrature_of_sampled_version(nodes):
     assert integrated == pytest.approx(top + math.log(total), abs=5.0e-3)
 
 
+@pytest.mark.vbm
 def test_flux_integration_gradient_is_finite():
     model = _physical_model(("I", "V"))
     model.theta_star(relation=_relation)

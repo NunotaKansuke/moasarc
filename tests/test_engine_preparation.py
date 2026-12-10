@@ -143,6 +143,7 @@ def test_orbit_point_route_keeps_point_source_plan_and_geometry_jvp():
     assert np.isfinite(gradient)
 
 
+@pytest.mark.vbm
 def test_vbm_preparation_is_explicit_jit_only_not_fake_route_calibration():
     model = moasarc.BayesModel(
         data=data(),

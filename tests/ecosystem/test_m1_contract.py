@@ -401,6 +401,7 @@ def test_public_scalar_vs_batch_values_baseline(engine):
     _assert_scaled_close(batch, scalar, TOLERANCE["scalar_batch_scaled"])
 
 
+@pytest.mark.vbm
 def test_review_vbm_ordinary_and_jvp_primal_are_bitwise_equal():
     import jax
 
@@ -415,6 +416,7 @@ def test_review_vbm_ordinary_and_jvp_primal_are_bitwise_equal():
     np.testing.assert_allclose(np.asarray(ordinary), np.asarray(primal), rtol=1e-13, atol=0.0)
 
 
+@pytest.mark.vbm
 def test_vbm_ordinary_and_value_and_grad_scalar_use_documented_f64_tolerance():
     _assert_scalar_reduction_primal("vbm")
 
@@ -444,6 +446,7 @@ def _assert_scalar_reduction_primal(engine):
     )
 
 
+@pytest.mark.vbm
 def test_vbm_vector_and_scalar_aux_aplan_are_one_target():
     _assert_vector_and_scalar_aux_aplan("vbm")
 
@@ -561,6 +564,7 @@ def test_multistep_physical_fd_selects_plateau_before_ad_scaffold(engine):
         )
 
 
+@pytest.mark.vbm
 def test_regular_uniform_cross_engine_parity():
     case = FIXTURE["cases"]["regular_uniform"]
     np.testing.assert_allclose(
@@ -832,6 +836,7 @@ def test_lcbinint_corpus_source_case_reproduces_recorded_value():
     assert value == pytest.approx(case["expected_source_value"], rel=1.0e-8)
 
 
+@pytest.mark.vbm
 def test_analytic_contact_is_separate_from_smooth_acceptance():
     import runpy
     from decimal import Decimal, localcontext
@@ -860,6 +865,7 @@ def test_analytic_contact_is_separate_from_smooth_acceptance():
         assert not np.any(result.fallback_used)
 
 
+@pytest.mark.vbm
 def test_vbm_near_caustic_all_physical_gradients_against_independent_values():
     import moasarc
     import VBMicrolensing
@@ -894,14 +900,19 @@ def test_vbm_near_caustic_all_physical_gradients_against_independent_values():
         _assert_scaled_close(jacobian[0, column], extrapolates, 3e-4)
 
 
+@pytest.mark.vbm
 def test_runtime_source_and_native_build_provenance():
+    # This audits the exact native binaries recorded in the fixture, so it
+    # only applies on the machine and builds that produced them.
+    if "E01_EXPECT_LCBININT_BUILD" not in os.environ:
+        pytest.skip("audits the recorded E01 native binaries; set E01_EXPECT_LCBININT_BUILD to run it")
     import autodiff_vbm
     import autodiff_vbm._autodiff_vbm_native as autodiff_native
     import lcbinint
     import lcbinint._lcbinint as lcbinint_native
 
     provenance = FIXTURE["provenance"]
-    expected_lcbinint_build = os.environ.get("E01_EXPECT_LCBININT_BUILD", "lcbinint_geometry_runtime")
+    expected_lcbinint_build = os.environ["E01_EXPECT_LCBININT_BUILD"]
     assert expected_lcbinint_build in {
         "lcbinint_contract_base",
         "lcbinint_e02_runtime",

@@ -172,7 +172,7 @@ def test_public_two_band_example_compiles_without_sampling(monkeypatch):
     target = model.compile(initial_values={"t0": 0.})
     result = target.value_and_grad(target.initial_position)
     assert np.isfinite(np.asarray(result[0])).all() and np.isfinite(result[1]).all()
-    assert model.engine_diagnostics()["engines"] == {"I": "vbm", "R": "lcbinint"}
+    assert model.engine_diagnostics()["engines"] == {"I": "lcbinint", "R": "lcbinint"}
 
 
 def test_public_example_keeps_higher_order_configuration_explicit():
@@ -197,6 +197,7 @@ def test_adaptive_route_is_available_to_the_likelihood_target():
     assert np.isfinite(float(value))
 
 
+@pytest.mark.vbm
 def test_point_mask_is_preserved_when_traced():
     model = moasarc.BayesModel(
         data=data(), engine="vbm", numerics=moasarc.Numerics(finite_source="point"),
@@ -209,6 +210,7 @@ def test_point_mask_is_preserved_when_traced():
     np.testing.assert_array_equal(result, [0, 0])
 
 
+@pytest.mark.vbm
 def test_metadata_does_not_solve(monkeypatch):
     curve = moasarc.compile_m1_curve("vbm", P, data().time, moasarc.EvaluationPlan())
     def forbidden(*args):

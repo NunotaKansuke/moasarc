@@ -85,6 +85,7 @@ def _kepler_model(name, t_ref, *, data, numerics=None):
     return model, physical
 
 
+@pytest.mark.vbm
 @pytest.mark.parametrize("name,t_ref", EVENTS)
 def test_kepler_parallax_prediction_and_native_diagnostic_are_finite(name, t_ref):
     physical = _physical(t_ref)
@@ -114,6 +115,7 @@ def test_kepler_parallax_prediction_and_native_diagnostic_are_finite(name, t_ref
     assert np.all(np.asarray(diagnostics["status"]) == 0)
 
 
+@pytest.mark.vbm
 @pytest.mark.parametrize("name,t_ref", EVENTS)
 def test_kepler_photometric_target_log_density_and_gradient(name, t_ref):
     physical = _physical(t_ref)
@@ -154,6 +156,7 @@ def test_higher_order_legacy_route_is_rejected_explicitly():
         model._microlensing_terms()
 
 
+@pytest.mark.vbm
 def test_kepler_cadence_rebuilds_parallax_at_node_epochs():
     name, t_ref = EVENTS[0]
     time = t_ref + np.linspace(-1, 1, 129)

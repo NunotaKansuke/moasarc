@@ -41,7 +41,7 @@ def build_model():
 
 
 def build_higher_order_configuration():
-    """Prepare moasarc-owned geometry with both native magnification engines."""
+    """Prepare moasarc-owned geometry for the higher-order effects."""
     microlensing = moasarc.MicrolensModel(
         lens="binary",
         source="single",

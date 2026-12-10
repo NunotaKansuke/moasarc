@@ -55,9 +55,11 @@ relative probabilities.
 
 ## Engines and development
 
-lcbinint on CPU with float64 supports the two notebooks. Explicit
-`engine="auto"` can select autodiff-vbm for a uniform source. The
-[two-engine example](../examples/api_pipeline.py) exercises both backends.
+lcbinint on CPU with float64 is the default engine (`engine="auto"`) and
+supports the two notebooks. autodiff-vbm is an optional engine, installed
+separately and chosen with `engine="vbm"`; its tests skip when it is not
+installed. The [API example](../examples/api_pipeline.py) builds a two-band
+model.
 See the [installation instructions](../README.md#installation) and
 [architecture](architecture.md) for dependency and API details.
 

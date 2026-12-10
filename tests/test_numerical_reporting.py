@@ -52,6 +52,7 @@ def test_warning_choice_does_not_change_numeric_identity():
     assert replace(plan,warn_on_uncertified=True).identity() == plan.identity()
     assert replace(plan,strict=True).plan_hash() != plan.plan_hash()
 
+@pytest.mark.vbm
 def test_vbm_value_budget_exceedance_preserves_estimate_and_diagnostics():
     plan=moasarc.EvaluationPlan(value_atol=1e-30,value_rtol=1e-30)
     def evaluate(selected):

@@ -21,8 +21,8 @@ def _declare_m1_photometry(model):
         model.fixed(f"log_k_{dataset}", 0.0)
 
 
-def test_engine_selection_is_simple_and_frozen_by_source_profile():
-    assert moasarc.Engine().resolve() == "vbm"
+def test_auto_engine_selects_the_base_install_backend():
+    assert moasarc.Engine().resolve() == "lcbinint"
     assert moasarc.Engine().resolve(moasarc.LimbDarkening.linear(0.4)) == "lcbinint"
     assert moasarc.Engine("lcbinint").resolve() == "lcbinint"
     assert moasarc.Engine("autodiff-vbm").name == "vbm"
@@ -104,7 +104,7 @@ def test_joint_gaussian_selects_engines_and_uses_reference_flux_ratios():
     except ModuleNotFoundError as error:
         pytest.skip(str(error))
 
-    assert component.selected_engines == {"I": "vbm", "V": "lcbinint"}
+    assert component.selected_engines == {"I": "lcbinint", "V": "lcbinint"}
     assert {"Fs_I", "Fb_I", "Fs_V", "Fb_V"}.issubset(model.param_names)
     target = model.compile()
     assert "z_log_Fs_I" in target.coordinate_names
@@ -117,6 +117,7 @@ def test_joint_gaussian_selects_engines_and_uses_reference_flux_ratios():
     assert target.check_gradients().finite
 
 
+@pytest.mark.vbm
 def test_baseline_source_flux_chart_samples_fbase_and_returns_physical_fb():
     times = np.linspace(-0.2, 0.2, 7)
     data = moasarc.LightCurveData(
@@ -190,6 +191,7 @@ def test_joint_gaussian_refuses_implicit_flux_and_error_priors():
     assert not hasattr(moasarc, "SourcePhotometry")
 
 
+@pytest.mark.vbm
 def test_absolute_ratio_noise_uses_dataset_scale_and_floor_ratio():
     errors = np.asarray([0.5, 1.0, 2.0, 4.0])
     data = moasarc.LightCurveData(
@@ -268,6 +270,7 @@ def test_absolute_ratio_limit_at_zero_floor_ratio_is_multiplicative_scale():
     np.testing.assert_allclose(actual, expected, rtol=5.0e-15, atol=5.0e-15)
 
 
+@pytest.mark.vbm
 def test_absolute_ratio_uses_raw_reference_and_ignores_legacy_emin():
     errors = np.asarray([0.4, 0.9, 2.0, 5.0])
     clean = moasarc.LightCurveData(
@@ -473,6 +476,7 @@ def test_old_flux_switch_is_removed_and_future_likelihoods_are_explicit():
         model.likelihood("gp", kernel="sho")
 
 
+@pytest.mark.vbm
 def test_microlensing_predictions_are_available_without_a_bayesian_likelihood():
     times = np.linspace(-0.1, 0.1, 4)
     data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
@@ -490,6 +494,7 @@ def test_microlensing_predictions_are_available_without_a_bayesian_likelihood():
     assert model.engine_diagnostics()["engines"] == {"I": "vbm"}
 
 
+@pytest.mark.vbm
 def test_photometry_uses_explicit_fixed_error_scale_and_conditional_theta_star():
     times = np.linspace(-0.1, 0.1, 4)
     data = moasarc.LightCurveData(times, np.ones(4), np.full(4, 0.03), name="I")
@@ -569,6 +574,7 @@ def test_theta_star_log_coordinate_has_the_intended_normal_density():
     assert float(one_sigma - at_centre) == pytest.approx(-0.5)
 
 
+@pytest.mark.vbm
 def test_galactic_prior_activates_joint_physical_route():
     class GalacticPrior:
         names = ("DS",)
@@ -632,6 +638,7 @@ def test_galactic_prior_requires_theta_star_and_joint_photometry():
         model.compile()
 
 
+@pytest.mark.vbm
 def test_isochrone_radius_compiles_with_joint_source_photometry():
     data = moasarc.LightCurveData(np.linspace(-0.1, 0.1, 4), np.ones(4),
                                   np.full(4, 0.03), name="I")
