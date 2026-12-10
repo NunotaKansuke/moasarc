@@ -105,7 +105,7 @@ def test_orbit_with_changing_separation_uses_native_trajectory_route():
     )
     values = {**P, "g1": 0.02, "g2": 0.01, "g3": 0.01}
     report = model.prepare(values)["I"]
-    if model.engine_diagnostics()["datasets"]["I"]["abi_version"] == "lcbinint-algebraic-batch-v2":
+    if model.engine_diagnostics()["datasets"]["I"]["abi_version"] == "lcbinint-algebraic-batch-v3":
         assert report.status == "jit_only"
     else:
         assert report.status == "prepared"
@@ -127,7 +127,7 @@ def test_orbit_point_route_keeps_point_source_plan_and_geometry_jvp():
     curve = model._microlensing_terms()[0].curve
     values = {**P, "g1": 0.02, "g2": 0.01, "g3": 0.01}
     report = model.prepare(values)["I"]
-    if curve.configuration()["abi_version"] == "lcbinint-algebraic-batch-v2":
+    if curve.configuration()["abi_version"] == "lcbinint-algebraic-batch-v3":
         assert report.status == "jit_only"
     else:
         assert report.status == "prepared"

@@ -19,8 +19,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install GSL development headers
-        run: sudo apt-get update && sudo apt-get install -y libgsl-dev
+      - name: Install GSL and Boost development headers
+        run: sudo apt-get update && sudo apt-get install -y libgsl-dev libboost-dev
 
       # Builds the pinned lcbinint, gapmoe and genulens. The optional
       # autodiff-vbm engine is not installed, so its tests are skipped.

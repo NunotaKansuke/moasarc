@@ -339,7 +339,12 @@ def _resolve_plan(engine, prototype):
                 raise ValueError("the requested critical-event policy requires the integration ABI")
             if prototype.fixed_limb_darkening[1] != 0.0:
                 raise ValueError("lcbinint experiment supports uniform or linear limb darkening")
-            integrator = native_policy = "lcbinint-algebraic-batch-v2"
+            if not cpp_backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_TARGET.endswith("_v4"):
+                raise RuntimeError(
+                    "this lcbinint build predates the error-reporting batch FFI; "
+                    "reinstall the pinned lcbinint"
+                )
+            integrator = native_policy = "lcbinint-algebraic-batch-v3"
         else:
             raise RuntimeError("lcbinint needs a CPU build with LCBININT_ENABLE_JAX_FFI=ON")
     else:
@@ -679,12 +684,26 @@ def _lcbinint_experiment_geometry(geometry, plan, *, jacobian):
     else:
         finite = np.asarray(mask, dtype=bool)
     value = jnp.zeros_like(x)
+    value_error = jnp.full_like(x, jnp.nan)
+    gradient_error = jnp.full_like(x, jnp.nan)
     gradient = jnp.full((x.size, 5), jnp.nan)
     status = jnp.zeros(x.shape, dtype=jnp.int32)
     method = jnp.full(x.shape, _UNAVAILABLE, dtype=jnp.int32)
     backend._register_algebraic_boundary_batch_ffi()
     target = (backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_JACOBIAN_TARGET if jacobian
               else backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_TARGET)
+    # The native ABI rejects a non-physical batch outright. Traced inputs are
+    # not validated eagerly, so swap invalid rows for a harmless geometry and
+    # report them as INVALID_INPUT instead.
+    separation = jnp.broadcast_to(separation, x.shape)
+    scalar_ok = jnp.isfinite(q) & (q > 0) & jnp.isfinite(rho) & (rho >= 0)
+    invalid = ~(scalar_ok & jnp.isfinite(x) & jnp.isfinite(y)
+                & jnp.isfinite(separation) & (separation > 0))
+    x = jnp.where(invalid, 10.0, x)
+    y = jnp.where(invalid, 10.0, y)
+    separation = jnp.where(invalid, 1.0, separation)
+    q = jnp.where(scalar_ok, q, 1.0)
+    rho = jnp.where(scalar_ok, rho, 1.0e-3)
     for use_radius in (False, True):
         indices = np.flatnonzero(finite == use_radius)
         if not indices.size:
@@ -692,30 +711,56 @@ def _lcbinint_experiment_geometry(geometry, plan, *, jacobian):
         # The native ABI takes one radius per call and permits s(t).
         idx = slice(None) if indices.size == x.size else indices
         result = backend._algebraic_boundary_batch_call(
-            target, -x[idx], -y[idx], jnp.broadcast_to(separation, x.shape)[idx],
+            target, -x[idx], -y[idx], separation[idx],
             1.0 / q, rho if use_radius else jnp.zeros_like(rho),
             *plan.fixed_limb_darkening, plan.value_atol, plan.value_rtol,
             include_jacobian=jacobian,
         )
         magnification, converged, certified, integrated = result[:4]
         valid = converged & (~integrated | certified) & jnp.isfinite(magnification)
-        status = status.at[idx].set(jnp.where(valid, _STATUS_CODES["GRAD_UNCERTIFIED"],
-                                               _STATUS_CODES["VALUE_UNCERTIFIED"]))
         value = value.at[idx].set(magnification)
-        # The ABI does not distinguish point and multipole approximations.
-        method = method.at[idx].set(jnp.where(integrated, 2, _UNAVAILABLE) if use_radius else 1)
+        # Point and multipole approximations to a finite disk both count as
+        # finite-source evaluations; the ABI does not tell them apart.
+        method = method.at[idx].set(2 if use_radius else 1)
         if jacobian:
-            dx, dy, ds, dq, drho = result[4].T
+            jac, v_err, g_err, reliable = result[4:8]
+            dx, dy, ds, dq, drho = jac.T
+            ex, ey, es, eq, erho = g_err.T
+            # Map native columns x, y, s, q', rho to the public x, y, rho, q, s.
+            mapped = jnp.stack(
+                (ex, ey, erho if use_radius else jnp.zeros_like(erho), eq / q**2, es), axis=1
+            )
+            g_max = jnp.max(mapped, axis=1)
             gradient = gradient.at[idx].set(jnp.stack(
                 (-dx, -dy, drho if use_radius else jnp.zeros_like(drho), -dq / q**2, ds), axis=1
             ))
+            gradient_error = gradient_error.at[idx].set(jnp.where(reliable, g_max, jnp.nan))
+            # NaN means the route does not estimate its derivative error.
+            ok = reliable & ~(g_max > plan.gradient_atol)
+        else:
+            v_err = result[4]
+        # No float64 value is better than its own rounding, so an exact
+        # route still reports that floor; a tighter budget must reject it.
+        v_err = jnp.maximum(v_err, jnp.finfo(jnp.float64).eps * jnp.abs(magnification))
+        budget = jnp.maximum(plan.value_atol, plan.value_rtol * jnp.abs(magnification))
+        valid = valid & ~(v_err > budget)
+        ok = valid & ok if jacobian else valid
+        value_error = value_error.at[idx].set(v_err)
+        status = status.at[idx].set(jnp.where(
+            ok, _STATUS_CODES["OK"],
+            jnp.where(valid, _STATUS_CODES["GRAD_UNCERTIFIED"],
+                      _STATUS_CODES["VALUE_UNCERTIFIED"])))
+    status = jnp.where(invalid, _STATUS_CODES["INVALID_INPUT"], status)
+    value = jnp.where(invalid, jnp.nan, value)
+    gradient = jnp.where(invalid[:, None], jnp.nan, gradient)
+    value_error = jnp.where(invalid, jnp.nan, value_error)
+    gradient_error = jnp.where(invalid, jnp.nan, gradient_error)
     if plan.strict:
         value = jnp.where(status == _STATUS_CODES["VALUE_UNCERTIFIED"], jnp.nan, value)
         gradient = jnp.where(status[:, None] == 0, gradient, jnp.nan)
-    error = jnp.full_like(x, jnp.nan)
     unavailable = jnp.full(x.shape, _UNAVAILABLE, dtype=jnp.int32)
     fallback = jnp.zeros_like(x, dtype=bool)
-    return (value, error, error, status, method, unavailable, unavailable,
+    return (value, value_error, gradient_error, status, method, unavailable, unavailable,
             unavailable, fallback, gradient)
 
 
@@ -787,7 +832,7 @@ class NativeM1Batch:
             integrator, point_method, finite_method = plan.integrator_id, 0, 1
         elif engine == "lcbinint":
             from lcbinint_jax import cpp_backend
-            if plan.integrator_id == "lcbinint-algebraic-batch-v2":
+            if plan.integrator_id == "lcbinint-algebraic-batch-v3":
                 A, ve, ge, status, method, refinement, roots, lens, fallback, J = (
                     _lcbinint_experiment_geometry(geometry, plan, jacobian=jacobian)
                 )
@@ -816,7 +861,7 @@ class NativeM1Batch:
         if not _is_tracer(lens) and np.any(np.asarray(lens) != _UNAVAILABLE): available.append("lens_evaluation_count")
         metadata = {"engine_id": engine, "integrator_id": integrator, "engine_commit": plan.engine_commit,
                     "strict": plan.strict, "warn_on_uncertified": plan.warn_on_uncertified,
-                    "source_commit": plan.engine_commit, "native_build_id": plan.native_build_id, "native_sha256": plan.native_sha256, "abi_version": (plan.integrator_id if plan.integrator_id == "lcbinint-algebraic-batch-v2" else "m1-native-f64-v1"),
+                    "source_commit": plan.engine_commit, "native_build_id": plan.native_build_id, "native_sha256": plan.native_sha256, "abi_version": (plan.integrator_id if plan.integrator_id == "lcbinint-algebraic-batch-v3" else "m1-native-f64-v1"),
                     "plan_hash": plan.plan_hash(), "dtype": "float64",
                     "refinement_policy_id": plan.refinement_policy_id,
                     "native_refinement_policy_id": plan.native_refinement_policy_id,
@@ -825,8 +870,7 @@ class NativeM1Batch:
                     "status_codes": _STATUS_CODES, "point_method_code": point_method,
                     "finite_method_code": finite_method, "unavailable_integer_sentinel": int(_UNAVAILABLE),
                     "available_diagnostic_fields": available + ["value_error", "gradient_error"],
-                    "available_error_fields": ([] if plan.integrator_id == "lcbinint-algebraic-batch-v2"
-                                               else ["value_error", "gradient_error"])}
+                    "available_error_fields": ["value_error", "gradient_error"]}
         if plan.warn_on_uncertified:
             if _is_tracer(status):
                 import jax
@@ -887,7 +931,7 @@ class _CompiledM1Curve:
         return value_target(jnp.asarray(times,dtype=jnp.float64), *_physical_array(self.physical))
     def metadata(self):
         abi_version = (
-            self.plan.integrator_id if self.plan.integrator_id == "lcbinint-algebraic-batch-v2" else
+            self.plan.integrator_id if self.plan.integrator_id == "lcbinint-algebraic-batch-v3" else
             "m1-linear-limb-f64-v3"
             if any(float(value) != 0.0 for value in self.plan.fixed_limb_darkening)
             else "m1-public-f64-v1"
@@ -939,7 +983,7 @@ class _CompiledM1Curve:
         elif self.engine == "vbm" and not _vbm_native_contract_available():
             forward_name = "autodiff_vbm_batch_f64_v1"
             jacobian_name = "autodiff_vbm_batch_jacobian_f64_v1"
-        elif self.plan.integrator_id == "lcbinint-algebraic-batch-v2":
+        elif self.plan.integrator_id == "lcbinint-algebraic-batch-v3":
             from lcbinint_jax import cpp_backend
             forward_name = cpp_backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_TARGET
             jacobian_name = cpp_backend._FFI_ALGEBRAIC_BOUNDARY_BATCH_JACOBIAN_TARGET
@@ -1334,7 +1378,7 @@ class _BatchCurve:
             self.name == "lcbinint"
             and plan.fixed_limb_darkening == (0.0, 0.0)
             and finite_source_requested
-            and plan.integrator_id != "lcbinint-algebraic-batch-v2"
+            and plan.integrator_id != "lcbinint-algebraic-batch-v3"
             # The existing prepared trajectory route already owns dynamic
             # separation, and its route decisions are part of the higher-order
             # geometry contract.  Keep the ordinary finite-source rescue on
@@ -1352,7 +1396,7 @@ class _BatchCurve:
             self.name == "lcbinint"
             and any(float(value) != 0.0 for value in plan.fixed_limb_darkening)
             and finite_source_requested
-            and plan.integrator_id != "lcbinint-algebraic-batch-v2"
+            and plan.integrator_id != "lcbinint-algebraic-batch-v3"
             and self._preparation_policy != "prepared"
         )
         self._ordinary_lcbinint_pipeline = bool(
@@ -1363,7 +1407,7 @@ class _BatchCurve:
         # dispatcher directly, so it cannot accidentally become all-finite.
         self._requires_finite_route_plan = bool(
             self.name == "lcbinint"
-            and plan.integrator_id != "lcbinint-algebraic-batch-v2"
+            and plan.integrator_id != "lcbinint-algebraic-batch-v3"
             and any(float(value) != 0.0 for value in plan.fixed_limb_darkening)
             and self._preparation_policy == "prepared"
         )
@@ -1629,7 +1673,7 @@ class _BatchCurve:
             )
             return self._preparation_report
 
-        if self._plan.integrator_id == "lcbinint-algebraic-batch-v2" and (
+        if self._plan.integrator_id == "lcbinint-algebraic-batch-v3" and (
             self._dynamic_separation or self._plan.finite_mask != "all_false"
         ):
             # Static point-only models can reuse the fixed point plan below.
@@ -1903,7 +1947,7 @@ class _BatchCurve:
             "prepared" if self._preparation_policy == "prepared" else "batch"
         )
         abi_version = (
-            self._plan.integrator_id if self._plan.integrator_id == "lcbinint-algebraic-batch-v2" else
+            self._plan.integrator_id if self._plan.integrator_id == "lcbinint-algebraic-batch-v3" else
             "m1-linear-limb-f64-v3"
             if self._vbm_limb_darkening
             else "m1-public-f64-v1"

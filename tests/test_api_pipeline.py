@@ -57,7 +57,7 @@ def test_prediction_diagnostics_use_one_forward_solve(engine, native_counter):
     assert counters() == {"forward": before["forward"] + 1, "jacobian": before["jacobian"]}
     np.testing.assert_array_equal(prediction.magnification, ordinary)
     assert prediction.diagnostics["status"].shape == (2,)
-    if engine == "vbm" or model.engine_diagnostics()["datasets"]["I"]["abi_version"] == "lcbinint-algebraic-batch-v2":
+    if engine == "vbm" or model.engine_diagnostics()["datasets"]["I"]["abi_version"] == "lcbinint-algebraic-batch-v3":
         assert np.isnan(prediction.diagnostics["gradient_error"]).all()
     else:
         assert np.isfinite(prediction.diagnostics["gradient_error"]).all()
