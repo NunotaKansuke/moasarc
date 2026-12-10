@@ -43,3 +43,38 @@ must write each worker's NPZ shard with arrays shaped
 
 The event repository may therefore only define the worker command.  It should
 not duplicate process supervision or shard merging.
+
+## Run NUTS from a model
+
+```python
+result = model.inference.nuts(
+    num_chains=4,
+    jobs=4,
+    num_warmup=500,
+    num_samples=500,
+    output_dir="runs/event-fit",
+)
+```
+
+Each job runs one chain in its own local Python process. `jobs=1` runs the
+chains in order in the calling process. A value between 1 and `num_chains`
+limits how many chains run at once. If `jobs` exceeds `num_chains`, NUTS
+warns and uses at most one job per chain. The chains use the same seeds and
+starting positions for a given configuration, regardless of `jobs`.
+Each chain's progress shows the current and running mean acceptance
+probabilities, the current divergence flag, cumulative warmup and sampling
+divergences, the step size, and the number of leapfrog steps.
+
+Outputs are grouped by attempt and chain. For example,
+`production/chain_01/production_draws.jsonl` is appended as transitions finish.
+Rows identify warmup and retained samples. The `production_metrics/` directory
+holds the initial and updated inverse mass matrices with the corresponding
+step sizes and iteration numbers. `production_adaptation.npz` records the
+final adaptation, and `production/samples.npz` holds the combined retained
+draws. Use a fresh output directory for each fit. Omit `output_dir` for an
+automatically named run directory, or pass `None` for an in-memory fit.
+`iteration_log_every` controls detailed log rows independently of sample saving.
+
+The explicit `chain_method` option selects the NumPyro-style device execution
+used by existing callers. For scheduler submission or custom worker environments,
+use the command-based runner above.

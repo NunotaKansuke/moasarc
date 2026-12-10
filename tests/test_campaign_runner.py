@@ -39,6 +39,7 @@ def test_independent_chain_runner_merges_logs_and_resources(tmp_path):
     config = moasarc.IndependentChainConfig(
         output_dir=tmp_path / "campaign",
         workers=2,
+        jobs=1,
         seed=100,
         num_samples=3,
         resource_interval=0.01,
@@ -59,6 +60,8 @@ def test_independent_chain_runner_merges_logs_and_resources(tmp_path):
     manifest = (tmp_path / "campaign/manifest.json").read_text()
     assert "moasarc.IndependentChainRunner" in manifest
     assert "test" in manifest
+    launcher = (tmp_path / "campaign/launcher.log").read_text()
+    assert launcher.index("[worker 0] worker=0") < launcher.index("worker=1 pid=")
 
 
 def test_independent_chain_runner_resumes_valid_shards(tmp_path):

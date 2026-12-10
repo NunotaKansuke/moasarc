@@ -9,6 +9,7 @@ merged output is created only after every worker shard has been validated.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -72,6 +73,7 @@ class IndependentChainConfig:
     resource_log_path: Path | None = None
     thread_environment: Mapping[str, str] = field(default_factory=dict)
     metadata: Mapping[str, object] = field(default_factory=dict)
+    jobs: int | None = None
 
     def __post_init__(self) -> None:
         output_dir = Path(self.output_dir).expanduser().resolve()
@@ -86,6 +88,10 @@ class IndependentChainConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or int(value) != value or int(value) < 1:
                 raise ValueError(f"{name} must be a positive integer")
+        if self.jobs is not None and (
+            isinstance(self.jobs, bool) or int(self.jobs) != self.jobs or self.jobs < 1
+        ):
+            raise ValueError("jobs must be a positive integer")
         if not np.isfinite(self.resource_interval) or self.resource_interval <= 0.0:
             raise ValueError("resource_interval must be positive and finite")
         if self.launcher_log_path is not None:
@@ -229,13 +235,14 @@ class IndependentChainRunner:
     logging, resource accounting, resume, and merge reusable.
     """
 
-    def __init__(self, config: IndependentChainConfig, command_factory: CommandFactory):
+    def __init__(self, config: IndependentChainConfig, command_factory: CommandFactory, *, on_output=None):
         if not isinstance(config, IndependentChainConfig):
             raise TypeError("config must be an IndependentChainConfig")
         if not callable(command_factory):
             raise TypeError("command_factory must be callable")
         self.config = config
         self.command_factory = command_factory
+        self.on_output = on_output
 
     def _workers(self) -> tuple[ChainWorker, ...]:
         output_dir = self.config.output_dir
@@ -279,6 +286,7 @@ class IndependentChainRunner:
             "output_dir": str(config.output_dir),
             "working_directory": str(config.working_directory or config.output_dir),
             "workers": config.workers,
+            "jobs": config.jobs or config.workers,
             "seed": config.seed,
             "seeds": [worker.seed for worker in workers],
             "num_samples": config.num_samples,
@@ -321,6 +329,9 @@ class IndependentChainRunner:
         launcher_log_path.parent.mkdir(parents=True, exist_ok=True)
         resource_log_path.parent.mkdir(parents=True, exist_ok=True)
         next_resource = 0.0
+        queue = deque(pending)
+        active = set()
+        partial_lines = {}
         try:
             with launcher_log_path.open("a", encoding="utf-8", buffering=1) as launcher_log, resource_log_path.open(
                 "a", encoding="utf-8", buffering=1
@@ -332,7 +343,7 @@ class IndependentChainRunner:
                 resource_log.write(
                     f"timestamp={_utc_now()} campaign_start workers={config.workers}\n"
                 )
-                for worker in pending:
+                def launch(worker):
                     worker.console_log.parent.mkdir(parents=True, exist_ok=True)
                     handle = worker.console_log.open("a", encoding="utf-8", buffering=1)
                     handle.write("$ " + " ".join(commands[worker.index]) + "\n")
@@ -349,13 +360,31 @@ class IndependentChainRunner:
                         start_new_session=True,
                     )
                     processes[worker.index] = process
+                    active.add(worker.index)
                     console_handles[worker.index] = handle
                     selector.register(process.stdout, selectors.EVENT_READ, worker.index)
                     launcher_log.write(
                         f"[moasarc] worker={worker.index} pid={process.pid} "
                         f"seed={worker.seed}\n"
                     )
-                while selector.get_map():
+
+                def report(index, text, *, final=False):
+                    lines = (partial_lines.pop(index, "") + text).split("\n")
+                    if not final:
+                        partial_lines[index] = lines.pop()
+                    for line in lines:
+                        if not line:
+                            continue
+                        launcher_log.write(f"[worker {index}] {line}\n")
+                        if self.on_output is None:
+                            print(f"[worker {index}] {line}", flush=True)
+                        else:
+                            self.on_output(index, line)
+
+                slots = min(int(config.jobs or config.workers), config.workers)
+                while queue or active:
+                    while queue and len(active) < slots:
+                        launch(queue.popleft())
                     for key, _events in selector.select(timeout=0.5):
                         index = key.data
                         chunk = os.read(key.fileobj.fileno(), 4096)
@@ -363,32 +392,31 @@ class IndependentChainRunner:
                             value = chunk.decode("utf-8", errors="replace")
                             console_handles[index].write(value)
                             console_handles[index].flush()
-                            prefixed = f"[worker {index}] {value}"
-                            launcher_log.write(prefixed)
-                            launcher_log.flush()
-                            print(prefixed, end="", flush=True)
+                            report(index, value)
                         else:
+                            report(index, "", final=True)
                             selector.unregister(key.fileobj)
+                            key.fileobj.close()
+                    for index in tuple(active):
+                        process = processes[index]
+                        if not process.stdout.closed or process.poll() is None:
+                            continue
+                        active.remove(index)
+                        states[str(index)] = "done" if process.returncode == 0 else f"failed:{process.returncode}"
                     now = time.monotonic()
                     if now >= next_resource:
                         resource_log.write(_resource_snapshot(processes) + "\n")
                         resource_log.flush()
                         next_resource = now + config.resource_interval
-                for index, process in processes.items():
-                    process.wait()
-                    states[str(index)] = "done" if process.returncode == 0 else f"failed:{process.returncode}"
                 resource_log.write(_resource_snapshot(processes) + "\n")
                 launcher_log.write(
                     "[moasarc] worker states=" + json.dumps(states, sort_keys=True) + "\n"
                 )
         except KeyboardInterrupt:
+            for index, process in processes.items():
+                if process.poll() is None:
+                    states[str(index)] = "interrupted"
             self._terminate(processes)
-            states = {
-                str(worker.index): "interrupted"
-                if worker.index in processes and processes[worker.index].poll() is None
-                else states.get(str(worker.index), "resumed")
-                for worker in workers
-            }
             _write_json(
                 status_path,
                 {
@@ -397,6 +425,9 @@ class IndependentChainRunner:
                     "updated_utc": _utc_now(),
                 },
             )
+            raise
+        except BaseException:
+            self._terminate(processes)
             raise
         finally:
             selector.close()
@@ -439,7 +470,16 @@ class IndependentChainRunner:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
-                process.terminate()
+                continue
+        for process in processes.values():
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
 
 
 __all__ = [

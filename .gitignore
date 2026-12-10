@@ -6,3 +6,4 @@ __pycache__/
 /runs/
 /examples/roman-inputs/
 .ipynb_checkpoints/
+moasarc_runs/

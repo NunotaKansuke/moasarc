@@ -106,8 +106,6 @@ class CompiledTarget:
         initial_values=None,
         jit=True,
     ):
-        import jax
-
         if isinstance(parameterization, str):
             parameterization = ParameterizationConfig(parallax=parameterization)
         if not isinstance(parameterization, ParameterizationConfig):
@@ -325,11 +323,17 @@ class CompiledTarget:
                     and term.label == "uniform_parallax_amplitude")
         )
 
+        self._jit = bool(jit)
+        self._configure_jax()
+
+    def _configure_jax(self):
+        import jax
+
         raw_log_density = self._build_log_density()
-        self.log_density = jax.jit(raw_log_density) if jit else raw_log_density
+        self.log_density = jax.jit(raw_log_density) if self._jit else raw_log_density
         raw_decode = self._build_decode()
-        self.decode = jax.jit(raw_decode) if jit else raw_decode
-        self.value_and_grad = jax.jit(jax.value_and_grad(raw_log_density)) if jit else jax.value_and_grad(raw_log_density)
+        self.decode = jax.jit(raw_decode) if self._jit else raw_decode
+        self.value_and_grad = jax.jit(jax.value_and_grad(raw_log_density)) if self._jit else jax.value_and_grad(raw_log_density)
         # NumPyro's pure-callback executes on a host callback thread.  A JAX
         # jitted function can otherwise be compiled a second time there even
         # when the same executable was already compiled by the main thread.

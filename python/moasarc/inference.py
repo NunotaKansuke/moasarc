@@ -793,6 +793,12 @@ class Inference:
     ):
         """Run NUTS, optionally initialized by optimization or SVI.
 
+        Set ``num_chains`` for the total chain count and ``jobs`` for the
+        number of independent chain processes to run at once. The default
+        ``jobs=1`` runs the chains in order in the current process.
+        ``output_dir`` selects the directory for per-chain live draws, logs and
+        mass-matrix updates. The default creates a run under ``moasarc_runs/``.
+
         ``target`` runs NUTS on an already compiled target (its chart and
         initial values are fixed) and is also handed to a string initializer.
         """

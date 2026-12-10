@@ -15,6 +15,8 @@ dependencies = [
     "numpy>=1.24",
     "numpyro>=0.15",
     "scipy>=1.10",
+    "cloudpickle>=3",
+    "tqdm>=4",
 ]
 
 [project.optional-dependencies]

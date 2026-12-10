@@ -8,8 +8,12 @@ from collections.abc import Mapping
 import math
 from pathlib import Path
 import contextlib
+import json
+import os
 import sys
+import time
 from typing import Any
+import warnings
 
 import numpy as np
 
@@ -561,7 +565,7 @@ class NUTSConfig:
     max_tree_depth: int = 10
     dense_mass: bool = True
     x64: bool = True
-    chain_method: str = "sequential"
+    chain_method: str | None = None
     potential_evaluation: str = "callback"
     progress_log_path: str | Path | None = None
     iteration_log_path: str | Path | None = None
@@ -585,6 +589,9 @@ class NUTSConfig:
     precondition: bool = False
     initialization: str = "auto"
     cadence: str = "auto"
+    # Persist each chain under this directory. None disables automatic files.
+    output_dir: str | Path | None = "auto"
+    jobs: int = 1
 
     def __post_init__(self):
         if self.cadence not in {"auto", "off"}:
@@ -610,7 +617,11 @@ class NUTSConfig:
                 raise ValueError("step_size must be positive and finite when provided")
         if not 1 <= self.max_tree_depth <= 15:
             raise ValueError("max_tree_depth must be between 1 and 15")
-        if self.chain_method not in {"sequential", "parallel", "vectorized"}:
+        if isinstance(self.jobs, bool) or int(self.jobs) != self.jobs or self.jobs < 1:
+            raise ValueError("jobs must be a positive integer")
+        if self.jobs > 1 and self.chain_method is not None:
+            raise ValueError("jobs and an explicit NumPyro chain_method cannot be combined")
+        if self.chain_method not in {None, "sequential", "parallel", "vectorized"}:
             raise ValueError("invalid NumPyro chain_method")
         if self.potential_evaluation not in {"callback", "inline"}:
             raise ValueError(
@@ -622,6 +633,8 @@ class NUTSConfig:
             except TypeError as error:
                 raise TypeError("progress_log_path must be path-like") from error
             object.__setattr__(self, "progress_log_path", progress_log_path)
+        if self.output_dir is not None and self.output_dir != "auto":
+            object.__setattr__(self, "output_dir", Path(self.output_dir).expanduser())
         if self.iteration_log_path is not None:
             try:
                 iteration_log_path = Path(self.iteration_log_path).expanduser()
@@ -776,85 +789,6 @@ class HMCResult:
         }
 
 
-class _IterationLogger:
-    """Per-iteration NUTS diagnostics: physical parameters, step size, accept.
-
-    NumPyro calls the kernel's ``get_diagnostics_str`` once per iteration when
-    its progress bar is on.  The logger rides on that hook, so it needs no
-    extra potential evaluations; it only decodes the current position.
-    """
-
-    SUMMARY_EVERY = 25
-
-    def __init__(self, path, target, max_tree_depth, every=1, to_z=None):
-        self.to_z = to_z
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.target = target
-        self.max_steps = 2 ** int(max_tree_depth) - 1
-        self.every = int(every)
-        self.names = tuple(target.output_names)
-        self.calls = 0
-        self.window = []
-        self.divergences = 0
-        self._header_written = False
-
-    def _write(self, text):
-        # A full disk must not kill a long run; the log is only diagnostics.
-        try:
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(text + "\n")
-        except OSError as error:
-            if not getattr(self, "_write_failed", False):
-                self._write_failed = True
-                print(f"[moasarc] iteration log write failed: {error}", file=sys.stderr, flush=True)
-
-    def __call__(self, state):
-        self.calls += 1
-        steps = int(state.num_steps)
-        diverging = bool(state.diverging)
-        saturated = steps >= self.max_steps
-        self.divergences += int(diverging)
-        self.window.append((saturated, diverging, float(state.accept_prob)))
-        iteration = int(state.i)
-        if not self._header_written:
-            self._write(
-                "# it steps depth sat div eps accept mean_accept potential | "
-                + " ".join(self.names)
-            )
-            self._header_written = True
-        if iteration % self.every == 0:
-            z = np.asarray(state.z)
-            decoded = self.target.decode(z if self.to_z is None else self.to_z(z))
-            values = []
-            for name in self.names:
-                value = np.asarray(decoded[name])
-                values.append(
-                    f"{name}={float(value):.10g}" if value.ndim == 0
-                    else f"{name}=[array{value.shape}]"
-                )
-            depth = int(round(np.log2(steps + 1)))
-            potential = -state.exact_logp if hasattr(state, "exact_logp") else state.potential_energy
-            self._write(
-                f"it={iteration} steps={steps} depth={depth} "
-                f"sat={int(saturated)} div={int(diverging)} "
-                f"eps={float(state.adapt_state.step_size):.4e} "
-                f"accept={float(state.accept_prob):.3f} "
-                f"mean_accept={float(state.mean_accept_prob):.3f} "
-                f"U={float(potential):.6f} | " + " ".join(values)
-            )
-        if len(self.window) >= self.SUMMARY_EVERY:
-            saturated_fraction = np.mean([item[0] for item in self.window])
-            mean_accept = np.mean([item[2] for item in self.window])
-            self._write(
-                f"# SUMMARY it<={iteration} last{len(self.window)}: "
-                f"saturated={saturated_fraction:.2f} "
-                f"mean_accept={mean_accept:.3f} "
-                f"divergences_total={self.divergences}"
-            )
-            self.window = []
-
-
 @contextlib.contextmanager
 def _multi_step_integrator(target, substeps, slow_terms):
     """Temporarily swap NumPyro's leapfrog for a nested (RESPA) leapfrog.
@@ -912,15 +846,6 @@ def _multi_step_integrator(target, substeps, slow_terms):
         yield
     finally:
         numpyro_hmc.velocity_verlet = original
-
-
-def _logging_nuts(kernel_class, logger):
-    class _LoggingNUTS(kernel_class):
-        def get_diagnostics_str(self, state):
-            logger(state)
-            return super().get_diagnostics_str(state)
-
-    return _LoggingNUTS
 
 
 class _TeeStream:
@@ -1019,6 +944,494 @@ def _adaptation_snapshot(mcmc):
     return snapshot
 
 
+def _sampler_chart_adaptation(adaptation, preconditioner, chains):
+    """Express a preconditioned run's metric in the sampler chart z."""
+
+    if preconditioner is None or not adaptation.get("available"):
+        return adaptation
+    # Keep the snapshot in the sampler chart so it can seed later runs;
+    # the chart-w metric is recorded beside the preconditioner.
+    inverse_w = adaptation["inverse_mass_matrix"]
+    adaptation["preconditioner"] = preconditioner.metadata()
+    adaptation["preconditioner"]["inverse_mass_matrix"] = inverse_w
+    if chains > 1:
+        inverse_z = np.stack([preconditioner.inverse_mass_in_z(m) for m in inverse_w])
+    else:
+        inverse_z = preconditioner.inverse_mass_in_z(inverse_w)
+    adaptation["inverse_mass_matrix"] = inverse_z
+    adaptation["mass_matrix"] = np.linalg.inv(inverse_z)
+    for name in ("mass_matrix_sqrt", "mass_matrix_sqrt_inv"):
+        adaptation.pop(name, None)
+    return adaptation
+
+
+def _flatten_for_npz(value, prefix=""):
+    """Flatten nested adaptation metadata into ``np.savez`` keyword arrays."""
+
+    out = {}
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            out.update(_flatten_for_npz(item, f"{prefix}{key}."))
+        return out
+    if isinstance(value, (tuple, list)) and not all(
+        np.isscalar(item) for item in value
+    ):
+        for index, item in enumerate(value):
+            out.update(_flatten_for_npz(item, f"{prefix}{index}."))
+        return out
+    key = prefix[:-1] if prefix.endswith(".") else prefix
+    try:
+        out[key or "value"] = np.asarray(value)
+    except Exception:  # pragma: no cover - metadata that is not array-like
+        out[key or "value"] = np.asarray(repr(value))
+    if out[key or "value"].dtype == object:
+        out[key or "value"] = np.asarray(repr(value))
+    return out
+
+
+def _atomic_savez(path, arrays):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp.npz")
+    np.savez(temporary, **arrays)
+    os.replace(temporary, path)
+
+
+class _ChainMonitor:
+    """Host-side bookkeeping between compiled chunks of NUTS iterations.
+
+    After every chunk it appends one iteration-log row per chain and
+    iteration (step size, tree size, acceptance, divergence, potential and
+    the physical parameters), prints a per-chain status line, rewrites the
+    samples checkpoint, and as soon as warmup ends saves the adapted metric.
+    """
+
+    def __init__(
+        self,
+        *,
+        role,
+        target,
+        chains,
+        warmup,
+        samples,
+        max_tree_depth,
+        to_z,
+        iteration_log_path,
+        output_dir,
+        show_progress,
+        sampler_chart_adaptation,
+        initial_metric,
+        iteration_log_every,
+        progress,
+        record_metric_changes,
+    ):
+        self.role = role
+        self.target = target
+        self.chains = chains
+        self.warmup = warmup
+        self.samples = samples
+        self.total = warmup + samples
+        self.max_steps = 2 ** int(max_tree_depth) - 1
+        self.to_z = to_z
+        self.log_path = None if iteration_log_path is None else Path(iteration_log_path)
+        self.output_dir = None if output_dir is None else Path(output_dir)
+        self.show_progress = bool(show_progress)
+        self.every = int(iteration_log_every)
+        self.progress = progress
+        self.record_metric_changes = record_metric_changes and self.output_dir is not None
+        self._metric_window = None
+        self._metric = None
+        self.sampler_chart_adaptation = sampler_chart_adaptation
+        self.names = tuple(target.output_names)
+        self.done = 0
+        self.started = time.time()
+        self.last_time = self.started
+        self.divergences = np.zeros(chains, dtype=int)
+        self.warmup_divergences = np.zeros(chains, dtype=int)
+        self.positions = {"warmup": [], "sampling": []}
+        self.physical = {"warmup": [], "sampling": []}
+        self.fields = {"warmup": [], "sampling": []}
+        self._write_failed = False
+        self._header_written = False
+        if self.output_dir is not None and initial_metric is not None:
+            self._save(
+                f"{role}_initial_metric.npz", _flatten_for_npz(initial_metric)
+            )
+
+    # -- file helpers -------------------------------------------------
+    def _warn_write(self, error):
+        if not self._write_failed:
+            self._write_failed = True
+            print(f"[moasarc] output write failed: {error}", file=sys.stderr, flush=True)
+
+    def _append_log(self, lines):
+        if self.log_path is None or not lines:
+            return
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.log_path.open("a", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+        except OSError as error:
+            self._warn_write(error)
+
+    def _save(self, name, arrays):
+        if self.output_dir is None:
+            return None
+        try:
+            path = self.output_dir / name
+            _atomic_savez(path, arrays)
+            return path
+        except OSError as error:
+            if self.record_metric_changes:
+                raise
+            self._warn_write(error)
+            return None
+
+    # -- per-chunk update ---------------------------------------------
+    def update(self, data, state):
+        z = np.asarray(data["z"])
+        n = z.shape[1]
+        positions = z if self.to_z is None else np.asarray(self.to_z(z))
+        physical = self.target.decode_samples(positions)
+        iterations = self.done + np.arange(n)
+        is_warmup = iterations < self.warmup
+        lines = []
+        if not self._header_written:
+            lines.append(
+                "# it steps depth sat div eps accept mean_accept potential chain | "
+                + " ".join(self.names)
+                + f"  [role={self.role} warmup={self.warmup} samples={self.samples}]"
+            )
+            self._header_written = True
+        steps = np.asarray(data["num_steps"])
+        diverging = np.asarray(data["diverging"], dtype=bool)
+        accept = np.asarray(data["accept_prob"], dtype=float)
+        mean_accept = np.asarray(data["mean_accept_prob"], dtype=float)
+        eps = np.asarray(data["adapt_state.step_size"], dtype=float)
+        potential = (
+            -np.asarray(data["exact_logp"], dtype=float)
+            if "exact_logp" in data
+            else np.asarray(data["potential_energy"], dtype=float)
+        )
+        if self.log_path is not None:
+            for k in range(n):
+                if (int(iterations[k]) + 1) % self.every:
+                    continue
+                for c in range(self.chains):
+                    values = []
+                    for name in self.names:
+                        value = np.asarray(physical[name][c, k])
+                        values.append(
+                            f"{name}={float(value):.10g}" if value.ndim == 0
+                            else f"{name}=[array{value.shape}]"
+                        )
+                    s = int(steps[c, k])
+                    lines.append(
+                        f"it={int(iterations[k]) + 1} steps={s} "
+                        f"depth={int(round(np.log2(s + 1)))} "
+                        f"sat={int(s >= self.max_steps)} div={int(diverging[c, k])} "
+                        f"eps={eps[c, k]:.4e} accept={accept[c, k]:.3f} "
+                        f"mean_accept={mean_accept[c, k]:.3f} "
+                        f"U={potential[c, k]:.6f} chain={c} | " + " ".join(values)
+                    )
+        self.divergences += diverging[:, ~is_warmup].sum(axis=1)
+        self.warmup_divergences += diverging[:, is_warmup].sum(axis=1)
+        for phase, mask in (("warmup", is_warmup), ("sampling", ~is_warmup)):
+            if mask.any():
+                self.positions[phase].append(z[:, mask])
+                self.physical[phase].append(
+                    {name: np.asarray(value)[:, mask] for name, value in physical.items()}
+                )
+                self.fields[phase].append(
+                    {
+                        name: np.asarray(value)[:, mask]
+                        for name, value in data.items()
+                        if name != "z"
+                    }
+                )
+        self.done += n
+        now = time.time()
+        per_it = (now - self.last_time) / max(n, 1)
+        self.last_time = now
+        summary = (
+            f"{self.role} {'warmup' if self.done <= self.warmup else 'sample'} "
+            f"{self.done}/{self.total} {per_it:.2f}s/it "
+            f"ETA {self._eta(per_it)}"
+        )
+        per_chain = " | ".join(
+            (f"c{c} " if self.chains > 1 else "")
+            + f"mean_acc={mean_accept[c, -1]:.3f} acc={accept[c, -1]:.3f} "
+            f"div_total={self.warmup_divergences[c]}/{self.divergences[c]} "
+            f"div={int(diverging[c, -1])} step_size={eps[c, -1]:.2e} leapfrog={steps[c, -1]}"
+            for c in range(self.chains)
+        )
+        lines.append(f"# SUMMARY {summary} | {per_chain}")
+        self._append_samples(positions, physical, iterations)
+        self._append_log(lines)
+        if self.progress is not None:
+            phase = "warmup" if is_warmup[-1] else "sample"
+            self.progress(self.done, f"{phase} | {per_chain}")
+        elif self.show_progress:
+            print(f"[moasarc] {summary} | {per_chain}", file=sys.stderr, flush=True)
+        if self.record_metric_changes and self.done <= self.warmup:
+            self.record_metric(state)
+        if self.warmup and self.done == self.warmup:
+            self._save_adaptation(state)
+
+    def _append_samples(self, positions, physical, iterations):
+        if self.output_dir is None:
+            return
+        journal = self.output_dir / f"{self.role}_draws.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        with journal.open("a", encoding="utf-8") as stream:
+            for k, iteration in enumerate(iterations):
+                for c in range(self.chains):
+                    stream.write(json.dumps({
+                        "iteration": int(iteration) + 1,
+                        "phase": "warmup" if iteration < self.warmup else "sample",
+                        "chain": c,
+                        "sampler_z": positions[c, k].tolist(),
+                        "samples": {name: value[c, k].tolist()
+                                    for name, value in physical.items()},
+                    }) + "\n")
+
+    def record_metric(self, state):
+        last = _tree_index(state, 0)
+        window = int(last.adapt_state.window_idx)
+        if window == self._metric_window:
+            return
+        self._metric_window = window
+        metric = np.asarray(last.adapt_state.inverse_mass_matrix)
+        if self._metric is not None and np.array_equal(metric, self._metric):
+            return
+        self._metric = metric
+        adaptation = self.sampler_chart_adaptation(
+            _adaptation_snapshot(_ChunkedMCMC(None, None, last))
+        )
+        adaptation["iteration"] = self.done
+        adaptation["coordinate_names"] = self.target.coordinate_names
+        self._save(f"{self.role}_metrics/iter_{self.done:06d}.npz",
+                   _flatten_for_npz(adaptation))
+
+    def _eta(self, per_it):
+        seconds = int(per_it * (self.total - self.done))
+        hours, rest = divmod(seconds, 3600)
+        return f"{hours}h{rest // 60:02d}m"
+
+    def _save_adaptation(self, state):
+        last = state if self.chains > 1 else _tree_index(state, 0)
+        snapshot = self.sampler_chart_adaptation(
+            _adaptation_snapshot(_ChunkedMCMC(None, None, last))
+        )
+        path = self._save(f"{self.role}_adaptation.npz", _flatten_for_npz(snapshot))
+        step = np.atleast_1d(np.asarray(snapshot.get("step_size", np.nan)))
+        print(
+            f"[moasarc] {self.role} warmup finished: step_size="
+            + ",".join(f"{value:.3e}" for value in step)
+            + f" warmup divergences={self.warmup_divergences.tolist()}"
+            + ("" if path is None else f" metric saved -> {path}"),
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def _gather(self, phase):
+        out = {}
+        if self.positions[phase]:
+            prefix = "" if phase == "sampling" else "warmup_"
+            positions = np.concatenate(self.positions[phase], axis=1)
+            out[prefix + "sampler_z"] = positions if self.to_z is None else self.to_z(positions)
+            for name in self.physical[phase][0]:
+                out[prefix + name] = np.concatenate(
+                    [chunk[name] for chunk in self.physical[phase]], axis=1
+                )
+            for name in self.fields[phase][0]:
+                out[prefix + "extra_" + name.replace(".", "_")] = np.concatenate(
+                    [chunk[name] for chunk in self.fields[phase]], axis=1
+                )
+        return out
+
+    def _save_samples(self):
+        if self.output_dir is None:
+            return
+        arrays = self._gather("sampling")
+        arrays.update(self._gather("warmup"))
+        arrays["iterations_done"] = np.asarray(self.done)
+        arrays["num_warmup"] = np.asarray(self.warmup)
+        arrays["num_samples"] = np.asarray(self.samples)
+        self._save(f"{self.role}_samples.npz", arrays)
+
+    def sampling_arrays(self):
+        if not self.positions["sampling"]:
+            raise RuntimeError("no post-warmup samples were drawn")
+        positions = np.concatenate(self.positions["sampling"], axis=1)
+        extra = {
+            name: np.concatenate([chunk[name] for chunk in self.fields["sampling"]], axis=1)
+            for name in self.fields["sampling"][0]
+        }
+        return positions, extra
+
+    def finish(self, adaptation):
+        self._save_samples()
+        if self.output_dir is not None and adaptation is not None:
+            self._save(f"{self.role}_adaptation.npz", _flatten_for_npz(adaptation))
+        elapsed = time.time() - self.started
+        print(
+            f"[moasarc] {self.role} done in {elapsed:.0f}s; "
+            f"divergences (warmup/sampling) per chain="
+            f"{list(zip(self.warmup_divergences.tolist(), self.divergences.tolist()))}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def _tree_index(tree, index):
+    import jax
+
+    return jax.tree_util.tree_map(lambda value: value[index], tree)
+
+
+def _get_field(state, name):
+    for part in name.split("."):
+        state = getattr(state, part)
+    return state
+
+
+class _ChunkedMCMC:
+    """The parts of ``numpyro.infer.MCMC`` that moasarc reads after a run."""
+
+    def __init__(self, positions, extra_fields, last_state):
+        self._positions = positions
+        self._extra = extra_fields
+        self.last_state = last_state
+
+    @staticmethod
+    def _flat(value):
+        return value.reshape((-1,) + value.shape[2:])
+
+    def get_samples(self, group_by_chain=True):
+        return self._positions if group_by_chain else self._flat(self._positions)
+
+    def get_extra_fields(self, group_by_chain=True):
+        if group_by_chain:
+            return dict(self._extra)
+        return {name: self._flat(value) for name, value in self._extra.items()}
+
+
+_STATE_FIELDS = (
+    "z",
+    "num_steps",
+    "accept_prob",
+    "mean_accept_prob",
+    "diverging",
+    "potential_energy",
+    "adapt_state.step_size",
+)
+
+
+def _chunk_schedule(warmup, samples, chunk):
+    sizes = []
+    for total in (warmup, samples):
+        full, rest = divmod(int(total), int(chunk))
+        sizes += [int(chunk)] * full + ([rest] if rest else [])
+    return sizes
+
+
+def _run_chunked(
+    kernel,
+    *,
+    seed,
+    initial,
+    chains,
+    warmup,
+    samples,
+    chain_method,
+    extra_fields,
+    chunk,
+    monitor,
+):
+    """Run NUTS chains in compiled chunks, returning to Python in between.
+
+    Iterating ``kernel.sample`` chunk by chunk is the same Markov chain as
+    NumPyro's single ``fori_collect`` loop (the adaptation schedule lives in
+    the state), but lets moasarc log, checkpoint and report progress for
+    every chain whatever the chain method.
+    """
+
+    import jax
+    import jax.numpy as jnp
+    from jax import lax, random
+
+    method = chain_method
+    if chains == 1:
+        method = "sequential"
+    elif method == "parallel" and jax.local_device_count() < chains:
+        print(
+            f"[moasarc] WARNING: only {jax.local_device_count()} devices for "
+            f"{chains} parallel chains; running them sequentially. Set "
+            f"XLA_FLAGS=--xla_force_host_platform_device_count={chains}.",
+            file=sys.stderr,
+            flush=True,
+        )
+        method = "sequential"
+    key = random.PRNGKey(int(seed))
+    keys = random.split(key, chains) if chains > 1 else key[None]
+    starts = jnp.asarray(np.asarray(initial, dtype=float).reshape(chains, -1))
+    fields = tuple(dict.fromkeys(_STATE_FIELDS + tuple(extra_fields)))
+
+    def init_one(rng_key, position):
+        return kernel.init(rng_key, int(warmup), position, (), {})
+
+    def stack(states):
+        return jax.tree_util.tree_map(lambda *values: jnp.stack(values), *states)
+
+    if method == "parallel":
+        state = jax.pmap(init_one)(keys, starts)
+    else:
+        state = stack([init_one(keys[c], starts[c]) for c in range(chains)])
+
+    def make_chunk(length):
+        def run(chain_state):
+            def body(current, _):
+                current = kernel.sample(current, (), {})
+                return current, tuple(_get_field(current, name) for name in fields)
+
+            return lax.scan(body, chain_state, None, length=length)
+
+        if method == "parallel":
+            return jax.pmap(run)
+        if method == "vectorized":
+            return jax.jit(jax.vmap(run))
+        return jax.jit(run)
+
+    if monitor.record_metric_changes:
+        monitor.record_metric(state)
+    compiled = {}
+    for length in _chunk_schedule(warmup, samples, chunk):
+        if length not in compiled:
+            compiled[length] = make_chunk(length)
+        step = compiled[length]
+        if method == "sequential":
+            new_states, outputs = [], []
+            for c in range(chains):
+                chain_state, out = step(_tree_index(state, c))
+                new_states.append(chain_state)
+                outputs.append(out)
+            state = stack(new_states)
+            out = tuple(
+                np.stack([np.asarray(item[j]) for item in outputs])
+                for j in range(len(fields))
+            )
+        else:
+            state, out = step(state)
+            out = tuple(np.asarray(item) for item in out)
+        monitor.update(dict(zip(fields, out)), state)
+
+    positions, extra = monitor.sampling_arrays()
+    extra = {name: extra[name] for name in extra_fields}
+    last_state = state if chains > 1 else _tree_index(state, 0)
+    return _ChunkedMCMC(positions, extra, last_state)
+
+
 class NUTS:
     """HMC-first runner with built-in pilot parameterization selection."""
 
@@ -1114,9 +1527,20 @@ class NUTS:
         target_accept,
         initial=None,
         progress_bar=None,
+        progress=None,
+        independent_worker=False,
     ):
+        if self.config.chain_method is None and not independent_worker:
+            from ._nuts_jobs import run_chains
+
+            return run_chains(
+                self, target, role=role, warmup=warmup, samples=samples,
+                chains=chains, seed=seed, target_accept=target_accept, initial=initial,
+                progress_bar=progress_bar,
+            )
+
         import jax
-        from numpyro.infer import MCMC, NUTS as NumPyroNUTS
+        from numpyro.infer import NUTS as NumPyroNUTS
 
         requested = target.initial_position if initial is None else np.asarray(initial)
         initial = self._chain_initial_positions(requested, chains)
@@ -1211,17 +1635,6 @@ class NUTS:
                 exact = preconditioner.potential(exact)
             kernel_class = corrected_nuts(kernel_class, exact)
             extra_fields += ("exact_logp", "correction_prob", "correction_accepted")
-        if self.config.iteration_log_path is not None:
-            kernel_class = _logging_nuts(
-                kernel_class,
-                _IterationLogger(
-                    self.config.iteration_log_path,
-                    target,
-                    self.config.max_tree_depth,
-                    every=self.config.iteration_log_every,
-                    to_z=None if preconditioner is None else preconditioner.to_z,
-                ),
-            )
         kernel = kernel_class(
             potential_fn=potential_fn,
             target_accept_prob=float(target_accept),
@@ -1232,25 +1645,39 @@ class NUTS:
             **({} if self.config.step_size is None else {"step_size": self.config.step_size}),
         )
         show_progress = self.config.progress_bar if progress_bar is None else progress_bar
-        mcmc = MCMC(
-            kernel,
-            num_warmup=int(warmup),
-            num_samples=int(samples),
-            num_chains=int(chains),
-            chain_method=self.config.chain_method,
-            progress_bar=show_progress,
+        output_dir = self.config.output_dir
+        iteration_log = self.config.iteration_log_path
+        if iteration_log is None and output_dir is not None:
+            iteration_log = Path(output_dir) / f"{role}_iter.log"
+        monitor = _ChainMonitor(
+            role=role,
+            target=target,
+            chains=int(chains),
+            warmup=int(warmup),
+            samples=int(samples),
+            max_tree_depth=self.config.max_tree_depth,
+            to_z=None if preconditioner is None else preconditioner.to_z,
+            iteration_log_path=iteration_log,
+            output_dir=output_dir,
+            show_progress=show_progress,
+            sampler_chart_adaptation=lambda snapshot: _sampler_chart_adaptation(
+                snapshot, preconditioner, chains
+            ),
+            initial_metric=initial_metric,
+            iteration_log_every=self.config.iteration_log_every,
+            progress=progress,
+            record_metric_changes=self.config.chain_method is None,
         )
-        if self.config.iteration_log_path is not None and show_progress:
-            # numpyro turns the progress bar off when CI is set, which also
-            # skips the per-iteration hook the iteration log is written from.
-            mcmc.progress_bar = True
         with _progress_log(self.config.progress_log_path):
             print(
                 f"[moasarc] role={role} chains={chains} warmup={warmup} "
-                f"samples={samples} seed={seed} cadence={cadence_report}",
+                f"samples={samples} seed={seed} target_accept={float(target_accept)} "
+                f"chain_method={self.config.chain_method or 'sequential'} cadence={cadence_report}",
                 file=sys.stderr,
                 flush=True,
             )
+            if output_dir is not None:
+                print(f"[moasarc] output_dir={output_dir}", file=sys.stderr, flush=True)
             substeps = self.config.multi_step
             slow_terms = self.config.multi_step_slow_terms
             plan = None
@@ -1272,10 +1699,17 @@ class NUTS:
                 substeps = plan.substeps if plan.substeps > 1 else None
                 slow_terms = plan.slow_terms
             with _multi_step_integrator(target, substeps, slow_terms):
-                mcmc.run(
-                    jax.random.PRNGKey(int(seed)),
-                    init_params=initial,
+                mcmc = _run_chunked(
+                    kernel,
+                    seed=int(seed),
+                    initial=initial,
+                    chains=int(chains),
+                    warmup=int(warmup),
+                    samples=int(samples),
+                    chain_method=self.config.chain_method or "sequential",
                     extra_fields=extra_fields,
+                    chunk=1 if monitor.record_metric_changes else 25,
+                    monitor=monitor,
                 )
         positions = np.asarray(mcmc.get_samples(group_by_chain=True))
         if preconditioner is not None:
@@ -1285,26 +1719,15 @@ class NUTS:
             name: np.asarray(value)
             for name, value in mcmc.get_extra_fields(group_by_chain=True).items()
         }
-        adaptation = _adaptation_snapshot(mcmc)
-        if preconditioner is not None and adaptation.get("available"):
-            # Keep the snapshot in the sampler chart so it can seed later runs;
-            # the chart-w metric is recorded beside the preconditioner.
-            inverse_w = adaptation["inverse_mass_matrix"]
-            adaptation["preconditioner"] = preconditioner.metadata()
-            adaptation["preconditioner"]["inverse_mass_matrix"] = inverse_w
-            if chains > 1:
-                inverse_z = np.stack([preconditioner.inverse_mass_in_z(m) for m in inverse_w])
-            else:
-                inverse_z = preconditioner.inverse_mass_in_z(inverse_w)
-            adaptation["inverse_mass_matrix"] = inverse_z
-            adaptation["mass_matrix"] = np.linalg.inv(inverse_z)
-            for name in ("mass_matrix_sqrt", "mass_matrix_sqrt_inv"):
-                adaptation.pop(name, None)
+        adaptation = _sampler_chart_adaptation(
+            _adaptation_snapshot(mcmc), preconditioner, chains
+        )
         if initial_metric is not None:
             adaptation["initial_metric"] = initial_metric
         if plan is not None:
             adaptation["multi_step_plan"] = plan.metadata()
         diagnostics = _diagnostics(physical, extra)
+        monitor.finish(adaptation)
         if cadence is not None:
             cadence_report["correction_acceptance"] = float(np.mean(extra["correction_accepted"]))
             cadence_report["mean_correction_probability"] = float(np.mean(extra["correction_prob"]))
@@ -1327,6 +1750,16 @@ class NUTS:
 
     def run(self):
         config = self.config
+        if config.output_dir == "auto":
+            stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}"
+            directory = Path.cwd() / "moasarc_runs" / f"{stamp}-{os.getpid()}"
+            return NUTS(self.subject, replace(config, output_dir=directory)).run()
+        if config.jobs > config.num_chains:
+            warnings.warn(
+                f"jobs={config.jobs} exceeds num_chains={config.num_chains}. "
+                f"At most {config.num_chains} chains will run at once.",
+                stacklevel=2,
+            )
         parameterization = config.parameterization
         attempts = []
         conditional = None
@@ -1497,6 +1930,8 @@ class NUTS:
         )
         if preparation is not None:
             selected.diagnostics["initialization"] = preparation
+        if config.output_dir is not None:
+            selected.diagnostics["output_dir"] = str(Path(config.output_dir).resolve())
         return HMCResult(
             samples=selected.samples,
             sampler_positions=selected.sampler_positions,
