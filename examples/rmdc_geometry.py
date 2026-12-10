@@ -1,5 +1,8 @@
 """Convert the RMDC binary-lens injection to the fitted Earth frame."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 
 import moasarc as m
@@ -34,3 +37,24 @@ def earth_frame_injection(catalog, site, sky, t_ref):
     )
     return {name: float(getattr(earth, name))
             for name in ("t0", "u0", "tE", "alpha", "piEN", "piEE")}
+
+
+def main():
+    """Print the prepared injection markers for the bundled 321529 example."""
+    data = Path(__file__).with_name("data")
+    cfg = json.loads((data / "rmdc26_321529_calibration.json").read_text())
+    with np.load(data / "rmdc26_321529.npz") as catalog:
+        site = m.Site("space", catalog["ephemeris"])
+        injected = {k: float(catalog[col]) for k, col in
+                    dict(s="Planet_s", q="Planet_q", rho="rho",
+                         DL="Lens_Dist", DS="Source_Dist").items()}
+        injected["piE"] = float(catalog["piE"])
+        injected.update(earth_frame_injection(catalog, site, (cfg["ra_deg"], cfg["dec_deg"]), cfg["t_ref"]))
+        injected["ML"] = float(catalog["Lens_Mass"] + catalog["Planet_mass"])
+    injected["theta_uas"] = (1000 * injected["rho"] *
+        (1/injected["DL"] - 1/injected["DS"]) / injected["piE"])
+    print(json.dumps(injected, indent=2))
+
+
+if __name__ == "__main__":
+    main()
