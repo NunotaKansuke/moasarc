@@ -9,7 +9,7 @@ description = "HMC-first microlensing model construction"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "gapmoe @ git+https://github.com/NunotaKansuke/gapmoe.git@e0ffc90a4e2798b57ffef29e01a46c3a4f5f398b",
+    "gapmoe @ git+https://github.com/NunotaKansuke/gapmoe.git@a549e6a6bcb2a83c71424a806603222dcaea5cf5",
     "lcbinint[jax] @ git+https://github.com/NunotaKansuke/lcbinint.git@84d9fd0f5138d5867e797fe102b387cf3c6098d9",
     "jax>=0.4.31",
     "numpy>=1.24",
@@ -19,12 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 diagnostics = ["arviz>=0.18"]
-# The GPL adapter brings the genulens commit that gapmoe pins.
-galactic = [
-    "gapmoe-genulens @ git+https://github.com/NunotaKansuke/gapmoe.git@e0ffc90a4e2798b57ffef29e01a46c3a4f5f398b#subdirectory=integrations/genulens",
-]
 test = ["pytest>=8"]
-all = ["moasarc[diagnostics,galactic,test]"]
+all = ["moasarc[diagnostics,test]"]
 
 [tool.setuptools]
 package-dir = {"" = "python"}
