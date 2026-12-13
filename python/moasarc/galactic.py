@@ -11,6 +11,68 @@ _KNOWN_UNITS = {
 }
 
 
+def _is_gapmoe_provider(provider):
+    return any(
+        cls.__module__ == "gapmoe.moasarc_provider" and cls.__name__ == "MoasarcGalaxyProvider"
+        for cls in type(provider).__mro__
+    )
+
+
+def _source_radius_condition(provider, metadata, names, physical_adapter):
+    """Select the supported static GAPMOE source-radius parameterization."""
+    if (
+        physical_adapter is not None or not _is_gapmoe_provider(provider)
+        or metadata["mode"] != "joint_cmd" or not metadata.get("theta_star_owned")
+        or metadata.get("theta_star_measure") != "log"
+        or not {"DS", "DL"}.issubset(names)
+    ):
+        return None
+    model = provider.model
+    if (
+        not getattr(getattr(model, "param_type", None), "uses_mu_physical", False)
+        or not callable(getattr(model, "source_radius", None))
+    ):
+        return None
+    name = provider.theta_star_name
+    if name not in names or metadata["units"].get(name) != "mas":
+        return None
+
+    def moments(values):
+        import jax
+        import jax.numpy as jnp
+
+        magnitudes, valid_flux = provider._magnitudes(values)
+        ds = jnp.asarray(values["DS"], dtype=jnp.result_type(values["DS"], 1.0))
+        context = dict(provider._context)
+
+        def radius_summary():
+            return model.source_radius(ds=ds, magnitudes=magnitudes, context=context)
+
+        def at_supported_distance():
+            radius = radius_summary()
+            valid = (
+                jnp.isfinite(radius.median_rsun) & (radius.median_rsun > 0)
+                & jnp.isfinite(radius.sigma_log_rsun) & (radius.sigma_log_rsun > 0)
+            )
+
+            def standardized():
+                # Evaluate the differentiable moments only on valid support.
+                radius = radius_summary()
+                mean = jnp.log(radius.median_rsun) + jnp.log(0.004650467260962157 / ds)
+                return mean.astype(ds.dtype), jnp.asarray(radius.sigma_log_rsun, dtype=ds.dtype)
+
+            return jax.lax.cond(valid, standardized, identity)
+
+        def identity():
+            zero = jnp.zeros_like(jnp.asarray(ds))
+            return zero, zero + 1
+
+        return jax.lax.cond(valid_flux & jnp.isfinite(ds) & (ds > 0),
+                            at_supported_distance, identity)
+
+    return name, moments
+
+
 class _GalacticPriorTerm:
     """Expose a Galactic prior provider as one HMC log-density term.
 
@@ -134,6 +196,9 @@ class _GalacticPriorTerm:
         self.physical_output_names = output_names
         self.names = names
         self.calibration_flux_names = calibration_flux_names
+        self.source_radius_condition = _source_radius_condition(
+            provider, normalized_metadata, names, physical_adapter
+        )
         if physical_adapter is None:
             self.required_parameters = names
         else:

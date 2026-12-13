@@ -32,6 +32,11 @@ Jacobian for its sampler coordinates. Declare any desired additional joint
 density with `model.factor(...)`. [Source-radius models](research/source-star-model.md)
 and [Galactic provider contract](ecosystem/contract.md)
 
+In static single-source gapmoe `joint_cmd` fits with sampled distances,
+the sampler scales log angular radius using the CMD and the current source
+distance. The physical prior and the sampled `theta_star` output keep the
+same definitions.
+
 ## Inference
 
 | Entry point | Use |

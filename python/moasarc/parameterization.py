@@ -228,6 +228,31 @@ class _LogBlock(_Block):
         return result
 
 
+class _ConditionalSourceRadiusBlock(_LogBlock):
+    """Standardize log(theta_star) with the source CMD at the decoded distance."""
+
+    def __init__(self, name, moments, fixed):
+        super().__init__(name)
+        self.coordinate_names = (f"z_{name}_conditional",)
+        self.moments = moments
+        self.fixed = dict(fixed)
+
+    def decode(self, coordinates, values):
+        import jax.numpy as jnp
+
+        center, scale = self.moments({**self.fixed, **values})
+        log_radius = center + scale * coordinates[0]
+        return {self.names[0]: jnp.exp(log_radius)}, log_radius + jnp.log(scale)
+
+    def encode(self, values):
+        log_radius = super().encode(values)[0]
+        center, scale = self.moments({**self.fixed, **values})
+        return np.asarray([(log_radius - float(center)) / float(scale)])
+
+    def metadata(self):
+        return {**_Block.metadata(self), "kind": "conditional_source_radius"}
+
+
 class _TimescaleInvariantBlock(_Block):
     """``log tE``, ``tE*u0``, ``log(tE*rho)``, ``log(tE*q)`` sampler chart.
 
@@ -915,7 +940,9 @@ class ParameterizationPlan:
         offset = 0
         for block in self.blocks:
             coordinates = position[offset:offset + block.dimension]
-            if include_gaussian_radial_prior and isinstance(block, _GaussianRadialBlock):
+            if isinstance(block, _ConditionalSourceRadiusBlock):
+                decoded, block_logdet = block.decode(coordinates, values)
+            elif include_gaussian_radial_prior and isinstance(block, _GaussianRadialBlock):
                 decoded, block_logdet = block.decode(coordinates, include_prior=True)
             else:
                 decoded, block_logdet = block.decode(coordinates)
@@ -1033,6 +1060,8 @@ def build_parameterization(
     initial_values: Mapping[str, float] | None = None,
     source_flux_chart: Mapping[str, Any] | None = None,
     radial_bounds=None,
+    source_radius_condition=None,
+    fixed_values=None,
 ):
     """Build the concrete plan selected by moasarc's supported options."""
 
@@ -1061,6 +1090,12 @@ def build_parameterization(
 
     blocks = []
     skipped = set()
+    radius_block = None
+    if source_radius_condition is not None and orbit_adapter is None:
+        name, moments = source_radius_condition
+        if any(item.name == name and isinstance(item.prior, LogFlat) for item in parameters):
+            radius_block = _ConditionalSourceRadiusBlock(name, moments, fixed_values or {})
+            skipped.add(name)
     source_flux_names = ()
     source_flux_reference = None
     source_flux_parameterization = "baseline_source"
@@ -1234,6 +1269,9 @@ def build_parameterization(
             skipped.update(_PARALLAX_NAMES)
             continue
         blocks.append(_scalar_block(parameter))
+
+    if radius_block is not None:
+        blocks.append(radius_block)
 
     if config.orbit == VELOCITY_STEREOGRAPHIC and not chart_inserted:
         raise RuntimeError("velocity_stereographic orbit block was not inserted")

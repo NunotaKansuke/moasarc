@@ -14,7 +14,7 @@ from .parameterization import (
     _prior_initial,
     build_parameterization,
 )
-from .priors import Prior
+from .priors import LogFlat, Prior
 
 
 def _call_named(fn, values):
@@ -227,6 +227,22 @@ class CompiledTarget:
                 context=model._fixed,
             )
             initialization_values = {**model._fixed, **provisional_decoded}
+        source_radius_condition = None
+        physics = model.microlensing
+        if (physics is not None and not physics.parallax and physics.orbital_motion == "static"
+                and physics.xallarap == "none" and physics.source == "single"
+                and parameterization.orbit_adapter is None):
+            source_radius_condition = getattr(
+                model._galactic_prior_term, "source_radius_condition", None
+            )
+            if source_radius_condition is not None:
+                name, moments = source_radius_condition
+                if name not in requested_initial and any(
+                    p.name == name and isinstance(p.prior, LogFlat) for p in parameters
+                ):
+                    center, _ = moments(initialization_values)
+                    effective_initial[name] = float(np.exp(center))
+                    initialization_values[name] = effective_initial[name]
         # Engine preparation is a compile-boundary operation.  It sees the
         # same concrete physical initial values that initialize the chart and
         # therefore cannot be repeated independently by prediction and
@@ -242,6 +258,8 @@ class CompiledTarget:
             conditional_model=conditional_parallax,
             initial_values=effective_initial,
             source_flux_chart=getattr(model, "_source_flux_chart", None),
+            source_radius_condition=source_radius_condition,
+            fixed_values=model._fixed,
         )
         orbit_adapter = self.parameterization.orbit_adapter
         if orbit_adapter is not None:

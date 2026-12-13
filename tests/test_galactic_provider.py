@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import moasarc
 from moasarc.galactic import _GalacticPriorTerm
+from moasarc.target import CompiledTarget
 
 
 class _Provider:
@@ -116,6 +117,84 @@ def test_provider_term_has_finite_reverse_gradient_in_named_values():
         lambda theta: term.log_density({"theta_star": theta, "Fs_V": 1.0, "Fs_I": 1.0})
     )(jnp.asarray(0.3))
     assert float(derivative) == pytest.approx(-0.3)
+
+
+def test_static_gapmoe_uses_conditional_radius_and_preserves_density():
+    from gapmoe.moasarc_provider import MagnitudeCalibration, MoasarcGalaxyProvider
+
+    class Galaxy:
+        param_type = SimpleNamespace(uses_mu_physical=True)
+        physical = SimpleNamespace(density=SimpleNamespace(murel=None))
+
+        def provider_metadata(self):
+            return {
+                "param_names": ("DL", "DS"),
+                "units": {"DL": "kpc", "DS": "kpc"},
+                "required_context": {"thS": "mas"},
+                "sampled_distance": True,
+                "murel_interpolation": "bilinear",
+                "include_event_rate": True,
+            }
+
+        def source_radius(self, *, ds, magnitudes, context):
+            color = magnitudes["V"] - magnitudes["I"]
+            return SimpleNamespace(
+                median_rsun=jnp.where(ds < 12, jnp.exp(0.1 * color), jnp.nan),
+                sigma_log_rsun=jnp.where(ds < 12, 0.1 + 0.01 * ds, jnp.nan),
+            )
+
+        def log_joint_density(self, theta, *, magnitudes, context, theta_star_mas):
+            ds = theta[1]
+            center = 0.1 * (magnitudes["V"] - magnitudes["I"]) + jnp.log(0.004650467260962157 / ds)
+            return -0.5 * ((jnp.log(theta_star_mas) - center) / (0.1 + 0.01 * ds))**2
+
+    provider = MoasarcGalaxyProvider(
+        Galaxy(), mode="joint_cmd", theta_star_owned=True, reference_band="I",
+        color_bands=("V", "I"),
+        calibrations={
+            "I": MagnitudeCalibration("Fs_I", 24.0),
+            "V": MagnitudeCalibration("Fs_V", 25.0),
+        },
+    )
+    model = moasarc.BayesModel(
+        event=moasarc.Event("radius-test"), microlensing=moasarc.MicrolensModel()
+    )
+    for name, distribution in {
+        "DL": moasarc.Uniform(0.1, 15.0),
+        "DS": moasarc.Uniform(0.1, 16.0),
+        "theta_star": moasarc.LogFlat(),
+        "Fs_I": moasarc.CmdFluxSupport(),
+        "Fs_V": moasarc.CmdFluxSupport(),
+    }.items():
+        model.prior(name, distribution)
+    model.galactic_prior(provider)
+    term = model._galactic_prior_term
+    init = {"DL": 6.0, "DS": 8.0, "theta_star": 0.0007, "Fs_I": 2.0, "Fs_V": 1.0}
+    conditioned = CompiledTarget(model, initial_values=init)
+    assert conditioned.coordinate_names[-1] == "z_theta_star_conditional"
+    center, _ = term.source_radius_condition[1](init)
+    from_cmd = CompiledTarget(model, initial_values={k: v for k, v in init.items() if k != "theta_star"})
+    np.testing.assert_allclose(from_cmd.decode(from_cmd.initial_position)["theta_star"], np.exp(center))
+    term.source_radius_condition = None
+    original = CompiledTarget(model, initial_values=init)
+    assert "z_log_theta_star" in original.coordinate_names
+
+    for ds, scale in ((8.0, 0.18), (13.0, 1.0)):
+        values = {**init, "DS": ds}
+        z = conditioned.encode(values)
+        decoded = conditioned.decode(z)
+        np.testing.assert_allclose(list(decoded.values()), [values[k] for k in decoded])
+        np.testing.assert_allclose(conditioned.log_density(z),
+                                   original.log_density(original.encode(values)) + np.log(scale))
+        def jacobian(target):
+            return jax.jacfwd(
+                lambda point: jnp.stack([target.decode(point)[k] for k in values])
+            )(target.encode(values))
+
+        _, old_logdet = np.linalg.slogdet(jacobian(original))
+        _, new_logdet = np.linalg.slogdet(jacobian(conditioned))
+        np.testing.assert_allclose(new_logdet - old_logdet, np.log(scale), atol=1e-10)
+        assert conditioned.check_gradients(z).finite
 
 
 def test_conditional_radius_owner_requires_calibrated_fluxes():
