@@ -60,6 +60,7 @@ def test_event_start_profiles_live_noise_with_full_lcbinint_target(signed):
     )
     report = result.diagnostics["initialization"]
     assert report["engines"]["I"]["engine"] == "lcbinint"
+    assert result.diagnostics["potential_evaluation"] == "inline"
     block = report["bands"]["I"]["profile_covariance"]
     assert block.shape == (2, 2) and np.linalg.eigvalsh(block).min() > 0
     assert report["prepared_log_density"] >= report["initial_log_density"]

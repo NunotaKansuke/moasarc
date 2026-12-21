@@ -956,5 +956,9 @@ class BayesModel:
 
     sample = nuts
 
+    def smc(self, starts=None, config=None, **options):
+        """Sample with :meth:`model.inference.smc`."""
+        return self.inference.smc(starts=starts, config=config, **options)
+
 
 __all__ = ["BayesModel", "EvaluationContext", "LightCurvePrediction"]

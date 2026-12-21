@@ -885,6 +885,88 @@ class Inference:
                 result.diagnostics["initializer_metric"] = "svi_covariance"
         return result
 
+    def smc(
+        self, starts=None, config=None, *, branch_results=None, nuts_config=None,
+        target: CompiledTarget | None = None, parameterization=None, **options,
+    ):
+        """Sample a compiled posterior with tempered SMC and NUTS rejuvenation.
+
+        Supply ``starts`` as physical parameter dictionaries, optimization
+        results, or vectors in the common sampler chart. ``nuts_config``
+        configures the NUTS fit at each start and ``config`` configures SMC.
+        Without an explicit target or parameterization, an optimization
+        result supplies the common compiled target.
+        Alternatively supply completed ``branch_results`` on the same
+        compiled target to reuse their draws, adaptation and cadence plans.
+        """
+        from .hmc import HMCResult, NUTSConfig
+        from .smc import SMCConfig, _completed_attempt, run_smc
+
+        if config is not None and options:
+            raise TypeError("provide SMCConfig or keyword options, not both")
+        config = SMCConfig(**options) if config is None else config
+        if not isinstance(config, SMCConfig):
+            raise TypeError("config must be SMCConfig")
+        if nuts_config is not None:
+            if not isinstance(nuts_config, NUTSConfig):
+                raise TypeError("nuts_config must be NUTSConfig")
+            if branch_results is not None:
+                raise TypeError("nuts_config is only used when fitting branches from starts")
+            if nuts_config.init_param or nuts_config.init_positions is not None:
+                raise TypeError("pass branch positions through starts")
+        self._enable_x64(True)
+        chart = "auto" if parameterization is None else parameterization
+        if branch_results is not None:
+            if starts is not None:
+                raise ValueError("provide starts or completed branch_results")
+            branch_results = (branch_results,) if isinstance(branch_results, HMCResult) else tuple(branch_results)
+            if not branch_results:
+                raise ValueError("branch_results must contain at least one completed NUTS fit")
+            first_target = _completed_attempt(branch_results[0]).target
+            target = self._resolve_target(first_target if target is None else target, parameterization=chart)
+            return run_smc(target, (), config, branch_results=branch_results)
+        if starts is None:
+            starts = ()
+        elif isinstance(starts, (Mapping, OptimizationResult)):
+            starts = (starts,)
+        else:
+            starts = tuple(starts)
+            if not starts:
+                raise ValueError("SMC starts must contain at least one initial position")
+            if all(np.isscalar(value) or getattr(value, "ndim", None) == 0 for value in starts):
+                starts = (starts,)
+        physical_starts = []
+        for start in starts:
+            if isinstance(start, OptimizationResult):
+                if start.target.model is not self.model:
+                    raise ValueError("optimization result belongs to a different BayesModel")
+                if target is None and parameterization is None:
+                    target = start.target
+                start = start.init_param
+            physical_starts.append(start)
+        starts = physical_starts
+        first = starts[0] if starts and isinstance(starts[0], Mapping) and target is None else None
+        if target is None and parameterization is None and nuts_config is not None:
+            chart = nuts_config.parameterization
+        target = self._resolve_target(target, initial_values=first, parameterization=chart)
+        if not starts:
+            starts = (target.initial_position,)
+        if any(isinstance(start, Mapping) for start in starts):
+            defaults = {
+                name: float(value) for name, value in target.decode(target.initial_position).items()
+                if name in target.physical_names
+            }
+            positions = []
+            for start in starts:
+                if isinstance(start, Mapping):
+                    unknown = set(start) - set(defaults)
+                    if unknown:
+                        raise ValueError(f"SMC start refers to unknown parameters: {sorted(unknown)}")
+                    start = target.encode({**defaults, **start})
+                positions.append(start)
+            starts = positions
+        return run_smc(target, starts, config, nuts_config=nuts_config)
+
 
 __all__ = [
     "Inference",

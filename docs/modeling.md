@@ -43,6 +43,7 @@ same definitions.
 | --- | --- |
 | `model.inference.optimize(initial_values=candidate)` | Optimize the compiled posterior. Use `least_squares` for a residual fit. |
 | `model.inference.nuts(init_param=candidate)` | Start near one physical solution, prepare its local geometry, and sample with NumPyro. |
+| `model.inference.smc(starts=candidates)` | Sample across modes with branch NUTS fits and tempered SMC. |
 | `model.inference.fisher_laplace(initial_values=candidate)` | Local Gaussian approximation for fixed-error Gaussian residuals. |
 | `model.inference.svi(init=laplace)` | NumPyro full-rank Gaussian approximation initialized from the local mode and covariance. |
 
@@ -52,11 +53,50 @@ observations. Fixed relative weights allow a blockwise QR reduction.
 Sampled additive error floors require evaluation of the current variances.
 Inspect `result.diagnostics["cadence"]` for actual node counts and correction
 acceptance. Use `cadence="off"` to measure a full-data run.
+NUTS evaluates lcbinint models inline in the JAX transition by default.
 
 Report the number of chains, warmup and retained draws **per chain**. Check
 divergences, R-hat, and parameter-specific bulk and tail ESS. Treat alternate
 lens solutions as separate fits. Draw counts alone cannot estimate their
 relative probabilities.
+
+SMC samples one continuous posterior across candidate regions. The model
+defines the density through its priors, likelihoods, and any joint factors.
+Pass physical parameter dictionaries, optimization results, or sampler
+positions as `starts`. Each start seeds a NUTS fit on the common target.
+When a start is an optimization result, SMC can reuse its compiled target.
+
+```python
+from moasarc import SMCConfig
+from moasarc.hmc import NUTSConfig
+
+result = model.inference.smc(
+    starts=candidates,
+    nuts_config=NUTSConfig(
+        num_chains=1, num_warmup=500, num_samples=500, initialization="local",
+    ),
+    config=SMCConfig(num_particles=512, output_dir="smc_run"),
+)
+```
+
+If NUTS has already run, pass `branch_results=fits` in place of `starts` and
+`nuts_config`. Every fit must share the same compiled `target`. To retain
+the frozen photometric interpolation proposals, run the fits in-process
+with `jobs=1`. `result.branch_results` exposes the NUTS fits for inspection
+or reuse.
+
+Each completed chain fits a flow with a Student-t base. The equally weighted
+mixture `r` defines the tempering path `r(z) ** (1 - beta) * target(z) ** beta`. Mixture Metropolis
+proposals run at every temperature. After resampling and at the final
+temperature, NUTS reuses the branch metrics, step sizes, and available
+interpolation plans. One endpoint Metropolis test accounts for the full-data
+density and the probability of choosing that branch geometry. The order of
+the two updates is randomized to preserve detailed balance at fixed temperature.
+Use the normalized weights and physical parameters for posterior summaries.
+For example, `result.weights[result.samples["s"] > 1].sum()` estimates the
+probability of `s > 1`. The reference component labels identify proposal
+geometries. `log_evidence` estimates the log normalizer of the compiled
+target, with the normalization conventions supplied by the model.
 
 ## Engines and development
 

@@ -566,7 +566,7 @@ class NUTSConfig:
     dense_mass: bool = True
     x64: bool = True
     chain_method: str | None = None
-    potential_evaluation: str = "callback"
+    potential_evaluation: str = "auto"
     progress_log_path: str | Path | None = None
     iteration_log_path: str | Path | None = None
     iteration_log_every: int = 1
@@ -623,9 +623,9 @@ class NUTSConfig:
             raise ValueError("jobs and an explicit NumPyro chain_method cannot be combined")
         if self.chain_method not in {None, "sequential", "parallel", "vectorized"}:
             raise ValueError("invalid NumPyro chain_method")
-        if self.potential_evaluation not in {"callback", "inline"}:
+        if self.potential_evaluation not in {"auto", "callback", "inline"}:
             raise ValueError(
-                "potential_evaluation must be 'callback' or 'inline'"
+                "potential_evaluation must be 'auto', 'callback', or 'inline'"
             )
         if self.progress_log_path is not None:
             try:
@@ -748,6 +748,7 @@ class HMCAttempt:
     diagnostics: dict[str, Any]
     mcmc: Any = field(repr=False)
     adaptation: dict[str, Any] = field(default_factory=dict)
+    cadence_proposals: tuple = field(default=(), repr=False)
 
     @property
     def divergences(self):
@@ -1459,7 +1460,8 @@ class NUTS:
     def _prepare_run(self, target, initial, chains, pilot_samples=None):
         config = self.config
         explicit_geometry = (
-            config.init_positions is not None or config.inverse_mass_matrix is not None
+            (config.init_positions is not None and config.init_positions.ndim == 2)
+            or config.inverse_mass_matrix is not None
             or config.fisher_metric is not None or config.multi_step is not None
         )
         if explicit_geometry and config.initialization == "local":
@@ -1593,6 +1595,13 @@ class NUTS:
                     f"{inverse_mass_matrix.shape} != "
                     f"({target.dimension}, {target.dimension})"
                 )
+        potential_evaluation = self.config.potential_evaluation
+        if potential_evaluation == "auto":
+            curves = getattr(target.model, "_microlensing_curves", None) or ()
+            # Keep lcbinint CPU FFI in the compiled transition.
+            potential_evaluation = (
+                "inline" if any(term.curve.name == "lcbinint" for term in curves) else "callback"
+            )
         cadence = None
         cadence_report = {"mode": "full", "reason": "disabled"}
         if self.config.cadence == "auto" and self.config.multi_step is None:
@@ -1602,10 +1611,10 @@ class NUTS:
             cadence_report["reason"] = "multi-step integrator"
         if cadence is None:
             potential_fn = target.potential_fn
-            if self.config.potential_evaluation == "callback":
+            if potential_evaluation == "callback":
                 target.prepare_callback_evaluator(check_position)
                 potential_fn = target.callback_potential_fn
-        elif self.config.potential_evaluation == "callback":
+        elif potential_evaluation == "callback":
             evaluator = cadence.value_and_grad.lower(check_position).compile()
             potential_fn = target._build_callback_potential(evaluator)
         else:
@@ -1732,7 +1741,7 @@ class NUTS:
             cadence_report["correction_acceptance"] = float(np.mean(extra["correction_accepted"]))
             cadence_report["mean_correction_probability"] = float(np.mean(extra["correction_prob"]))
         diagnostics["cadence"] = cadence_report
-        diagnostics["potential_evaluation"] = self.config.potential_evaluation
+        diagnostics["potential_evaluation"] = potential_evaluation
         diagnostics["max_depth_fraction"] = float(np.mean(
             extra["num_steps"] >= 2 ** self.config.max_tree_depth - 1
         ))
@@ -1746,6 +1755,7 @@ class NUTS:
             diagnostics=diagnostics,
             mcmc=mcmc,
             adaptation=adaptation,
+            cadence_proposals=(cadence,) * chains,
         )
 
     def run(self):

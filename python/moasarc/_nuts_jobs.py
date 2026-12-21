@@ -145,6 +145,8 @@ def _run_processes(stack, target, config, directory, starts, seeds, common, upda
                 sampler_positions=positions, samples=dict(arrays), extra_fields=extra,
                 diagnostics=diagnostics, adaptation=adaptation,
                 mcmc=SimpleNamespace(last_state=state),
+                # The compiled cadence proposal lives in the worker process.
+                cadence_proposals=(None,),
             ))
     return attempts
 
@@ -179,9 +181,11 @@ def _merge(target, attempts, config, common, seeds):
     for key in ("correction_acceptance", "mean_correction_probability"):
         if all(key in item for item in cadence):
             cadence_summary[key] = float(np.mean([item[key] for item in cadence]))
+    evaluation = {attempt.diagnostics["potential_evaluation"] for attempt in attempts}
     diagnostics.update(
         jobs=min(int(config.jobs), len(attempts)), chain_seeds=seeds,
-        cadence=cadence_summary, potential_evaluation=config.potential_evaluation,
+        cadence=cadence_summary,
+        potential_evaluation=next(iter(evaluation)) if len(evaluation) == 1 else "mixed",
         max_depth_fraction=float(np.mean(extra["num_steps"] >= 2**config.max_tree_depth - 1)),
     )
     adaptations = [attempt.adaptation for attempt in attempts]
@@ -207,6 +211,7 @@ def _merge(target, attempts, config, common, seeds):
         samples=samples, extra_fields=extra, target_accept=float(common["target_accept"]),
         diagnostics=diagnostics, mcmc=_ChunkedMCMC(positions, extra, last_state),
         adaptation=adaptation,
+        cadence_proposals=tuple(proposal for attempt in attempts for proposal in attempt.cadence_proposals),
     )
 
 

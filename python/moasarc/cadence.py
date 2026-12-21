@@ -185,6 +185,14 @@ class _Band:
 def auto_cadence(target, positions, covariance, seed):
     """Freeze one proposal shared by the chains in this attempt."""
     model = target.model
+    factory = getattr(model, "cadence_proposal", None)
+    if factory is not None:
+        proposal, report = factory(target)
+        for position in positions:
+            value, gradient = proposal.value_and_grad(position)
+            if not np.isfinite(value) or not np.isfinite(gradient).all():
+                raise FloatingPointError("nonfinite custom cadence proposal at chain start")
+        return proposal, report
     lc = getattr(model, "_pending_light_curve", None)
     if not isinstance(lc, LightCurveLikelihood) or target.term_labels.count("light_curve_likelihood") != 1:
         return None, {"mode": "full", "reason": "no supported photometric term"}
