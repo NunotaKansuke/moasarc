@@ -242,14 +242,17 @@ def _second_derivative_is_unsupported(error):
     )
 
 
-def _finite_difference_gradient_hessian(target, point, step, absolute_steps=None):
+def _finite_difference_gradient_hessian(
+    target, point, step, absolute_steps=None, *, value_and_grad=None
+):
     """Estimate a Hessian from the target's supported first derivative.
 
     ``step`` is relative to ``max(1, |x|)``; ``absolute_steps`` (one per
     coordinate) overrides it, e.g. a fraction of each local posterior width.
     """
 
-    baseline_value, baseline_gradient = target.value_and_grad(point)
+    evaluate = target.value_and_grad if value_and_grad is None else value_and_grad
+    baseline_value, baseline_gradient = evaluate(point)
     baseline_value = float(np.asarray(baseline_value))
     baseline_gradient = np.asarray(baseline_gradient, dtype=float)
     if not np.isfinite(baseline_value) or not np.all(np.isfinite(baseline_gradient)):
@@ -270,8 +273,8 @@ def _finite_difference_gradient_hessian(target, point, step, absolute_steps=None
             minus = np.array(point, copy=True)
             plus[column] += current_step
             minus[column] -= current_step
-            plus_value, plus_gradient = target.value_and_grad(plus)
-            minus_value, minus_gradient = target.value_and_grad(minus)
+            plus_value, plus_gradient = evaluate(plus)
+            minus_value, minus_gradient = evaluate(minus)
             plus_value = float(np.asarray(plus_value))
             minus_value = float(np.asarray(minus_value))
             plus_gradient = np.asarray(plus_gradient, dtype=float)
@@ -299,7 +302,9 @@ def _finite_difference_gradient_hessian(target, point, step, absolute_steps=None
     return 0.5 * (hessian + hessian.T), used_steps
 
 
-def _scaled_finite_difference_hessian(target, point, config):
+def _scaled_finite_difference_hessian(
+    target, point, config, *, value_and_grad=None, expected_information=0.0
+):
     """FD Hessian whose steps are a fixed fraction of each local width.
 
     A step relative to ``max(1, |x|)`` is meaningless for coordinates whose
@@ -307,20 +312,26 @@ def _scaled_finite_difference_hessian(target, point, config):
     with width ~1e-3): the stencil would span many widths.  With
     ``scale_invariant`` a first pass gives ``|H_ii|`` and the second pass uses
     ``relative_width_step / sqrt|H_ii|`` per coordinate.
+
+    An optional information matrix supplies the negative log curvature of
+    terms already estimated from their likelihood. In that case
+    ``value_and_grad`` evaluates the log density of the remaining terms.
     """
 
     hessian, steps = _finite_difference_gradient_hessian(
-        target, point, config.finite_difference_step
+        target, point, config.finite_difference_step, value_and_grad=value_and_grad
     )
     if not config.scale_invariant:
-        return hessian, steps
-    curvature = np.abs(np.diag(0.5 * (hessian + hessian.T)))
+        return hessian - expected_information, steps
+    curvature = np.abs(np.diag(hessian - expected_information))
     widths = np.reciprocal(np.sqrt(np.maximum(curvature, config.absolute_eigenvalue_floor)))
     # Never step further than the first pass did.
     absolute = np.minimum(config.relative_width_step * widths, steps)
-    return _finite_difference_gradient_hessian(
-        target, point, config.finite_difference_step, absolute_steps=absolute
+    hessian, steps = _finite_difference_gradient_hessian(
+        target, point, config.finite_difference_step, absolute_steps=absolute,
+        value_and_grad=value_and_grad,
     )
+    return hessian - expected_information, steps
 
 
 def estimate_fisher_covariance(
@@ -404,6 +415,16 @@ def estimate_fisher_covariance(
             )
             derivative_step = config.finite_difference_step
             method = "finite_difference_gradient_hessian"
+    return _regularized_local_covariance(
+        target, point, hessian, config, method=method, derivative_step=derivative_step,
+        used_steps=used_steps, fallback_reason=fallback_reason,
+    )
+
+
+def _regularized_local_covariance(
+    target, point, hessian, config, *, method, derivative_step=None,
+    used_steps=None, fallback_reason=None,
+):
     if hessian.shape != (target.dimension, target.dimension):
         raise RuntimeError(
             "target Hessian has unexpected shape: "

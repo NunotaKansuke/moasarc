@@ -56,10 +56,12 @@ def test_event_start_profiles_live_noise_with_full_lcbinint_target(signed):
     model.likelihood("gaussian")
     result = model.inference.nuts(
         init_param={"t0": 0.001}, num_warmup=12, num_samples=8,
-        num_chains=2, dense_mass=False, progress_bar=False, max_retries=0,
+        num_chains=2, dense_mass=False, potential_evaluation="inline",
+        progress_bar=False, max_retries=0,
     )
     report = result.diagnostics["initialization"]
     assert report["engines"]["I"]["engine"] == "lcbinint"
+    assert report["metric_method"] == "photometric_fisher_with_remaining_curvature"
     block = report["bands"]["I"]["profile_covariance"]
     assert block.shape == (2, 2) and np.linalg.eigvalsh(block).min() > 0
     assert report["prepared_log_density"] >= report["initial_log_density"]
@@ -118,3 +120,87 @@ def test_pilot_geometry_transports_and_only_widens_repeated_spread():
     x[16:] = 10.
     metric, _ = widen_from_pilot(target, np.eye(2), {"x": x, "y": 0*x})
     np.testing.assert_allclose(metric, np.eye(2))
+
+
+@pytest.fixture
+def short_photometry():
+    time = np.linspace(-1., 1., 20)
+    error = np.linspace(0.04, 0.10, time.size)
+    lens = dict(t0=0., tE=1., u0=0.5, alpha=0.3, q=0.1, s=1.2, rho=0.005)
+    geometry = m.MicrolensModel()
+    template = m.LightCurveData(time, np.ones_like(time), error, name="I")
+    curve = geometry.curves(template, engine=m.Engine("lcbinint"))[0].curve
+    mag = np.asarray(curve.magnification(time, lens))
+    data = m.LightCurveData(time, 1.4 * mag + 0.2 + error * np.sin(10 * time), error, name="I")
+    return data, geometry, lens
+
+
+@pytest.mark.parametrize("sample_error", [False, True])
+def test_initial_information_matches_gaussian_moments(short_photometry, sample_error):
+    import jax
+    import jax.numpy as jnp
+    from moasarc._initial_geometry import _estimate_initial_covariance
+
+    data, geometry, lens = short_photometry
+    model = m.BayesModel(data=data, engine="lcbinint", microlensing=geometry)
+    for name, value in lens.items():
+        model.fixed(name, value)
+    model.photometry(reference="I")
+    model.prior("Fs_I", m.LogNormal(1.4, 0.3))
+    model.prior("Fb_I", m.Normal(0.2, 0.5))
+    if sample_error:
+        model.prior("log_k_I", m.Normal(0.1, 0.2))
+    else:
+        model.fixed("log_k_I", 0.1)
+
+    @model.factor
+    def blend_calibration(Fb_I):
+        return -0.5 * ((Fb_I - 0.21) / 0.3)**2
+
+    model.likelihood("gaussian")
+    initial = {"Fs_I": 1.4, "Fb_I": 0.1}
+    target = model.compile(initial_values=initial)
+    point = target.initial_position
+    estimate, fallback = _estimate_initial_covariance(target, point)
+    assert fallback is None
+
+    def fluxes_and_log_scale(z):
+        values = target.decode(z)
+        return jnp.stack((values["Fs_I"], values["Fb_I"], values["log_k_I"]))
+
+    source, blend, log_scale_gradient = np.asarray(jax.jacfwd(fluxes_and_log_scale)(point))
+    curve = geometry.curves(data, engine=m.Engine("lcbinint"))[0].curve
+    magnification = np.asarray(curve.magnification(data.time, lens))
+    error = data.effective_flux_err * np.exp(float(target.decode(point)["log_k_I"]))
+    weighted = (magnification[:, None] * source + blend) / error[:, None]
+    photometric = weighted.T @ weighted
+    photometric += 2 * len(data) * np.outer(log_scale_gradient, log_scale_gradient)
+    remaining = target.build_group_potential(lambda label: label != "light_curve_likelihood")
+    np.testing.assert_allclose(
+        estimate.observed_information, photometric + jax.hessian(remaining)(point),
+        rtol=1e-8, atol=1e-8,
+    )
+
+    result = model.nuts(init_param=initial, num_warmup=8, num_samples=4,
+                        num_chains=1, max_tree_depth=3, cadence="off",
+                        potential_evaluation="inline", progress_bar=False, output_dir=None)
+    assert result.diagnostics["initialization"]["metric_method"] == estimate.method
+    assert np.isfinite(result.sampler_positions).all()
+
+
+@pytest.mark.parametrize("likelihood", ["profile", "marginal"])
+def test_auto_uses_observed_curvature_for_eliminated_flux(short_photometry, likelihood):
+    data, geometry, lens = short_photometry
+    model = m.BayesModel(data=data, engine="lcbinint", microlensing=geometry)
+    model.prior("t0", m.Normal(0., 0.04))
+    for name, value in lens.items():
+        if name != "t0":
+            model.fixed(name, value)
+    if likelihood == "marginal":
+        model.photometry(reference="I", noise="marginal")
+    model.likelihood(likelihood)
+    result = model.nuts(init_param={"t0": 0.01}, num_warmup=8, num_samples=4,
+                        num_chains=1, max_tree_depth=3, cadence="off",
+                        potential_evaluation="inline", progress_bar=False, output_dir=None)
+    assert result.diagnostics["initialization"]["metric_method"] == "finite_difference_gradient_hessian"
+    assert np.isfinite(result.sampler_positions).all()

@@ -181,8 +181,89 @@ def widen_from_pilot(target, covariance, samples):
     }
 
 
+def _gaussian_photometric_information(target, position, likelihoods):
+    """Expected information of independent Gaussian fluxes in sampler coordinates."""
+    import jax
+    import jax.numpy as jnp
+
+    def moments(z):
+        values = target.decode(z)
+        fluxes, errors = [], []
+        for likelihood in likelihoods:
+            for term in likelihood._terms:
+                prediction, _, error = likelihood._prediction(term, values)
+                fluxes.append(prediction.flux)
+                errors.append(error)
+        return jnp.concatenate(fluxes), jnp.concatenate(errors)
+
+    @jax.jit
+    def score_direction(z, direction):
+        (_, sigma), (flux_tangent, sigma_tangent) = jax.jvp(moments, (z,), (direction,))
+        # Normal mean and log-scale scores are orthogonal. The variance of
+        # the log-scale score is two per observation.
+        return jnp.concatenate((flux_tangent / sigma, jnp.sqrt(2.) * sigma_tangent / sigma))
+
+    jacobian = np.column_stack([
+        np.asarray(score_direction(position, direction)) for direction in np.eye(target.dimension)
+    ])
+    information = jacobian.T @ jacobian
+    if not np.isfinite(information).all():
+        raise ValueError("Gaussian photometric Fisher information is non-finite")
+    return information
+
+
+def _estimate_initial_covariance(target, centre):
+    import jax
+
+    from .hmc import (
+        FisherMetricConfig,
+        _regularized_local_covariance,
+        _scaled_finite_difference_hessian,
+        estimate_fisher_covariance,
+    )
+
+    config = FisherMetricConfig(
+        negative_curvature="absolute", derivative_method="finite_difference"
+    )
+    # Select whole terms so the chart and other contributions remain in the
+    # compiled scalar potential. A shared label cannot identify a single term.
+    labels = target.term_labels
+    photometric = {
+        term.label: term.component
+        for term in target._component_terms
+        if type(getattr(term, "component", None)) is LightCurveLikelihood
+        and term.component.likelihood == "gaussian"
+        and labels.count(term.label) == 1
+    }
+    fallback = None
+    if photometric:
+        try:
+            information = _gaussian_photometric_information(target, centre, photometric.values())
+            potential = target.build_group_potential(lambda label: label not in photometric)
+            value_and_grad = jax.jit(jax.value_and_grad(lambda z: -potential(z)))
+            hessian, steps = _scaled_finite_difference_hessian(
+                target, centre, config, value_and_grad=value_and_grad,
+                expected_information=information,
+            )
+            return _regularized_local_covariance(
+                target, centre, hessian, config, method="photometric_fisher_with_remaining_curvature",
+                derivative_step=config.finite_difference_step, used_steps=steps,
+            ), None
+        except (ValueError, np.linalg.LinAlgError) as error:
+            fallback = str(error)
+        except (TypeError, NotImplementedError) as error:
+            message = str(error).lower()
+            if not any(text in message for text in (
+                "forward-mode autodiff", "does not support jvp", "do not support jvp",
+                "jvp rule for",
+            )):
+                raise
+            fallback = str(error)
+
+    return estimate_fisher_covariance(target, position=centre, config=config), fallback
+
+
 def prepare_geometry(target, start):
-    from .hmc import FisherMetricConfig, estimate_fisher_covariance
     from .inference import OptimizeConfig, _run_optimizer
 
     started = perf_counter()
@@ -222,17 +303,15 @@ def prepare_geometry(target, start):
         "optimizer_message": mode.message,
     }
     try:
-        estimate = estimate_fisher_covariance(
-            target, position=centre, config=FisherMetricConfig(
-                negative_curvature="absolute", derivative_method="finite_difference"
-            ),
-        )
+        estimate, fallback = _estimate_initial_covariance(target, centre)
     except (ValueError, np.linalg.LinAlgError) as error:
         # A finite start can sit beside an invalid finite-difference stencil.
         # Keep the checked mode and let ordinary warmup estimate the metric.
         report.update(metric_method="default_kernel_metric", metric_failure=str(error),
                       seconds=perf_counter() - started)
         return centre, None, report
+    if fallback is not None:
+        report["photometric_fisher_fallback"] = fallback
     covariance = estimate.covariance.copy()
     bands = {}
     for band, (indices, profiled) in profiles.items():
