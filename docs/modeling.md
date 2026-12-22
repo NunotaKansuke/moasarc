@@ -92,11 +92,18 @@ temperature, NUTS reuses the branch metrics, step sizes, and available
 interpolation plans. One endpoint Metropolis test accounts for the full-data
 density and the probability of choosing that branch geometry. The order of
 the two updates is randomized to preserve detailed balance at fixed temperature.
-Use the normalized weights and physical parameters for posterior summaries.
-For example, `result.weights[result.samples["s"] > 1].sum()` estimates the
-probability of `s > 1`. The reference component labels identify proposal
-geometries. `log_evidence` estimates the log normalizer of the compiled
-target, with the normalization conventions supplied by the model.
+Use `result.samples` and `result.weights` for summaries of the primary
+posterior at `beta=1`. For example, `result.weights[result.samples["s"] > 1].sum()`
+estimates the probability of `s > 1`. The reference component labels
+identify proposal geometries. `log_evidence` estimates the log normalizer
+of the compiled target, with the normalization conventions supplied by the model.
+
+`result.recycled.samples` and `result.recycled.weights` give a second
+weighted posterior estimate. It reweights the initial population and all
+later generations using their tempered densities and normalizer estimates.
+This uses cached log densities. `result.recycled.source_beta` gives the
+original temperature of each particle. With `output_dir` set, the two
+estimates are saved as `smc_posterior.npz` and `smc_recycled_posterior.npz`.
 
 ## Engines and development
 

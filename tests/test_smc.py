@@ -10,6 +10,28 @@ from scipy.special import betainc, ndtr
 import moasarc
 
 
+@pytest.mark.parametrize("target_shift", [0.0, -150_000.0])
+def test_smc_recycling_recovers_target_from_weighted_generations(target_shift):
+    from moasarc.smc import _Population, _recycled_weights, _snapshot
+
+    # The reference assigns another 30% of its mass outside target support.
+    reference = np.array([0.21, 0.08, 0.12, 0.29])
+    target = np.array([0.03, 0.07, 0.40, 0.50])
+    log_target = np.log(7.4 * target) + target_shift
+    population = _Population(
+        np.arange(4)[:, None], log_target,
+        np.log(reference[:, None] * np.array([0.3, 0.7])), np.zeros(4, dtype=int),
+    )
+    history = []
+    for beta in (0.0, 0.57, 1.0, 1.0):
+        log_mass = (1 - beta) * np.log(reference) + beta * log_target
+        log_normalizer = np.logaddexp.reduce(log_mass)
+        history.append(_snapshot(population, log_mass - log_normalizer, beta, log_normalizer))
+
+    weights = _recycled_weights(history)
+    np.testing.assert_allclose(weights.reshape(-1, target.size).sum(axis=0), target, rtol=0, atol=3e-11)
+
+
 def test_smc_reuses_corrected_branch_nuts_and_recovers_unequal_modes(tmp_path):
     model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
     model.prior("x", moasarc.Flat()).prior("y", moasarc.Flat())
@@ -68,6 +90,19 @@ def test_smc_reuses_corrected_branch_nuts_and_recovers_unequal_modes(tmp_path):
     assert result.stages[-1].beta == 1.0
     assert (tmp_path / "smc_particles.npz").is_file()
     assert (tmp_path / "smc_posterior.npz").is_file()
+    recycled = result.recycled
+    assert isinstance(recycled, moasarc.SMCRecycledPosterior)
+    np.testing.assert_allclose(recycled.weights.sum(), 1.0, atol=1e-12)
+    np.testing.assert_allclose(recycled.weights[recycled.samples["x"] > 0].sum(), right, atol=0.09)
+    np.testing.assert_array_equal(recycled.source_beta, np.repeat([0.0, *(s.beta for s in result.stages)], 256))
+    np.testing.assert_array_equal(recycled.sampler_positions[recycled.source_beta == 1.0], result.sampler_positions)
+    with np.load(tmp_path / "smc_recycled_posterior.npz") as saved:
+        for name in ("weights", "source_beta", "sampler_positions", "log_density", "component_labels"):
+            np.testing.assert_array_equal(saved[name], getattr(recycled, name))
+        np.testing.assert_array_equal(saved["samples.x"], recycled.samples["x"])
+    with np.load(tmp_path / "smc_posterior.npz") as saved:
+        np.testing.assert_array_equal(saved["weights"], result.weights)
+        np.testing.assert_array_equal(saved["samples.x"], result.samples["x"])
 
 
 def test_smc_accounts_for_reference_mass_outside_target_support(monkeypatch):
@@ -88,6 +123,7 @@ def test_smc_accounts_for_reference_mass_outside_target_support(monkeypatch):
     )
     assert 0 < result.diagnostics["initial_support_particles"] < 128
     assert np.all(result.samples["x"] > 0)
+    assert np.all(result.recycled.samples["x"] > 0)
     np.testing.assert_allclose(result.log_evidence, -np.log(2), atol=0.23)
 
 

@@ -82,8 +82,24 @@ class SMCStage:
 
 
 @dataclass(frozen=True)
+class SMCRecycledPosterior:
+    """Weighted posterior estimate from all particle generations.
+
+    `source_beta` records the sampling temperature of each row. The
+    normalized weights bring all rows to the posterior at beta=1.
+    """
+
+    samples: dict[str, np.ndarray]
+    sampler_positions: np.ndarray
+    weights: np.ndarray
+    component_labels: np.ndarray
+    log_density: np.ndarray
+    source_beta: np.ndarray
+
+
+@dataclass(frozen=True)
 class SMCResult:
-    """Weighted physical draws, with normalized weights in sample order.
+    """Weighted physical draws at beta=1, with normalized weights in sample order.
 
     Component labels refer to the reference mixture, which can overlap in
     sampler space. Compute physical mode probabilities by summing weights
@@ -92,6 +108,7 @@ class SMCResult:
     `pilots` describes the reference components in label order, with zero-based
     branch and chain indices. `log_evidence` estimates the log normalizer of
     the supplied target, including any normalization constants it contains.
+    `recycled` is an additional weighted posterior estimate from all generations.
     """
 
     samples: dict[str, np.ndarray]
@@ -104,6 +121,7 @@ class SMCResult:
     pilots: tuple[dict, ...]
     diagnostics: dict
     branch_results: tuple = field(default=(), repr=False)
+    recycled: SMCRecycledPosterior | None = field(default=None, repr=False)
 
 
 class _Population(NamedTuple):
@@ -111,6 +129,45 @@ class _Population(NamedTuple):
     log_target: np.ndarray
     log_components: np.ndarray
     label: np.ndarray
+
+
+class _Generation(NamedTuple):
+    position: np.ndarray
+    log_density: np.ndarray
+    log_ratio: np.ndarray
+    component_labels: np.ndarray
+    log_weights: np.ndarray
+    beta: float
+    log_normalizer: float
+
+
+def _snapshot(population, log_weights, beta, log_normalizer):
+    log_density = np.asarray(population.log_target)
+    log_ratio = log_density - logsumexp(np.asarray(population.log_components), axis=-1)
+    if not np.isfinite(log_ratio).all():
+        raise FloatingPointError("nonfinite SMC target-to-reference log ratio")
+    return _Generation(
+        np.asarray(population.position), log_density, log_ratio, np.asarray(population.label),
+        log_weights.copy(), beta, log_normalizer,
+    )
+
+
+def _recycled_weights(history):
+    """Apply deterministic-mixture importance weights to equal-size generations."""
+    # Each generation enters the proposal mixture in equal proportion.
+    # Divide the mixture density by the target and center the log ratio
+    # to keep large additive constants in the target out of the exponent.
+    center = history[-1].log_normalizer
+    log_ratio = np.concatenate([row.log_ratio for row in history], dtype=float) - center
+    log_mixture_over_target = np.full_like(log_ratio, -np.inf)
+    for row in history:
+        log_normalizer = row.log_normalizer - row.beta * center
+        np.logaddexp(
+            log_mixture_over_target, (row.beta - 1.0) * log_ratio - log_normalizer,
+            out=log_mixture_over_target,
+        )
+    log_weights = np.concatenate([row.log_weights for row in history]) - log_mixture_over_target
+    return np.exp(log_weights - logsumexp(log_weights))
 
 
 def _fit_branches(target, starts, nuts_config, config, rng, output):
@@ -442,8 +499,12 @@ def run_smc(target, starts, config, *, branch_results=(), nuts_config=None):
 
     stages = []
     beta = 0.0
+    history = [_snapshot(population, log_weights, beta, log_evidence)]
 
-    def save_stage(row):
+    def record_stage(row):
+        stages.append(row)
+        generation = _snapshot(population, log_weights, row.beta, log_evidence)
+        history.append(generation)
         if config.progress_bar:
             nuts = (
                 f"acc={row.mean_acceptance:.3f} moved={row.nuts_moves}/{row.nuts_transitions} "
@@ -459,18 +520,16 @@ def run_smc(target, starts, config, *, branch_results=(), nuts_config=None):
             )
         if output is not None:
             _atomic_savez(output / "smc_particles.npz", {
-                "sampler_positions": np.asarray(population.position), "weights": np.exp(log_weights),
-                "component_labels": np.asarray(population.label), "ancestors": ancestors,
-                "log_density": np.asarray(population.log_target), "beta": beta, "log_evidence": log_evidence,
+                "sampler_positions": generation.position, "weights": np.exp(generation.log_weights),
+                "component_labels": generation.component_labels, "ancestors": ancestors,
+                "log_density": generation.log_density, "beta": row.beta, "log_evidence": log_evidence,
                 "log_reference_support_mass": support_log_mass,
                 "stages": json.dumps([asdict(stage) for stage in stages]),
             })
 
     for _ in range(config.max_stages):
         stage_start = perf_counter()
-        log_ratio = np.asarray(population.log_target) - logsumexp(np.asarray(population.log_components), axis=-1)
-        if not np.isfinite(log_ratio).all():
-            raise FloatingPointError("nonfinite SMC target-to-reference log ratio")
+        log_ratio = history[-1].log_ratio
         next_beta = _temperature(beta, log_weights, log_ratio, config.ess_target)
         log_weights = log_weights + (next_beta - beta) * log_ratio
         increment = float(logsumexp(log_weights))
@@ -487,34 +546,44 @@ def run_smc(target, starts, config, *, branch_results=(), nuts_config=None):
         # NUTS for rejuvenating replicated particles and drawing cold samples.
         population, kernel_stats = move(population, move_key, beta, with_nuts=resampled or beta == 1.0)
         row = _stage(beta, increment, ess, resampled, ancestors, kernel_stats, stage_start)
-        stages.append(row)
-        save_stage(row)
+        record_stage(row)
         if beta == 1.0:
             break
     else:
         raise RuntimeError(f"SMC reached beta={beta:.6g} before max_stages={config.max_stages}")
 
-    posterior = [population]
     for _ in range(1, config.posterior_sweeps):
         stage_start = perf_counter()
         key, move_key = jax.random.split(key)
         population, kernel_stats = move(population, move_key, beta, with_nuts=True)
         row = _stage(beta, 0, np.exp(-logsumexp(2 * log_weights)), False, ancestors, kernel_stats, stage_start)
-        stages.append(row)
-        save_stage(row)
-        posterior.append(population)
+        record_stage(row)
 
-    positions = np.concatenate([p.position for p in posterior])
-    weights = np.tile(np.exp(log_weights) / len(posterior), len(posterior))
+    positions = np.concatenate([row.position for row in history])
+    recycled = SMCRecycledPosterior(
+        samples=target.decode_samples(positions),
+        sampler_positions=positions,
+        weights=_recycled_weights(history),
+        component_labels=np.concatenate([row.component_labels for row in history]),
+        log_density=np.concatenate([row.log_density for row in history]),
+        source_beta=np.repeat([row.beta for row in history], count),
+    )
+    cold = slice(-config.posterior_sweeps * count, None)
+    weights = np.tile(np.exp(log_weights) / config.posterior_sweeps, config.posterior_sweeps)
     result = SMCResult(
-        target.decode_samples(positions), positions, weights, np.concatenate([p.label for p in posterior]),
-        np.concatenate([p.log_target for p in posterior]), log_evidence, tuple(stages), tuple(pilots),
+        {name: values[cold] for name, values in recycled.samples.items()}, positions[cold], weights,
+        recycled.component_labels[cold], recycled.log_density[cold], log_evidence, tuple(stages), tuple(pilots),
         {"initial_support_particles": int(initial_finite.sum()), "log_reference_support_mass": support_log_mass,
          "branch_seconds": branch_seconds, "flow_seconds": pilot_seconds - branch_seconds,
          "pilot_seconds": pilot_seconds, "seconds": perf_counter() - started},
-        branch_results=tuple(branch_results),
+        branch_results=tuple(branch_results), recycled=recycled,
     )
     if output is not None:
+        _atomic_savez(output / "smc_recycled_posterior.npz", {
+            "sampler_positions": recycled.sampler_positions, "weights": recycled.weights,
+            "component_labels": recycled.component_labels, "log_density": recycled.log_density,
+            "source_beta": recycled.source_beta, **{f"samples.{name}": v for name, v in recycled.samples.items()},
+        })
         _atomic_savez(output / "smc_posterior.npz", {
             "sampler_positions": result.sampler_positions, "weights": result.weights,
             "component_labels": result.component_labels, "log_density": result.log_density,

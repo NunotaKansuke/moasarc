@@ -84,7 +84,7 @@ from ._preparation import PreparationReport
 from .source_star import StellarModel, ThetaStarEstimate, theta_star_from_cmd
 from .dist import Cauchy, CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftCeiling, SoftLogUniform, Uniform
 from .target import CompiledTarget, GradientCheck
-from .smc import SMCConfig, SMCResult, SMCStage
+from .smc import SMCConfig, SMCRecycledPosterior, SMCResult, SMCStage
 
 __all__ = [
     "CompiledTarget",
@@ -151,6 +151,7 @@ __all__ = [
     "ParameterizationConfig",
     "ParameterizationPlan",
     "SMCConfig",
+    "SMCRecycledPosterior",
     "SMCResult",
     "SMCStage",
     "SVIConfig",
