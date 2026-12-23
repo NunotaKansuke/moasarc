@@ -198,7 +198,11 @@ class Model:
         return self._run("svi", save, initial_values=start, **options)
 
     def nuts(self, start=None, *, save=None, **options):
-        """Run NUTS from physical values, an optimization result or an SVI fit."""
+        """Run NUTS from physical values, an optimization result or an SVI fit.
+
+        A physical photometric start receives local initialization even when
+        sharing a compiled target. Explicit sampler geometry takes precedence.
+        """
         if isinstance(start, (OptimizationResult, SVIResult)):
             return self._run("nuts", save, init=start, **options)
         target = options.get("target")
@@ -208,16 +212,27 @@ class Model:
             unknown = set(start) - set(target.physical_names)
             if unknown:
                 raise ValueError(f"Unknown start parameters: {sorted(unknown)}")
-            position = target.encode(start)
-            if "init_positions" in options:
+            from .hmc import NUTSConfig
+
+            options.pop("target")
+            config = options.pop("config", None)
+            if config is not None and options:
+                raise TypeError("provide NUTSConfig or keyword options, not both")
+            if config is None:
+                config = NUTSConfig(**options)
+            if not isinstance(config, NUTSConfig):
+                raise TypeError("config must be a NUTSConfig")
+            if config.init_positions is not None:
                 raise TypeError("start already supplies the initial position")
-            if options.get("config") is not None:
-                if options["config"].init_positions is not None:
-                    raise TypeError("config already supplies the initial position")
-                options["config"] = replace(options["config"], init_positions=position)
-            else:
-                options["init_positions"] = position
-            return self._run("nuts", save, **options)
+            # Sharing a chart between branches still requires a local metric at each start.
+            if (
+                self.photometry is not None
+                and config.initialization == "auto"
+                and not config._has_explicit_geometry
+            ):
+                config = replace(config, initialization="local")
+            config = replace(config, init_positions=target.encode(start))
+            return self._run("nuts", save, target=target, config=config)
         return self._run("nuts", save, init_param=start, **options)
 
     def smc(self, starts=None, *, save=None, **options):
