@@ -10,6 +10,12 @@ These small excerpts come from the Roman Galactic Exoplanet Survey Project Infra
 
 Observations were joined to epochs by `epoch_id`, sorted by BJD and filtered for finite time and photometry, zero saturation flag and positive uncertainty. The arrays store BJD − 2450000 and flux and uncertainty in µJy. Sky position and injected parameters come from the metadata table matched by `event_id`.
 
+For the [334943 parallax example](../RMDC_334943_SMC.ipynb), the
+[separate ephemeris](rmdc26_334943_ephemeris.npz) contains the sky position
+and 16,370 Roman ephemeris rows spanning the F146 season. Both signed
+solutions use the spacecraft frame at BJD 2461821.2603324935. The static
+injection markers apply only to the [static fit](../RMDC_334943.ipynb).
+
 The three-season ephemeris for 321529 retains one row per distinct epoch time within the observing window with 0.04 days of padding. The catalog Cartesian positions were rotated from ecliptic to equatorial coordinates (obliquity 23.4392911 degrees). Subtracting moasarc's interpolated Earth position gives the geocentric direction and distance. The columns are full JD, RA (degrees), Dec (degrees) and distance (AU).
 
 The two-band example uses [the calibration for 321529](rmdc26_321529_calibration.json). Its foreground extinction uses the median over other RMDC events within 0.01 degrees. Band offsets and extinction slopes were calibrated on nine other simulated stars, excluding 321529. These values are specific to this RMDC example. The candidate solution initializes the chains.
@@ -20,15 +26,22 @@ For 321529, the bundled catalog fields `t0lens1` (BJD), `u0lens1`, `alpha` (degr
 
 ## Saved runs
 
-The saved notebook outputs use two sequential chains with 500 warmup iterations and 500 retained draws per chain. Wall times on one CPU include initialization and JAX compilation. The progress bar tracks warmup and sampling.
+Each notebook prints the run times from its own `Project`. These are elapsed
+seconds on one CPU per notebook, including initialization, warmup, draws and
+saving. They exclude data loading, Galactic table preparation, plotting and
+any explicit compilation before the inference calls.
 
-| Event | Fit | Wall time |
-| --- | --- | ---: |
-| 334943 | Static binary lens | 13.31 min |
-| 321529 | Uniform parallax amplitude | 26.99 min |
-| 321529 | Galactic and stellar prior | 14.83 min |
+- The [static fit](../RMDC_334943.ipynb) and both [two-band fits](../RMDC_321529.ipynb)
+  use two sequential chains, each with 500 warmup steps and 500 retained draws.
+  The static candidate comes from a catalog-initialized local fit.
+- The [SMC example](../RMDC_334943_SMC.ipynb) starts one 500 + 500 NUTS chain
+  per sign, then reuses both fits for 512-particle tempering. Mode probabilities
+  use the weighted final posterior. The sign gap is removed only for display.
 
-The static fit approximates an event with weak parallax. Its starting point comes from a catalog-initialized local fit. The saved Galactic output uses [gapmoe `562a58c`](https://github.com/NunotaKansuke/gapmoe/commit/562a58c535afefc10aa1f2ae1c8b831381abc5a3). A separate 32-warmup, 32-draw run exercised the updated prior, which conditions relative motion on the lens and source populations.
+The joint fit uses [gapmoe at the pinned revision](https://github.com/NunotaKansuke/gapmoe/commit/8c1b87290f59b2e9f7ea904dc3398649128845ea)
+with cached F087/F146 sightline tables. The notebook includes the preparation
+command for an empty cache. Both two-band fits share the same Earth reference
+epoch. The Galactic fit uses the velocity computed from this reference frame.
 
 ## RMDC 321529 injection check
 

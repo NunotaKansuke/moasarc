@@ -40,9 +40,17 @@ fit = model.nuts(candidate, num_warmup=500, num_samples=500, num_chains=2,
 print(project.summary())
 ```
 
-`save` is optional. The sampler keeps its usual automatic initialization, cadence
-selection and full-data correction. Each project run gets a new numbered directory.
-A completed calculation still needs convergence checks.
+`save` is optional. Each project run gets a new numbered directory.
+The sampler chooses its interpolation grid and corrects proposals on all the data.
+Check convergence before interpreting the draws.
+
+With a physical start and joint Gaussian photometry, NUTS uses the expected
+Fisher information of the fluxes and errors plus the local curvature of all
+remaining terms, including priors and the chart Jacobian. For profiled fluxes
+it estimates the curvature of the full profile target from gradients. The
+initial metric sets the scale for warmup. The fitted density stays the same.
+Inspect `fit.diagnostics["initialization"]["metric_method"]` for the method
+used and `photometric_fisher_fallback` in the same record for any fallback.
 
 ```python
 import numpy as np
@@ -80,11 +88,9 @@ parallax = m.Model(m.System(lens), m.Photometry(sky_event),
 This draws a uniform magnitude and direction using the Gaussian radial chart.
 For component priors, supply `piEN` and `piEE` in place of `piE`.
 
-With the calibrated [RMDC 321529 inputs](../examples/RMDC_321529.ipynb), the
-equivalent Galactic declaration uses the notebook's **Galactic** priors and
-the same disk constraint. The Galactic model receives the velocity computed
-from the light curve's reference frame. The notebook explicitly uses the older
-Earth velocity helper, which gives a slightly different velocity.
+The [RMDC 321529 example](../examples/RMDC_321529.ipynb) declares the Galactic
+model with calibrated joint fluxes and a parallax disk. moasarc computes
+the observer velocity from the light curve's reference frame.
 
 ```python
 joint = m.Model(
@@ -129,8 +135,9 @@ rejected. Use the original measurement IDs consistently.
 ## Inference on one definition
 
 `model.optimize(candidate)` can initialize `model.nuts(optimum)`.
-`model.fisher(candidate)` can initialize `model.svi(fisher)`. These methods
-use the same backend as `BayesModel.inference`.
+For a separate Gaussian approximation to a fixed-error residual model,
+use `model.fisher(candidate)`. Its result can initialize `model.svi(fisher)`.
+Calling either method is optional for NUTS.
 
 For two solutions use `model.smc([close, wide], save=project)` to fit the
 branches and combine them. To inspect each fit first, share one compiled target.
@@ -144,7 +151,9 @@ branches = [
 combined = model.smc(branch_results=branches, save=project)
 ```
 
-Reuse requires the live branch fits and a common sampler chart. Keep `jobs=1`
+The [signed-impact example](../examples/RMDC_334943_SMC.ipynb) follows this
+sequence. Each physical start gets its own initialization and warmup even
+when the chart is shared. Reuse requires the live branch fits. Keep `jobs=1`
 to retain interpolated cadence proposals. The saved SMC posterior includes
 its weights. `run.posterior(recycled=True)` returns the pooled generations with
 their own weights. A saved point starts a new fit and carries no posterior

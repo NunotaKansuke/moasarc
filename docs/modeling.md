@@ -1,7 +1,6 @@
 # Modeling reference
 
-[RMDC 334943](../examples/RMDC_334943.ipynb) fits a static binary lens from a candidate solution.
-[RMDC 321529](../examples/RMDC_321529.ipynb) fits spacecraft parallax on the same two-band data with a uniform amplitude prior and a joint gapmoe Galactic prior.
+[Build a model](model-api.md) · [Static fit](../examples/RMDC_334943.ipynb) · [Parallax and gapmoe](../examples/RMDC_321529.ipynb) · [Two modes](../examples/RMDC_334943_SMC.ipynb)
 
 ## Observations and geometry
 
@@ -21,15 +20,16 @@ existing solution between frames. [Geometry conventions](ecosystem/geometry-brid
 
 | Choice | Interpretation |
 | --- | --- |
-| `model.likelihood("profile")` | Fixed measurement errors. Solve source and blend flux by weighted linear least squares for each trial geometry. |
-| `model.photometry(reference=...)` with `model.likelihood("gaussian")` | Sample band fluxes jointly. Declare flux priors and fix or model each residual error scale. |
-| `model.uniform_parallax_amplitude(upper=2)` | Uniform amplitude from zero to the upper limit and isotropic direction, sampled using two Gaussian latent coordinates. Draws contain north and east components. |
-| `model.theta_star(relation)` | Conditional source angular radius given sampled source fluxes. Supply the band calibration, extinction and model scatter. |
-| `model.galactic_prior(provider)` | Evaluate the Galactic density in the posterior. After photometry, use `source_from_provider=True` for a joint provider that supplies calibrated flux and log angular-radius densities. This registers both flux supports and the sampled radius. |
+| `Photometry(event)` | Use the reported errors. Profile the source and blend flux by weighted least squares at each geometry. |
+| `Photometry(event, flux="joint", reference=...)` | Sample band fluxes. Declare flux priors and fix or model each log error scale. |
+| `"piE": Isotropic(Uniform(0, 2))` | A uniform amplitude and isotropic direction, sampled in two Gaussian coordinates. Draws contain north and east components. |
+| `System(lens, theta_star=relation)` | Conditional source angular radius given sampled source fluxes. Supply calibration, extinction and model scatter. |
+| `Galactic(galaxy, mode="joint_cmd", calibrations=...)` | Evaluate the Galactic density at each draw. By default the provider supplies the source fluxes and angular radius together. |
 
 Priors apply to physical parameters. The compiled target includes the
-Jacobian for its sampler coordinates. Declare any desired additional joint
-density with `model.factor(...)`. [Source-radius models](research/source-star-model.md)
+Jacobian for its sampler coordinates. Use `Observation` for an independent
+likelihood and `Constraint` to restrict the joint support.
+[Source-radius models](research/source-star-model.md)
 and [Galactic provider contract](ecosystem/contract.md)
 
 In static single-source gapmoe `joint_cmd` fits with sampled distances,
@@ -41,11 +41,11 @@ same definitions.
 
 | Entry point | Use |
 | --- | --- |
-| `model.inference.optimize(initial_values=candidate)` | Optimize the compiled posterior. Use `least_squares` for a residual fit. |
-| `model.inference.nuts(init_param=candidate)` | Start near one physical solution, prepare its local geometry, and sample with NumPyro. |
-| `model.inference.smc(starts=candidates)` | Sample across modes with branch NUTS fits and tempered SMC. |
-| `model.inference.fisher_laplace(initial_values=candidate)` | Local Gaussian approximation for fixed-error Gaussian residuals. |
-| `model.inference.svi(init=laplace)` | NumPyro full-rank Gaussian approximation initialized from the local mode and covariance. |
+| `model.optimize(candidate)` | Optimize the compiled posterior. |
+| `model.nuts(candidate)` | Initialize the local metric and sample with NumPyro. |
+| `model.smc(candidates)` | Fit each branch with NUTS and sample across modes with tempered SMC. |
+| `model.fisher(candidate)` | Construct a local Gaussian approximation for fixed-error residuals. |
+| `model.svi(fisher)` | Initialize NumPyro full-rank Gaussian SVI from that approximation. |
 
 For supported photometry, NUTS selects interpolation nodes before warmup,
 uses them for proposals, and applies a Metropolis correction using all
@@ -67,20 +67,11 @@ positions as `starts`. Each start seeds a NUTS fit on the common target.
 When a start is an optimization result, SMC can reuse its compiled target.
 
 ```python
-from moasarc import SMCConfig
-from moasarc.hmc import NUTSConfig
-
-result = model.inference.smc(
-    starts=candidates,
-    nuts_config=NUTSConfig(
-        num_chains=1, num_warmup=500, num_samples=500, initialization="local",
-    ),
-    config=SMCConfig(num_particles=512, output_dir="smc_run"),
-)
+result = model.smc(candidates, num_warmup=500, pilot_samples=500, num_particles=512)
 ```
 
-If NUTS has already run, pass `branch_results=fits` in place of `starts` and
-`nuts_config`. Every fit must share the same compiled `target`. To retain
+To reuse completed NUTS fits, call `model.smc(branch_results=fits)`.
+Every fit must share the same compiled `target`. To retain
 the frozen photometric interpolation proposals, run the fits in-process
 with `jobs=1`. `result.branch_results` exposes the NUTS fits for inspection
 or reuse.
@@ -108,9 +99,8 @@ estimates are saved as `smc_posterior.npz` and `smc_recycled_posterior.npz`.
 ## Engines and development
 
 lcbinint on CPU with float64 is the default engine (`engine="auto"`) and
-supports the two notebooks. autodiff-vbm is an optional engine, installed
-separately and chosen with `engine="vbm"`; its tests skip when it is not
-installed. The [API example](../examples/api_pipeline.py) builds a two-band
+supports all three notebooks. autodiff-vbm is optional. Install it separately
+and select it with `engine="vbm"`. The [API example](../examples/api_pipeline.py) builds a two-band
 model.
 See the [installation instructions](../README.md#installation) and
 [architecture](architecture.md) for dependency and API details.

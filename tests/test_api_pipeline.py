@@ -164,27 +164,29 @@ def test_public_two_band_example_compiles_without_sampling(monkeypatch):
     from pathlib import Path
     example = runpy.run_path(str(Path(__file__).parents[1] / "examples/api_pipeline.py"))
     model = example["build_model"]()
-    terms = model._microlensing_terms()
-    assert all(a.curve is b.curve for a, b in zip(terms, model._pending_light_curve._terms))
+    assert isinstance(model, moasarc.Model)
+    backend = model._backend
+    terms = backend._microlensing_terms()
+    assert all(a.curve is b.curve for a, b in zip(terms, backend._pending_light_curve._terms))
     def forbidden(*args):
         raise AssertionError("prepared adapters must not be resolved again")
     monkeypatch.setattr(engines, "_resolve_plan", forbidden)
-    target = model.compile(initial_values={"t0": 0.})
+    target = model.compile(dict(t0=0., Fs_I=1., Fs_R=1., Fb_I=0., Fb_R=0.))
     result = target.value_and_grad(target.initial_position)
     assert np.isfinite(np.asarray(result[0])).all() and np.isfinite(result[1]).all()
-    assert model.engine_diagnostics()["engines"] == {"I": "lcbinint", "R": "lcbinint"}
+    assert model._backend.engine_diagnostics()["engines"] == {"I": "lcbinint", "R": "lcbinint"}
 
 
 def test_public_example_keeps_higher_order_configuration_explicit():
     import runpy
     from pathlib import Path
     example = runpy.run_path(str(Path(__file__).parents[1] / "examples/api_pipeline.py"))
-    model = example["build_higher_order_configuration"]()
-    assert model.microlensing.parallax is True
-    assert model.microlensing.terrestrial is True
-    assert model.microlensing.orbital_motion == "circular"
-    assert model.microlensing.xallarap == "circular_elements"
-    assert model.engine_diagnostics()['datasets']['I']['geometry']['owner'] == 'moasarc'
+    model = example["build_model"](higher_order=True)
+    assert model.system.lens.parallax is True
+    assert model.system.lens.terrestrial is True
+    assert model.system.lens.orbital_motion == "circular"
+    assert model.system.lens.xallarap == "circular_elements"
+    assert model._backend.engine_diagnostics()['datasets']['I']['geometry']['owner'] == 'moasarc'
 
 
 def test_adaptive_route_is_available_to_the_likelihood_target():
