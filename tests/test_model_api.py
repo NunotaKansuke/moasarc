@@ -28,6 +28,9 @@ def test_structural_check_and_ownership():
     assert partial.requirements() == {"t0": ("photometry",)}
     assert "Missing t0" in partial.summary()
     assert not partial.check().ok
+    assert partial.check({"t0": 0.0}).missing == partial.requirements()
+    with pytest.raises(ValueError, match="Missing t0"):
+        m.Model(m.System(), phot, fixed=FIXED).nuts()
     with pytest.raises(ValueError, match="Missing t0"):
         partial.compile()
     prior = {"t0": m.Normal(0.0, 0.3)}
@@ -44,20 +47,57 @@ def test_structural_check_and_ownership():
     assert "Cyclic" in str(m.Model(m.System(derived=loop), phot, priors=prior).check())
 
 
-def test_custom_quantities_with_dependencies_and_bad_gradient():
+def _central_gradient(target, step):
+    """Reference derivative at a smooth test point in sampler coordinates."""
+    x = target.initial_position
+    return np.asarray(
+        [
+            (target.log_density(x + d) - target.log_density(x - d)) / (2 * step)
+            for d in step * np.eye(x.size)
+        ]
+    )
+
+
+def test_custom_quantities_with_dependencies():
     obs = m.Observation("independent", ("c",), lambda c: -0.5 * (c - 1) ** 2)
     system = m.System(
         derived=(m.Derived("c", ("b",), lambda b: b + 1), m.Derived("b", ("a",), lambda a: 2 * a))
     )
     spec = m.Model(system, obs, priors={"a": m.Normal(0.0, 1.0)})
-    assert spec.check({"a": 0.3}, difference_step=1e-5).ok
+    report = spec.check({"a": 0.3})
+    assert report.ok and np.isfinite(report.log_density)
     target = spec.compile({"a": 0.3})
-    np.testing.assert_allclose(target.check_gradients().gradient, [-1.5])
+    gradient = target.check_gradients().gradient
+    np.testing.assert_allclose(gradient, [-1.5])
+    np.testing.assert_allclose(gradient, _central_gradient(target, step=1e-5), rtol=1e-8)
     np.testing.assert_allclose(target.decode_samples(np.array([[0.3], [0.6]]))["c"], [1.6, 2.2])
+
+
+def test_finite_difference_detects_a_finite_but_incorrect_gradient():
     broken = m.Model(
         m.System(), m.Observation("bad", ("a",), jax.lax.stop_gradient), priors={"a": m.Normal(0.0, 1.0)}
     )
-    assert "Gradient discrepancy" in str(broken.check({"a": 0.3}, difference_step=1e-5))
+    point = {"a": 0.3}
+    assert broken.check(point).ok
+    target = broken.compile(point)
+    error = _central_gradient(target, step=1e-5) - target.check_gradients().gradient
+    np.testing.assert_allclose(error, [1.0], rtol=1e-8)
+
+
+def test_check_distinguishes_invalid_density_and_nonfinite_gradient():
+    model = m.Model(
+        m.System(),
+        m.Constraint("nonnegative", ("a",), lambda a: a >= 0),
+        m.Observation("root", ("a",), lambda a: -jnp.sqrt(a)),
+        priors={"a": m.Normal(0.0, 1.0)},
+    )
+    assert model.check().ok
+    with pytest.raises(ValueError, match="Non-finite log density"):
+        model.check({"a": -1.0}).require()
+    at_boundary = model.check({"a": 0.0})
+    assert not at_boundary.ok and np.isfinite(at_boundary.log_density)
+    assert "Non-finite gradient at start for z_a" in str(at_boundary)
+    assert model.check({"a": 1.0}).ok
 
 
 @pytest.mark.parametrize("parallax", [False, True])

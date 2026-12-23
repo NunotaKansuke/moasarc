@@ -192,7 +192,6 @@ class Check:
     missing: Mapping[str, tuple[str, ...]]
     errors: tuple[str, ...]
     log_density: float | None = None
-    max_gradient_error: float | None = None
 
     @property
     def ok(self):
@@ -207,12 +206,7 @@ class Check:
             return "\n".join(problems)
         if self.log_density is None:
             return "Model structure OK"
-        if self.max_gradient_error is None:
-            return f"Model structure OK, log density {self.log_density:.8g}, finite AD gradient"
-        return (
-            f"Model structure OK, log density {self.log_density:.8g}, "
-            f"maximum scaled gradient error {self.max_gradient_error:.3g}"
-        )
+        return f"Model structure OK, log density {self.log_density:.8g}, finite AD gradient"
 
     def require(self):
         if not self.ok:

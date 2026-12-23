@@ -21,12 +21,12 @@ blend flux separately for each dataset and uses its reported errors including
 It does not integrate them out. Supply physical priors or `fixed={...}` explicitly.
 
 - `model.requirements()` lists missing values and which terms need them.
-- `model.check()` checks ownership, dependencies and data reuse. With a candidate
-  it also checks that the log density and AD gradient are finite. Call
-  `report.require()` to raise on failure.
-- `model.check(candidate, difference_step=h)` also compares central differences at
-  absolute spacing `h` in sampler coordinates. It flags errors above 0.001 relative
-  to the larger derivative magnitude or 1. Check several spacings near caustics.
+- `model.check()` reports missing, duplicate and unused parameters, circular
+  dependencies and repeated data IDs. Compilation and inference enforce these
+  checks automatically.
+- `model.check(candidate)` also checks that the log density and automatic
+  derivatives are finite at that point. Call `model.check(candidate).require()`
+  to raise on failure. A finite gradient alone cannot establish its accuracy.
 - `model.describe()` records the frame, priors, parameter ownership and data hashes.
   `m.render_model(model, "model.dot")` needs no external package. Notebook display
   and SVG, PDF or PNG export use Graphviz's `dot` executable.

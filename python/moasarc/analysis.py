@@ -24,42 +24,6 @@ from .specification import (
 from .target import _with_derived
 
 
-def _check_point(target, difference_step):
-    """Evaluate AD and optionally compare central differences in sampler coordinates."""
-    x = target.initial_position
-    result = target.check_gradients(x)
-    if not result.finite:
-        return Check({}, ("Non-finite log density or gradient at start",))
-    if difference_step is None:
-        return Check({}, (), result.log_density)
-    step = float(difference_step)
-    if not np.isfinite(step) or step <= 0:
-        raise ValueError("difference_step must be positive and finite")
-    finite = np.empty_like(x)
-    for i in range(len(x)):
-        delta = np.zeros_like(x)
-        delta[i] = step
-        if x[i] + step == x[i] or x[i] - step == x[i]:
-            raise ValueError(f"difference_step too small for {target.coordinate_names[i]}")
-        finite[i] = (float(target.log_density(x + delta)) - float(target.log_density(x - delta))) / (
-            2 * step
-        )
-    if not np.all(np.isfinite(finite)):
-        return Check({}, ("Non-finite log density near start",), result.log_density)
-    scale = np.maximum(1.0, np.maximum(np.abs(finite), np.abs(result.gradient)))
-    errors = np.abs(result.gradient - finite) / scale
-    worst = int(np.argmax(errors))
-    messages = ()
-    if errors[worst] > 1e-3:
-        messages = (
-            (
-                f"Gradient discrepancy for {target.coordinate_names[worst]} "
-                f"(AD {result.gradient[worst]:.6g}, finite difference {finite[worst]:.6g})"
-            ),
-        )
-    return Check({}, messages, result.log_density, float(errors[worst]))
-
-
 @dataclass(frozen=True, init=False, eq=False)
 class Model:
     """A physical system observed through one or more likelihoods.
@@ -123,21 +87,21 @@ class Model:
         """Return unresolved physical names and their consumers."""
         return dict(self._plan.check.missing)
 
-    def check(self, start=None, *, parameterization=None, difference_step=None):
-        """Check dependencies, then finite log density and AD if a start is supplied.
-
-        Set difference_step to compare with central differences at that
-        absolute spacing in sampler coordinates. The result depends on the
-        spacing and the numerical accuracy of the magnification engine.
-        """
+    def check(self, start=None):
+        """Check the model structure and, at a supplied start, finite density and gradients."""
         try:
             report = self._plan.check
-            if difference_step is not None and start is None:
-                raise ValueError("difference_step requires a start")
             if start is None or not report.ok:
                 return report
-            target = self.compile(start=start, parameterization=parameterization)
-            return _check_point(target, difference_step)
+            target = self.compile(start)
+            result = target.check_gradients()
+            if not np.isfinite(result.log_density):
+                return Check({}, ("Non-finite log density at start",))
+            if not result.finite:
+                bad = np.flatnonzero(~np.isfinite(result.gradient))
+                names = ", ".join(target.coordinate_names[i] for i in bad)
+                return Check({}, (f"Non-finite gradient at start for {names}",), result.log_density)
+            return Check({}, (), result.log_density)
         except (ValueError, TypeError, RuntimeError, KeyError, FloatingPointError) as error:
             return Check({}, (str(error),))
 
