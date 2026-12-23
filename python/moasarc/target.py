@@ -94,6 +94,13 @@ class GradientCheck:
         return bool(np.isfinite(self.log_density) and np.all(np.isfinite(self.gradient)))
 
 
+def _with_derived(values, quantities):
+    """Evaluate deterministic dependencies in the model's topological order."""
+    for quantity in quantities:
+        values[quantity.name] = quantity.evaluate(values)
+    return values
+
+
 class CompiledTarget:
     """Pure differentiable target consumed by NUTS and diagnostics."""
 
@@ -188,6 +195,8 @@ class CompiledTarget:
         # dependent values such as source/blend fluxes. Explicit values for a
         # dependent parameter still win over the suggestion below.
         self._component_terms = tuple(sorted(model._terms, key=lambda item: item.priority))
+        self._quantities = tuple(getattr(model, "_quantities", ()))
+        _with_derived(initialization_values, self._quantities)
         for term in self._component_terms:
             method = getattr(
                 getattr(term, "component", None), "suggest_initial_values", None
@@ -209,6 +218,7 @@ class CompiledTarget:
                         )
                     effective_initial[name] = numeric
                     initialization_values[name] = numeric
+                _with_derived(initialization_values, self._quantities)
         if provisional_parameterization is not None:
             # Source-flux and theta-star suggestions can themselves change the
             # context of an orbit adapter.  Decode once more after all such
@@ -243,6 +253,7 @@ class CompiledTarget:
                     center, _ = moments(initialization_values)
                     effective_initial[name] = float(np.exp(center))
                     initialization_values[name] = effective_initial[name]
+        _with_derived(initialization_values, self._quantities)
         # Engine preparation is a compile-boundary operation.  It sees the
         # same concrete physical initial values that initialize the chart and
         # therefore cannot be repeated independently by prediction and
@@ -291,7 +302,7 @@ class CompiledTarget:
         available = (
             {parameter.name for parameter in parameters}
             | set(self._fixed)
-            | set(self.parameterization.derived_names)
+            | set(self.derived_names)
         )
         if orbit_adapter is not None:
             adapter_config = getattr(orbit_adapter, "config", None)
@@ -380,11 +391,11 @@ class CompiledTarget:
 
     @property
     def derived_names(self):
-        return self.parameterization.derived_names
+        return self.parameterization.derived_names + tuple(q.name for q in self._quantities)
 
     @property
     def output_names(self):
-        return self.parameterization.output_names
+        return self.parameterization.output_names + tuple(q.name for q in self._quantities)
 
     @property
     def initial_position(self):
@@ -393,10 +404,11 @@ class CompiledTarget:
     def _build_decode(self):
         fixed = self._fixed
         parameterization = self.parameterization
+        quantities = self._quantities
 
         def decode(position):
             sampled, _logdet = parameterization.decode(position, context=fixed)
-            return {**fixed, **sampled}
+            return _with_derived({**fixed, **sampled}, quantities)
 
         return decode
 
@@ -441,6 +453,7 @@ class CompiledTarget:
             if keep is None or keep(label)
         )
         parameterization = self.parameterization
+        quantities = self._quantities
 
         def evaluate_terms(values, base):
             total = base
@@ -452,7 +465,7 @@ class CompiledTarget:
             sampled, logdet = parameterization.decode(
                 position, context=fixed, include_gaussian_radial_prior=gaussian_radial
             )
-            values = {**fixed, **sampled}
+            values = _with_derived({**fixed, **sampled}, quantities)
             total = logdet
             for parameter in parameters:
                 total = total + parameter.prior.jax_log_prob(values[parameter.name])
@@ -584,11 +597,17 @@ class CompiledTarget:
 
     def parameterization_metadata(self):
         result = self.parameterization.metadata()
+        if self._quantities:
+            result.update(derived_names=list(self.derived_names), output_names=list(self.output_names))
         curves = getattr(self.model, "_microlensing_curves", None)
         if curves:
             geometry = getattr(curves[0].curve, "geometry", None)
             if geometry is not None and geometry.model.parallax:
-                result["parallax_frame"] = geometry.frame_metadata()
+                frame = geometry.frame_metadata()
+                velocity = getattr(self.model._galactic_prior_term, "reference_velocity", None)
+                if velocity is not None:
+                    frame["galactic_reference_velocity_auyr"] = list(map(float, velocity))
+                result["parallax_frame"] = frame
         return result
 
     def metadata(self):

@@ -109,7 +109,8 @@ def _annual_basis(times, ra, dec, reference):
     return result
 
 
-def _annual_reference_displacement(time, ra_deg, dec_deg, reference, *, tangent=False):
+def _annual_reference_displacement(time, ra_deg, dec_deg, reference, *, tangent=False,
+                                   reference_velocity=False):
     """Evaluate one prepared-table displacement without starting a JAX trace."""
 
     table = _earth_table()
@@ -157,6 +158,8 @@ def _annual_reference_displacement(time, ra_deg, dec_deg, reference, *, tangent=
 
     emit_ref, rate = emission_time(reference_observation)
     reference_state, slope = interpolate(emit_ref, with_slope=True)
+    if reference_velocity:
+        return -(reference_state[3:] @ basis)
     if tangent:
         # Derivative of the actual interpolated, light-time-corrected annual
         # displacement, including its legacy subtracted Horizons velocity.
@@ -194,6 +197,15 @@ def _observer_tangent(site, reference, ra_deg, dec_deg):
     position = offsets[0] + (jd - epochs[0]) * velocity
     velocity += _annual_reference_displacement(reference, ra_deg, dec_deg, reference, tangent=True)
     return position, velocity
+
+
+def parallax_reference_velocity(site, reference, ra_deg, dec_deg):
+    """Reference velocity along positive north and east, in AU per year."""
+    earth = _annual_reference_displacement(
+        reference, ra_deg, dec_deg, reference, reference_velocity=True,
+    )
+    _, offset_tangent = _observer_tangent(site, reference, ra_deg, dec_deg)
+    return tuple(map(float, 365.25 * (earth - offset_tangent)))
 
 
 def rebase_parallax_reference(
@@ -317,12 +329,34 @@ def rebase_parallax_reference(
     return result
 
 
+def geometry_parameters(model):
+    """Physical inputs required by the trajectory, independent of the data."""
+    names = list(BASE)
+    if model.parallax:
+        names += ['piEN', 'piEE']
+    if model.orbital_motion != 'static':
+        names += ['g1', 'g2', 'g3']
+        if model.orbital_motion == 'kepler':
+            names += ['lom_szs', 'lom_ar']
+    if model.xallarap != 'none':
+        names += ['xi_1', 'xi_2']
+        if model.xallarap in ('circular_elements', 'orbital_elements'):
+            names += ['period_xa', 'inc_xa', 'peri_xa']
+            if model.xallarap == 'orbital_elements':
+                names += ['ecc_xa']
+        else:
+            names += ['w1', 'w2', 'w3']
+            if model.xallarap == 'kepler_velocity':
+                names += ['xa_szs', 'xa_ar']
+    return tuple(names)
+
+
 class PreparedGeometry:
     def __init__(self, model, *, times=None, sky=None, site=None, reference_observer=None):
         if model.lens != 'binary' or model.source != 'single':
             raise NotImplementedError('geometry bridge currently requires binary lens and single source')
         self.model = model
-        self.names = list(BASE)
+        self.names = geometry_parameters(model)
         self.reference_observer = reference_observer
         self.offsets = None
         self.times = None
@@ -349,22 +383,6 @@ class PreparedGeometry:
                 pos, vel = _observer_tangent(reference_observer, model.t_ref, sky.ra_deg, sky.dec_deg)
                 displacement -= pos + (t - model.t_ref)[:, None] * vel
             self.offsets = jnp.asarray(displacement)
-            self.names += ['piEN', 'piEE']
-        if model.orbital_motion != 'static':
-            self.names += ['g1', 'g2', 'g3']
-            if model.orbital_motion == 'kepler':
-                self.names += ['lom_szs', 'lom_ar']
-        if model.xallarap != 'none':
-            self.names += ['xi_1', 'xi_2']
-            if model.xallarap in ('circular_elements', 'orbital_elements'):
-                self.names += ['period_xa', 'inc_xa', 'peri_xa']
-                if model.xallarap == 'orbital_elements':
-                    self.names += ['ecc_xa']
-            else:
-                self.names += ['w1', 'w2', 'w3']
-                if model.xallarap == 'kepler_velocity':
-                    self.names += ['xa_szs', 'xa_ar']
-        self.names = tuple(self.names)
         self.evaluate = jax.jit(self._evaluate)
 
     def pack(self, values):

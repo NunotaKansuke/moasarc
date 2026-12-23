@@ -48,8 +48,9 @@ def test_microlensing_model_collects_all_effect_configuration():
         data=data, engine="vbm", microlensing=microlensing
     )
     assert model.microlensing is microlensing
-    assert not hasattr(moasarc, "Model")
-    assert hasattr(moasarc, "MicrolensModel")
+    declaration = moasarc.Model(moasarc.System(microlensing))
+    assert declaration.system.lens is microlensing
+    assert moasarc.Model is not moasarc.MicrolensModel
     with pytest.raises(ValueError, match="Event.sky"):
         model.predict(PARAMETERS)
 

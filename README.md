@@ -6,6 +6,8 @@ moasarc brings lcbinint’s binary-lens magnification and gapmoe’s Galactic pr
 
 ## Roman examples
 
+[Build a model and keep its runs](docs/model-api.md) · [Check the static RMDC model](examples/rmdc_model.py)
+
 | Executed notebook | Analysis |
 | --- | --- |
 | [RMDC 334943](examples/RMDC_334943.ipynb) | Fit a static binary lens to one season of F146 photometry. |

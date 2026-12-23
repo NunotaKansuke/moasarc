@@ -29,6 +29,7 @@ class LightCurveLikelihood:
         flux_parameterization="baseline_source",
         _noise=None,
         curves=None,
+        shared_source=(),
     ):
         if likelihood not in {"profile", "gaussian"}:
             raise ValueError("likelihood must be 'profile' or 'gaussian'")
@@ -40,6 +41,9 @@ class LightCurveLikelihood:
         )
         self.data = tuple(term.data for term in self._terms)
         names = tuple(dataset.name for dataset in self.data)
+        self.shared_source = tuple(shared_source)
+        if self.shared_source and (likelihood != "profile" or not set(self.shared_source) <= set(names)):
+            raise ValueError("shared_source must name datasets with a profile likelihood")
         if likelihood == "profile":
             if reference is not None:
                 raise TypeError("reference is only used by joint likelihoods")
@@ -78,7 +82,7 @@ class LightCurveLikelihood:
     @property
     def required_flux_parameters(self):
         if self.likelihood == "profile":
-            return ()
+            return tuple(f"Fs_{name}" for name in self.shared_source)
         return tuple(
             name
             for term in self._terms
@@ -200,6 +204,10 @@ class LightCurveLikelihood:
         if self.likelihood == "gaussian":
             source = values[f"Fs_{data.name}"]
             blend = values[f"Fb_{data.name}"]
+        elif data.name in self.shared_source:
+            # Only the intercept is local. The source may also affect A(t).
+            source = values[f"Fs_{data.name}"]
+            blend = jnp.sum(weight * (observed - source * mag)) / jnp.sum(weight)
         else:
             source, blend = self._fitted_flux(mag, observed, weight)
         predicted = source * mag + blend

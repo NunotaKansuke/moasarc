@@ -73,6 +73,32 @@ def _source_radius_condition(provider, metadata, names, physical_adapter):
     return name, moments
 
 
+def _check_reference_velocity(microlensing, event, supplied):
+    import numpy as np
+
+    expected = np.asarray(microlensing.reference_velocity(event))
+    supplied = np.asarray(supplied, dtype=float)
+    if supplied.shape == (2,) and np.isfinite(supplied).all():
+        if np.allclose(supplied, expected, rtol=0., atol=1e-8):
+            return
+        if microlensing.resolve_reference_observer(tuple(event)) is None:
+            # The legacy gapmoe helper queries its Earth table directly at
+            # BJD. Accept that established Earth-frame route as well.
+            try:
+                from gapmoe.EarthMotion import calc_vEarth
+            except ImportError:
+                pass
+            else:
+                legacy = calc_vEarth(microlensing.t_ref, event.sky.ra_deg, event.sky.dec_deg)
+                if np.allclose(supplied, legacy, rtol=0., atol=1e-8):
+                    return
+    raise ValueError(
+        f"Galactic vEarth={supplied.tolist()} disagrees with the microlensing parallax "
+        f"reference velocity {expected.tolist()} AU/yr (N, E) at t_ref={microlensing.t_ref}. "
+        "Pass the Galactic model directly and omit vEarth to derive it from the event."
+    )
+
+
 class _GalacticPriorTerm:
     """Expose a Galactic prior provider as one HMC log-density term.
 
@@ -190,6 +216,16 @@ class _GalacticPriorTerm:
         normalized_metadata = dict(metadata)
         normalized_metadata["murel_interpolation"] = interpolation
         self.provider_metadata = normalized_metadata
+        self.reference_velocity = metadata.get("reference_velocity_auyr")
+        if (
+            self.reference_velocity is None and _is_gapmoe_provider(provider)
+            and metadata.get("context", {}).get("vEarth") is not None
+        ):
+            # The pinned provider exposes its required context as metadata,
+            # while storing the supplied velocity in its immutable context.
+            self.reference_velocity = provider._context.get("vEarth")
+            if self.reference_velocity is None:
+                raise ValueError("a prebuilt Galactic parallax provider requires a reference velocity")
         self.mode = mode
         self.provider = provider
         self.physical_adapter = physical_adapter
@@ -338,7 +374,9 @@ def _validate_joint_calibration(calibration):
     if set(bands) != required_bands:
         raise ValueError("joint_cmd calibration must cover exactly two CMD bands")
     flux_names = []
-    for band in required_bands:
+    # This order also becomes the sampler's parameter order. A set varies
+    # with the Python hash seed across independent chains and saved runs.
+    for band in color_bands:
         item = bands[band]
         if not isinstance(item, dict):
             raise ValueError(f"joint_cmd calibration for {band!r} must be a mapping")

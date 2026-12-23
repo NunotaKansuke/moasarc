@@ -77,6 +77,7 @@ class _Band:
         self.data = data
         self.likelihood = likelihood
         self.profile = likelihood.likelihood == "profile"
+        self.shared_source = data.name in getattr(likelihood, "shared_source", ())
         self.noise = likelihood.noise
         self.n = len(data)
         # A fitted additive floor makes the per-point weights parameter
@@ -92,7 +93,7 @@ class _Band:
             mag = np.asarray(term.curve.magnification(data.time, p))
             mags.append(mag)
             error = np.asarray(self.noise.error(data, p))
-            if self.profile:
+            if self.profile and not self.shared_source:
                 source, _ = likelihood._fitted_flux(mag, data.flux, error**-2)
             else:
                 source = p[f"Fs_{data.name}"]
@@ -162,7 +163,10 @@ class _Band:
             return self.pointwise_log_density(rows, p)
         a = jnp.einsum("bij,bj->bi", self.r[:, :, :8], mag[self.gather])
         y = self.r[:, :, -1]
-        if self.profile:
+        if self.shared_source:
+            source = p[f"Fs_{self.name}"]
+            blend = jnp.sum((y - source * a) * self.ones) / jnp.sum(self.ones**2)
+        elif self.profile:
             norm = jnp.sum(self.ones**2)
             ma = jnp.sum(a * self.ones) / norm
             my = jnp.sum(y * self.ones) / norm

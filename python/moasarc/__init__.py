@@ -85,8 +85,24 @@ from .source_star import StellarModel, ThetaStarEstimate, theta_star_from_cmd
 from .dist import Cauchy, CmdFluxSupport, Flat, HalfCauchy, LogFlat, LogNormal, LogUniform, Normal, Prior, SoftCeiling, SoftLogUniform, Uniform
 from .target import CompiledTarget, GradientCheck
 from .smc import SMCConfig, SMCRecycledPosterior, SMCResult, SMCStage
+from .analysis import Model
+from .description import render_model
+from .project import Project, Run
+from .specification import Check, Constraint, Derived, Galactic, Isotropic, Observation, Photometry, System
 
 __all__ = [
+    "Model",
+    "Project",
+    "Run",
+    "render_model",
+    "System",
+    "Photometry",
+    "Galactic",
+    "Isotropic",
+    "Observation",
+    "Constraint",
+    "Derived",
+    "Check",
     "CompiledTarget",
     "CmdFluxSupport",
     "ConditionalParallaxModel",

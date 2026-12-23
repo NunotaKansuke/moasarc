@@ -206,6 +206,15 @@ class MicrolensModel:
                 return first
         return None
 
+    def reference_velocity(self, event):
+        """Projected parallax reference velocity along north and east in AU/yr."""
+        from ._geometry import parallax_reference_velocity
+
+        if not self.parallax or getattr(event, "sky", None) is None:
+            raise ValueError("reference velocity requires parallax and Event.sky")
+        observer = self.resolve_reference_observer(_datasets(event))
+        return parallax_reference_velocity(observer, self.t_ref, event.sky.ra_deg, event.sky.dec_deg)
+
     def curves(self, data, *, engine="auto", numerics=None):
         """Build one frozen magnification curve for each observed dataset."""
 

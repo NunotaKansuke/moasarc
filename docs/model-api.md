@@ -1,0 +1,151 @@
+# Build a model and keep its runs
+
+Start with the [RMDC 334943 example](../examples/rmdc_model.py). From the repository root,
+`python examples/rmdc_model.py` checks all 7,703 F146 observations at the same candidate
+used by the [static notebook](../examples/RMDC_334943.ipynb). It does no sampling.
+
+```python
+import moasarc as m
+from examples.rmdc_model import event, priors, candidate
+
+model = m.Model(m.System(), m.Photometry(event), priors=priors)
+print(model.summary())
+print(model.check(candidate))
+m.render_model(model)
+```
+
+`System` defines the shared physics. `Photometry` supplies all light curves in an
+`Event`. The default fits a binary lens with a single source, profiles source and
+blend flux separately for each dataset and uses its reported errors including
+`k` and `emin`. Profiling maximizes the conditional likelihood over these fluxes.
+It does not integrate them out. Supply physical priors or `fixed={...}` explicitly.
+
+- `model.requirements()` lists missing values and which terms need them.
+- `model.check()` checks ownership, dependencies and data reuse. With a candidate
+  it also checks that the log density and AD gradient are finite. Call
+  `report.require()` to raise on failure.
+- `model.check(candidate, difference_step=h)` also compares central differences at
+  absolute spacing `h` in sampler coordinates. It flags errors above 0.001 relative
+  to the larger derivative magnitude or 1. Check several spacings near caustics.
+- `model.describe()` records the frame, priors, parameter ownership and data hashes.
+  `m.render_model(model, "model.dot")` needs no external package. Notebook display
+  and SVG, PDF or PNG export use Graphviz's `dot` executable.
+
+## Fit and revisit a result
+
+```python
+project = m.Project("runs/334943")
+fit = model.nuts(candidate, num_warmup=500, num_samples=500, num_chains=2,
+                 seed=334943, save=project)
+print(project.summary())
+```
+
+`save` is optional. The sampler keeps its usual automatic initialization, cadence
+selection and full-data correction. Each project run gets a new numbered directory.
+A completed calculation still needs convergence checks.
+
+```python
+import numpy as np
+
+run = project[1]  # first run in a fresh directory
+samples, weights = run.posterior()
+print(run.diagnostics)
+point = run.start(model, index=0)
+times = event[0].time
+grid = np.linspace(times.min(), times.max(), 40001)
+curve = model.predict(point, times=grid)["F146"]
+```
+
+The grid uses the fluxes fitted at the observed epochs. For a different model of
+the same event, `run.start(new_model, index=i)` transfers only shared sampled
+physical parameters. The index selects one actual draw in flattened order.
+For an optimization use `run.start(new_model)`. Different parallax frames require
+explicit rebasing. `project.compare(1, 2)` shows changes in model declarations.
+Callable names do not capture Python code or closure contents. Keep the model
+source and data alongside the runs.
+
+## Change the model
+
+For parallax supply an event with sky coordinates and the required ephemerides.
+Choose a reference epoch in the same time convention as the data. The default
+reference observer is the common spacecraft when all light curves share one,
+and Earth otherwise.
+
+```python
+lens = m.MicrolensModel(parallax=True, t_ref=t_ref, reference_observer="earth")
+parallax = m.Model(m.System(lens), m.Photometry(sky_event),
+                   priors={**priors, "piE": m.Isotropic(m.Uniform(0, 2))})
+```
+
+This draws a uniform magnitude and direction using the Gaussian radial chart.
+For component priors, supply `piEN` and `piEE` in place of `piE`.
+
+With the calibrated [RMDC 321529 inputs](../examples/RMDC_321529.ipynb), the
+equivalent Galactic declaration uses the notebook's **Galactic** priors and
+the same disk constraint. The Galactic model receives the velocity computed
+from the light curve's reference frame. The notebook explicitly uses the older
+Earth velocity helper, which gives a slightly different velocity.
+
+```python
+joint = m.Model(
+    m.System(lens),
+    m.Photometry(event, flux="joint", reference="F146", blend=m.Flat()),
+    m.Galactic(galaxy, mode="joint_cmd", calibrations=calibrations),
+    m.Constraint("disk", ("piEN", "piEE"), lambda n, e: n*n + e*e < 4),
+    priors=galactic_priors,
+)
+```
+
+In `joint_cmd`, gapmoe supplies both source flux densities and the conditional
+angular radius. In `conditional`, give `Photometry` separate proper `source`
+priors. A stellar relation can supply the radius through `System(theta_star=...)`
+when the provider leaves it to moasarc. Supply a `StellarModel` relation or a
+function receiving one mapping of dataset names to source fluxes. The function
+returns the mean and standard deviation of `ln(theta_star / mas)`.
+
+## Share just one source flux
+
+A separate observation can use a deterministic quantity of the same sampled
+source flux. Here `external_loglike` represents independent data in the same
+flux calibration. Other datasets keep both linear coefficients local.
+
+```python
+import jax.numpy as jnp
+
+magnitude = m.Derived("mag_I", ("Fs_I",), lambda f: zp - 2.5*jnp.log10(f), unit="mag")
+external = m.Observation("calibrator", ("mag_I",), external_loglike, data_ids=("followup",))
+combined = m.Model(
+    m.System(derived=(magnitude,)),
+    m.Photometry(multiband_event, source={"I": source_prior}),
+    external, priors=priors,
+)
+```
+
+Each callable receives scalar values in input order and must work under JAX.
+A `Derived` quantity adds no prior or Jacobian. Priors apply to the independent
+physical variables. Repeated data IDs, including photometry dataset names, are
+rejected. Use the original measurement IDs consistently.
+
+## Inference on one definition
+
+`model.optimize(candidate)` can initialize `model.nuts(optimum)`.
+`model.fisher(candidate)` can initialize `model.svi(fisher)`. These methods
+use the same backend as `BayesModel.inference`.
+
+For two solutions use `model.smc([close, wide], save=project)` to fit the
+branches and combine them. To inspect each fit first, share one compiled target.
+
+```python
+target = model.compile(close)
+branches = [
+    model.nuts(start, target=target, seed=i, num_chains=1, save=project)
+    for i, start in enumerate((close, wide))
+]
+combined = model.smc(branch_results=branches, save=project)
+```
+
+Reuse requires the live branch fits and a common sampler chart. Keep `jobs=1`
+to retain interpolated cadence proposals. The saved SMC posterior includes
+its weights. `run.posterior(recycled=True)` returns the pooled generations with
+their own weights. A saved point starts a new fit and carries no posterior
+density or sampler adaptation into it.

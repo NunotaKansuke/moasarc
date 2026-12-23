@@ -110,6 +110,7 @@ class BayesModel:
         self._fixed: dict[str, Any] = {}
         self._guards = []
         self._terms = []
+        self._quantities = ()
         self._source_flux_chart = None
         self._photometry_spec = None
         self._likelihood_configured = False
@@ -514,9 +515,12 @@ class BayesModel:
         With source_from_provider=True, call photometry first. A joint provider
         supplies the two calibrated flux densities and the log angular-radius
         density. This registers their sampling measures together.
+
+        For a parallax route, a directly attached gapmoe Model gets its
+        reference velocity from this model's event and fixed parallax frame.
         """
 
-        from .galactic import _GalacticPriorTerm
+        from .galactic import _GalacticPriorTerm, _check_reference_velocity
 
         if self._galactic_prior_term is not None:
             raise RuntimeError("galactic_prior is already configured")
@@ -531,6 +535,14 @@ class BayesModel:
         if source_photometry is not None:
             if source_photometry not in ("conditional", "joint_cmd"):
                 raise ValueError("source_photometry must be conditional or joint_cmd")
+            describe = getattr(provider, "provider_metadata", None)
+            if physical_adapter is None and self.microlensing.parallax and callable(describe):
+                metadata = describe()
+                required_context = metadata.get("required_context", {}) if isinstance(metadata, Mapping) else {}
+                if required_context.get("vEarth") is not None:
+                    source_context = dict(source_context or {})
+                    if source_context.get("vEarth") is None:
+                        source_context["vEarth"] = self.microlensing.reference_velocity(self.data)
             provider = provider.moasarc_prior(
                 mode=source_photometry, calibrations=calibrations,
                 theta_star_owned=source_from_provider, context=source_context,
@@ -544,6 +556,8 @@ class BayesModel:
             derived_priors=derived_priors,
             orbit_prior=orbit_prior,
         )
+        if physical_adapter is None and self.microlensing.parallax and term.reference_velocity is not None:
+            _check_reference_velocity(self.microlensing, self.data, term.reference_velocity)
         if source_from_provider:
             from .priors import CmdFluxSupport
 
@@ -585,6 +599,11 @@ class BayesModel:
         if self._galactic_prior_term is None:
             return
         provider_meta = self._galactic_prior_term.provider_metadata
+        term = self._galactic_prior_term
+        if term.physical_adapter is None and self.microlensing.parallax and term.reference_velocity is not None:
+            from .galactic import _check_reference_velocity
+
+            _check_reference_velocity(self.microlensing, self.data, term.reference_velocity)
         provider_owns_theta = bool(provider_meta.get("theta_star_owned", False))
         if provider_owns_theta and provider_meta["mode"] == "conditional" and provider_meta.get("theta_star_measure") != "log":
             raise ValueError(
@@ -761,6 +780,8 @@ class BayesModel:
                     declared = flux_parameters & (
                         set(self.param_names) | set(self._fixed)
                     )
+                    shared = tuple(options.pop("shared_source", ()))
+                    declared.difference_update(f"Fs_{dataset}" for dataset in shared)
                     if declared:
                         raise ValueError(
                             "profile likelihoods must not declare flux parameters: "
@@ -772,6 +793,7 @@ class BayesModel:
                         microlensing=self.microlensing,
                         numerics=self.numerics,
                         likelihood=name,
+                        shared_source=shared,
                         curves=self._microlensing_terms(),
                     )
                 else:
@@ -836,7 +858,7 @@ class BayesModel:
             return arg
         return self.add_engine(arg, priority=priority)
 
-    def add_engine(self, component, *, priority=100):
+    def add_engine(self, component, *, priority=100, label=None):
         if getattr(component, "likelihood", None) == "gaussian":
             self._source_flux_chart = {
                 "reference": f"Fs_{component.reference}",
@@ -848,7 +870,7 @@ class BayesModel:
                     f"Fb_{dataset.name}" for dataset in component.data
                 ),
             }
-        self._terms.append(_ObjectTerm(component, priority=priority))
+        self._terms.append(_ObjectTerm(component, priority=priority, label=label))
         return component
 
     @property
