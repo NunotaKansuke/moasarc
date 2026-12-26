@@ -79,6 +79,8 @@ def test_joint_cmd_requires_neutral_cmd_flux_support_not_independent_prior():
 def test_provider_normalizes_smooth_alias_and_rejects_sampled_nearest():
     term = _GalacticPriorTerm(_Provider(interpolation="smooth"))
     assert term.provider_metadata["murel_interpolation"] == "bilinear"
+    smooth = _GalacticPriorTerm(_Provider(interpolation="smoothstep"))
+    assert smooth.provider_metadata["murel_interpolation"] == "smoothstep"
     with pytest.raises(ValueError, match="bilinear murel"):
         _GalacticPriorTerm(_Provider(interpolation="nearest", sampled_distance=True))
     # Marginalized distances do not cross an interpolation pair boundary.

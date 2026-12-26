@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 _PROVIDER_MODES = {"conditional", "joint_cmd"}
-_MUREL_INTERPOLATIONS = {"nearest", "bilinear", "none"}
+_MUREL_INTERPOLATIONS = {"nearest", "bilinear", "smoothstep", "none"}
 _KNOWN_UNITS = {
     "day", "dimensionless", "rad", "kpc", "mas", "Msun", "mas/yr",
     "AU/yr (N,E)", "AU", "flux",
@@ -206,7 +206,7 @@ class _GalacticPriorTerm:
             )
         if metadata.get("sampled_distance", False) and interpolation == "nearest":
             raise ValueError(
-                "sampled-distance Galactic providers require bilinear murel interpolation; "
+                "sampled-distance Galactic providers require bilinear murel interpolation or smoothstep; "
                 "nearest is not HMC-safe"
             )
         calibration = metadata.get("calibration")
