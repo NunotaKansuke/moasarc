@@ -121,12 +121,13 @@ def test_provider_term_has_finite_reverse_gradient_in_named_values():
     assert float(derivative) == pytest.approx(-0.3)
 
 
-def test_static_gapmoe_uses_conditional_radius_and_preserves_density():
+@pytest.mark.parametrize("support", [None, {"DS": (1.5, 15.5), "DL": (0.5, 14.5)}])
+def test_static_gapmoe_uses_conditional_radius_and_preserves_density(support):
     from gapmoe.moasarc_provider import MagnitudeCalibration, MoasarcGalaxyProvider
 
     class Galaxy:
         param_type = SimpleNamespace(uses_mu_physical=True)
-        physical = SimpleNamespace(density=SimpleNamespace(murel=None))
+        physical = SimpleNamespace(density=SimpleNamespace(murel=SimpleNamespace(distance_support_kpc=support)))
 
         def provider_metadata(self):
             return {
@@ -174,6 +175,8 @@ def test_static_gapmoe_uses_conditional_radius_and_preserves_density():
     init = {"DL": 6.0, "DS": 8.0, "theta_star": 0.0007, "Fs_I": 2.0, "Fs_V": 1.0}
     conditioned = CompiledTarget(model, initial_values=init)
     assert conditioned.coordinate_names[-1] == "z_theta_star_conditional"
+    assert ("z_galactic_DS" in conditioned.coordinate_names) == (support is not None)
+    assert ("z_galactic_DL" in conditioned.coordinate_names) == (support is not None)
     center, _ = term.source_radius_condition[1](init)
     from_cmd = CompiledTarget(model, initial_values={k: v for k, v in init.items() if k != "theta_star"})
     np.testing.assert_allclose(from_cmd.decode(from_cmd.initial_position)["theta_star"], np.exp(center))
@@ -281,3 +284,145 @@ def test_derived_priors_add_to_galactic_density_and_validate_names():
     grid = np.exp(np.linspace(np.log(1e-6), np.log(1e6), 200001))
     dens = np.exp(np.asarray(prior.jax_log_prob(jnp.asarray(grid))))
     assert np.trapezoid(dens, grid) == pytest.approx(1.0, rel=1e-3)
+
+
+def test_galactic_reference_velocity_follows_the_parallax_frame():
+    class Galaxy:
+        def provider_metadata(self):
+            return {"required_context": {"vEarth": "AU/yr (N,E)"}}
+
+        def moasarc_prior(self, *, mode, calibrations, theta_star_owned, context):
+            class Provider(_Provider):
+                def metadata(self):
+                    return {
+                        **super().metadata(),
+                        "reference_velocity_auyr": context["vEarth"],
+                    }
+            return Provider(mode=mode, sampled_distance=False)
+
+    t_ref = 9500.5
+    full_jd = t_ref + 2450000
+    roman = moasarc.Site("space", np.array([
+        [full_jd - 1, 270.0, -12.0, .01], [full_jd + 1, 272.0, -11.0, .01],
+    ]))
+    event = moasarc.Event("Roman", sky=moasarc.SkyCoord(268.0, -29.0))
+    for band in ("V", "I"):
+        event.add(moasarc.LightCurveData(
+            np.array([t_ref - .1, t_ref + .1]), np.ones(2), np.ones(2), name=band, site=roman,
+        ))
+    physics = moasarc.MicrolensModel(parallax=True, t_ref=t_ref)
+    earth_physics = moasarc.MicrolensModel(parallax=True, t_ref=t_ref, reference_observer="earth")
+    assert physics.resolve_reference_observer(tuple(event)) is roman
+    roman_velocity = physics.reference_velocity(event)
+    earth_velocity = earth_physics.reference_velocity(event)
+    assert not np.allclose(roman_velocity, earth_velocity)
+
+    model = moasarc.BayesModel(event=event, microlensing=physics)
+    model.galactic_prior(Galaxy())
+    np.testing.assert_allclose(model._galactic_prior_term.reference_velocity, roman_velocity)
+
+    model = moasarc.BayesModel(event=event, microlensing=physics)
+    with pytest.raises(ValueError, match="disagrees with the microlensing parallax reference"):
+        model.galactic_prior(Galaxy(), source_context={"vEarth": earth_velocity})
+    preset = Galaxy().moasarc_prior(
+        mode="conditional", calibrations=None, theta_star_owned=False,
+        context={"vEarth": earth_velocity},
+    )
+    with pytest.raises(ValueError, match="disagrees with the microlensing parallax reference"):
+        model.galactic_prior(preset)
+    model = moasarc.BayesModel(event=event, microlensing=earth_physics)
+    model.galactic_prior(preset)
+    np.testing.assert_allclose(model._galactic_prior_term.reference_velocity, earth_velocity)
+    model.microlensing = physics
+    with pytest.raises(ValueError, match="disagrees with the microlensing parallax reference"):
+        model._validate_configuration()
+
+    original = dict(t0=t_ref, tE=20., u0=.1, alpha=.3, piEN=.16, piEE=.13)
+    rebased = moasarc.rebase_parallax_reference(
+        **original, from_epoch=t_ref, to_epoch=t_ref, ra_deg=268., dec_deg=-29.,
+        to_observer=roman,
+    )
+
+    def proper_motion(t_e, n, e, velocity):
+        parallax = np.array([n, e])
+        return 365.25 * .3 / t_e * parallax / np.linalg.norm(parallax) + .3 * np.linalg.norm(parallax) * np.array(velocity)
+
+    np.testing.assert_allclose(
+        proper_motion(original["tE"], original["piEN"], original["piEE"], earth_velocity),
+        proper_motion(rebased.tE, rebased.piEN, rebased.piEE, roman_velocity),
+        atol=1e-13,
+    )
+
+
+@pytest.mark.parametrize("relative_parallax", [None, .001, 1.5])
+def test_sampled_distance_chart_preserves_physical_target(relative_parallax):
+    parallax = relative_parallax is not None
+    class Provider:
+        names = ("DS", "rho", "theta_star", "piEN", "piEE") if parallax else ("DS", "DL")
+
+        def metadata(self):
+            units = {"DS": "kpc", "DL": "kpc", "rho": "dimensionless",
+                     "piEN": "dimensionless", "piEE": "dimensionless", "theta_star": "mas"}
+            return {
+                "mode": "conditional", "include_event_rate": True,
+                "murel_interpolation": "bilinear", "sampled_distance": True,
+                "units": {name: units[name] for name in self.names},
+                "distance_support_kpc": {"DS": (1.5, 15.5), "DL": (0.5, 14.5)},
+            }
+
+        def log_density(self, values):
+            return -0.1 * (values["DS"] - 8.0) ** 2
+
+    model = moasarc.BayesModel(microlensing=moasarc.MicrolensModel())
+    model.prior("DS", moasarc.Uniform(.1, 16.0))
+    initial = {"DS": 8.0}
+    if parallax:
+        model.fixed("rho", .001)
+        model.fixed("theta_star", .001)
+        model.prior("piEN", moasarc.Uniform(.00001, 2.))
+        model.fixed("piEE", 0.)
+        initial["piEN"] = relative_parallax
+    else:
+        model.prior("DL", moasarc.Uniform(.01, 16.0))
+        initial["DL"] = 3.0
+    model.galactic_prior(Provider())
+    target = CompiledTarget(model, initial_values=initial, jit=False)
+    names = tuple(initial)
+    z = target.initial_position
+    assert "z_galactic_DS" in target.coordinate_names
+    np.testing.assert_allclose([target.decode(z)[name] for name in names], list(initial.values()))
+    jacobian = jax.jacfwd(lambda x: jnp.stack([target.decode(x)[name] for name in names]))(z)
+    expected = -np.log(15.9)
+    if parallax:
+        expected -= np.log(1.99999)
+    else:
+        expected -= np.log(15.99)
+    np.testing.assert_allclose(target.log_density(z) - np.linalg.slogdet(jacobian)[1], expected)
+    for extreme in (-20., 20.):
+        indices = [i for i, name in enumerate(target.coordinate_names) if name.startswith("z_galactic_")]
+        positions = jnp.asarray(z).at[jnp.asarray(indices)].set(extreme)
+        values = target.decode(positions)
+        ds = values["DS"]
+        dl = 1 / (1 / ds + relative_parallax) if parallax else values["DL"]
+        assert 1.5 < ds < 15.5
+        assert .5 < dl < min(14.5, ds)
+        assert np.isfinite(jax.grad(target.log_density)(positions)).all()
+    with pytest.raises(ValueError, match="DS must lie inside Galactic distance support"):
+        CompiledTarget(model, initial_values={**initial, "DS": 15.8}, jit=False)
+
+
+def test_distance_chart_intersects_narrow_priors_and_rejects_empty_support():
+    from moasarc._galactic_distance import GalacticDistanceBlock
+
+    support = ("ordered", {"DS": (1.5, 15.5), "DL": (0.5, 14.5)})
+    parameters = [
+        SimpleNamespace(name="DS", prior=moasarc.Uniform(4., 10.)),
+        SimpleNamespace(name="DL", prior=moasarc.Uniform(5., 12.)),
+    ]
+    block = GalacticDistanceBlock(support, parameters, {})
+    values, logdet = block.decode(jnp.zeros(2), {})
+    np.testing.assert_allclose([values["DS"], values["DL"]], [7.5, 6.25])
+    np.testing.assert_allclose(logdet, np.log(5. * 2.5 / 16.))
+    parameters[0].prior = moasarc.Uniform(16., 20.)
+    with pytest.raises(ValueError, match="disjoint support"):
+        GalacticDistanceBlock(support, parameters, {})

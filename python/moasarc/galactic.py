@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 
+import math
+
+
 _PROVIDER_MODES = {"conditional", "joint_cmd"}
 _MUREL_INTERPOLATIONS = {"nearest", "bilinear", "smoothstep", "none"}
 _KNOWN_UNITS = {
@@ -97,6 +100,27 @@ def _check_reference_velocity(microlensing, event, supplied):
         f"reference velocity {expected.tolist()} AU/yr (N, E) at t_ref={microlensing.t_ref}. "
         "Pass the Galactic model directly and omit vEarth to derive it from the event."
     )
+
+
+def _distance_support(metadata, names):
+    if not metadata.get("sampled_distance") or metadata["units"].get("DS") != "kpc":
+        return None
+    if "DL" in names:
+        if metadata["units"]["DL"] != "kpc":
+            return None
+        relation = "ordered"
+    elif {"piEN", "piEE", "rho", "theta_star"}.issubset(names):
+        relation = "parallax"
+    else:
+        return None
+
+    bounds = metadata.get("distance_support_kpc")
+    if bounds is None:
+        return None
+    limits = {name: tuple(map(float, bounds[name])) for name in ("DS", "DL")}
+    if any(not (0 <= lo < hi and math.isfinite(hi)) for lo, hi in limits.values()):
+        raise ValueError("Galactic distance support must be finite ascending bounds in kpc")
+    return relation, limits
 
 
 class _GalacticPriorTerm:
@@ -226,6 +250,10 @@ class _GalacticPriorTerm:
             self.reference_velocity = provider._context.get("vEarth")
             if self.reference_velocity is None:
                 raise ValueError("a prebuilt Galactic parallax provider requires a reference velocity")
+        self.distance_support = (
+            _distance_support(normalized_metadata, names)
+            if physical_adapter is None else None
+        )
         self.mode = mode
         self.provider = provider
         self.physical_adapter = physical_adapter

@@ -269,6 +269,8 @@ class CompiledTarget:
             conditional_model=conditional_parallax,
             initial_values=effective_initial,
             source_flux_chart=getattr(model, "_source_flux_chart", None),
+            distance_support=getattr(model._galactic_prior_term, "distance_support", None),
+            requested_initial=requested_initial,
             source_radius_condition=source_radius_condition,
             fixed_values=model._fixed,
         )

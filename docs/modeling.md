@@ -37,6 +37,13 @@ the sampler scales log angular radius using the CMD and the current source
 distance. The physical prior and the sampled `theta_star` output keep the
 same definitions.
 
+When gapmoe reports the distance limits of its proper-motion table, moasarc
+intersects them with the distance priors for sampling. It enforces
+`DL < DS` for sampled distances and derives the allowed `DS` interval from
+`DL = DS / (1 + DS * theta_star * piE / rho)` for parallax fits.
+The transform includes its Jacobian and preserves the physical density.
+Choose initial distances strictly inside the allowed intervals.
+
 ## Inference
 
 | Entry point | Use |

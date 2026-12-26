@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ._galactic_distance import GalacticDistanceBlock
 from .priors import Flat, LogFlat, LogNormal, LogUniform, Normal, Uniform
 from .orbit import VELOCITY_STEREOGRAPHIC, VelocityStereographicOrbitChart
 
@@ -940,7 +941,7 @@ class ParameterizationPlan:
         offset = 0
         for block in self.blocks:
             coordinates = position[offset:offset + block.dimension]
-            if isinstance(block, _ConditionalSourceRadiusBlock):
+            if isinstance(block, (_ConditionalSourceRadiusBlock, GalacticDistanceBlock)):
                 decoded, block_logdet = block.decode(coordinates, values)
             elif include_gaussian_radial_prior and isinstance(block, _GaussianRadialBlock):
                 decoded, block_logdet = block.decode(coordinates, include_prior=True)
@@ -1060,6 +1061,8 @@ def build_parameterization(
     initial_values: Mapping[str, float] | None = None,
     source_flux_chart: Mapping[str, Any] | None = None,
     radial_bounds=None,
+    distance_support=None,
+    requested_initial=None,
     source_radius_condition=None,
     fixed_values=None,
 ):
@@ -1089,7 +1092,11 @@ def build_parameterization(
             raise ValueError(f"parallax chart {parallax!r} requires Event.sky")
 
     blocks = []
-    skipped = set()
+    distance_block = (
+        GalacticDistanceBlock(distance_support, parameters, dict(fixed_values or {}))
+        if distance_support is not None else None
+    )
+    skipped = set(distance_block.names) if distance_block is not None else set()
     radius_block = None
     if source_radius_condition is not None and orbit_adapter is None:
         name, moments = source_radius_condition
@@ -1270,6 +1277,9 @@ def build_parameterization(
             continue
         blocks.append(_scalar_block(parameter))
 
+    if distance_block is not None and distance_block.names:
+        distance_block.fill_initial(initial, requested_initial or {})
+        blocks.append(distance_block)
     if radius_block is not None:
         blocks.append(radius_block)
 
