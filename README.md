@@ -24,7 +24,7 @@ Install from this checkout with Python 3.10+, Git, a C++17 compiler, CMake and G
 python -m pip install .
 ```
 
-The base installation includes the pinned gapmoe stellar models used by moasarc. It builds the pinned algebraic-boundary version of lcbinint in Release mode with JAX CPU FFI. moasarc uses it by default for binary-lens photometry. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/d21b28e6c3d6db8753b1627f9a1c173148d56575/README.md#developer-install)
+The base installation includes the pinned gapmoe stellar models used by moasarc. It builds the pinned algebraic-boundary version of lcbinint in Release mode with JAX CPU FFI. moasarc uses it by default for binary-lens photometry. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/e12d793ae71b85491565927f75d15ad64af80004/README.md#developer-install)
 
 Run `python -m pip install '.[diagnostics]' jupyterlab corner` for the examples. Open the notebooks from the repository root or `examples/`. The [two-band example](examples/RMDC_321529.ipynb) caches its sightline tables on first use.
 

@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "gapmoe @ git+https://github.com/NunotaKansuke/gapmoe.git@65a3408d7790c7368852d9d19c29bb9dfee834ca",
-    "lcbinint[jax] @ git+https://github.com/NunotaKansuke/lcbinint.git@d21b28e6c3d6db8753b1627f9a1c173148d56575",
+    "lcbinint[jax] @ git+https://github.com/NunotaKansuke/lcbinint.git@e12d793ae71b85491565927f75d15ad64af80004",
     "jax>=0.4.31",
     "numpy>=1.24",
     "numpyro>=0.15",

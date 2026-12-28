@@ -38,7 +38,7 @@ any explicit compilation before the inference calls.
   per sign, then reuses both fits for 512-particle tempering. Mode probabilities
   use the weighted final posterior. The sign gap is removed only for display.
 
-The joint fit uses [gapmoe at the pinned revision](https://github.com/NunotaKansuke/gapmoe/commit/8c1b87290f59b2e9f7ea904dc3398649128845ea)
+The joint fit uses [gapmoe at the pinned revision](https://github.com/NunotaKansuke/gapmoe/commit/65a3408d7790c7368852d9d19c29bb9dfee834ca)
 with cached F087/F146 sightline tables. The notebook includes the preparation
 command for an empty cache. Both two-band fits share the same Earth reference
 epoch. The Galactic fit uses the velocity computed from this reference frame.
