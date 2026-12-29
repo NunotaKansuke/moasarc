@@ -31,6 +31,26 @@ It does not integrate them out. Supply physical priors or `fixed={...}` explicit
   `m.render_model(model, "model.dot")` needs no external package. Notebook display
   and SVG, PDF or PNG export use Graphviz's `dot` executable.
 
+## Single-lens photometry
+
+```python
+lens = m.MicrolensModel(lens="single", parallax=True, t_ref=9500.)
+model = m.Model(m.System(lens), m.Photometry(event), priors=single_priors)
+print(model.requirements())
+```
+
+Supply priors for `t0, u0, tE, rho, piEN, piEE` in this example. Use the event's
+time convention for `t_ref`. MOASARC prepares observer offsets once, using its
+own Earth ephemeris interpolation. Use identical offsets when comparing with
+standalone lcbinint.
+
+Set `source="binary"` for two sources sharing `tE`. Without source motion,
+add `t0_2, u0_2, flux_ratio` and replace `rho` with `rho1, rho2`. The secondary
+to primary unlensed flux ratio is shared across datasets. To orbit the center
+of mass, add `xallarap="circular_velocity"` and supply `source_mass_ratio`,
+`xi_1, xi_2, w1, w2, w3` in place of `t0_2, u0_2`. The same sampler handles
+both cases, including automatic cadence selection and full-data correction.
+
 ## Fit and revisit a result
 
 ```python

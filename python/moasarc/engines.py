@@ -1061,6 +1061,13 @@ class Engine:
         if not isinstance(numerics, Numerics):
             raise TypeError("numerics must be a Numerics instance")
         selected = self.resolve(limb_darkening)
+        if microlensing.lens == "single":
+            if selected != "lcbinint":
+                raise ValueError("single lens requires engine='lcbinint'")
+            if _geometry is None:
+                from ._geometry import PreparedGeometry
+                _geometry = PreparedGeometry(microlensing, point=numerics.finite_source == "point")
+            return _SingleLensCurve(_geometry, limb_darkening, numerics)
         prototype = _public_plan(numerics, limb_darkening)
         if prototype is not None:
             if selected == "vbm" and (
@@ -1330,6 +1337,61 @@ def _ordinary_lcbinint_pipeline_result(
     )
 
     return apply_explicit_mask(result)
+
+
+class _SingleLensCurve:
+    """Compose prepared observer/source trajectories with one batched PSPL/FSPL solve."""
+
+    name = "lcbinint"
+
+    def __init__(self, geometry, profile, numerics):
+        import jax
+        import jax.numpy as jnp
+
+        if profile.d or not 0 <= profile.c <= 1:
+            raise ValueError("single lens requires linear limb darkening with 0 <= c <= 1")
+        if (numerics._engine_options() or numerics.grad_tol is not None
+                or numerics.execution == "legacy" or numerics.evaluation_plan is not None
+                or numerics.strict or numerics.warn_on_uncertified or numerics.warn_on_preparation_drift):
+            raise ValueError("single lens uses fixed precision without binary routing or tolerance controls")
+        module = _import_backend("lcbinint")
+        if not hasattr(module, "single_lens_magnification"):
+            raise ImportError("rebuild lcbinint with single-lens support to use lens='single'")
+        self.geometry = geometry
+        self.profile = profile
+        self.numerics = numerics
+        pair = geometry.model.source == "binary"
+        ratio_index = geometry.names.index("flux_ratio") if pair else None
+
+        def solve(times, *theta):
+            x, y, rho = geometry.evaluate(times, *theta)
+            # At perfect alignment a finite disk has a zero spatial derivative.
+            r2 = x*x+y*y
+            u = jnp.where(r2 == 0., 0., jnp.sqrt(jnp.where(r2 == 0., 1., r2)))
+            mag = module.single_lens_magnification(u, rho, profile.c, jax=True)
+            if pair:
+                ratio = theta[ratio_index]
+                return (mag[0] + ratio*mag[1])/(1+ratio)
+            return mag
+
+        self._solve = jax.jit(solve)
+
+    def magnification(self, times, values):
+        import jax.numpy as jnp
+
+        t = jnp.atleast_1d(jnp.asarray(times, dtype=jnp.float64))
+        if t.ndim != 1:
+            raise ValueError("single-lens times must be one-dimensional")
+        return self._solve(t, *self.geometry.pack(values))
+
+    def evaluate_with_diagnostics(self, times, values):
+        mag = self.magnification(times, values)
+        return mag, dict(self.configuration(), finite=np.isfinite(np.asarray(mag)))
+
+    def configuration(self):
+        return {"engine": self.name, "execution": "batch", "lens": "single",
+                "source": self.geometry.model.source, "finite_source": self.numerics.finite_source,
+                "limb_darkening_c": self.profile.c, "geometry": self.geometry.metadata()}
 
 
 class _BatchCurve:

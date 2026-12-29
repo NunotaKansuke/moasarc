@@ -270,7 +270,10 @@ def resolve(spec):
     if phot:
         names = tuple(data.name for data in event)
         data_ids["photometry"] = names
-        geo = geometry_parameters(system.lens)
+        controls = spec.numerics
+        configs = controls.values() if isinstance(controls, Mapping) else (controls,)
+        point = all(getattr(c, "finite_source", None) == "point" for c in configs)
+        geo = geometry_parameters(system.lens, point=point)
         if system.lens.parallax and event.sky is None:
             errors.append("Parallax requires Event.sky")
         source = _per_dataset(phot.source, names)

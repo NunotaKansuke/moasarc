@@ -159,10 +159,18 @@ class MicrolensModel:
     xallarap: str = "none"
     t_ref: Optional[float] = None
     reference_observer: str | Site = "auto"
+    source_orbit_coordinates: str = "xallarap"
 
     def __post_init__(self):
-        if self.lens not in {"binary", "triple"}:
-            raise ValueError("lens must be 'binary' or 'triple'")
+        if self.lens not in {"single", "binary", "triple"}:
+            raise ValueError("lens must be 'single', 'binary' or 'triple'")
+        if self.lens == "single" and self.orbital_motion != "static":
+            raise ValueError("a single lens has no lens orbit")
+        if self.source_orbit_coordinates != "xallarap" and not (
+            self.source_orbit_coordinates == "trajectory_offset"
+            and self.source == "binary" and self.xallarap in {"circular_velocity", "kepler_velocity"}
+        ):
+            raise ValueError("trajectory_offset requires two sources and velocity Xallarap")
         if self.source not in {"single", "binary"}:
             raise ValueError("source must be 'single' or 'binary'")
         if self.orbital_motion not in {"static", "circular", "kepler"}:
@@ -247,6 +255,7 @@ class MicrolensModel:
                 curve = selected.curve(limb_darkening=profile, microlensing=self,
                                        numerics=controls,
                                        _geometry=PreparedGeometry(self, times=dataset.time,
+                                           point=controls.finite_source == "point",
                                            sky=getattr(data, 'sky', None), site=dataset.site,
                                            reference_observer=reference))
                 # Batch adapters are immutable apart from JAX's compilation

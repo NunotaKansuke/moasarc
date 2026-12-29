@@ -329,9 +329,30 @@ def rebase_parallax_reference(
     return result
 
 
-def geometry_parameters(model):
+def evaluate_lens_orbit(times, values, model):
+    """Evaluate a non-static lens using the standard physical parameters."""
+    args = (times, values['s'], values['alpha'], values['g1'], values['g2'], values['g3'])
+    if model.orbital_motion == 'circular':
+        return _orbits.circular_orbital_motion(*args, model.t_ref)
+    return _orbits.kepler_orbital_motion(*args, values['lom_szs'], values['lom_ar'], model.t_ref)
+
+
+def geometry_parameters(model, *, point=False):
     """Physical inputs required by the trajectory, independent of the data."""
-    names = list(BASE)
+    if model.lens == "single":
+        names = ["t0", "tE", "u0"]
+        if model.source == "binary":
+            if model.xallarap == "none" or model.source_orbit_coordinates == "trajectory_offset":
+                names += ["t0_2", "u0_2"]
+            if model.xallarap != "none":
+                names += ["source_mass_ratio"]
+            if not point:
+                names += ["rho1", "rho2"]
+            names += ["flux_ratio"]
+        elif not point:
+            names += ["rho"]
+    else:
+        names = list(BASE)
     if model.parallax:
         names += ['piEN', 'piEE']
     if model.orbital_motion != 'static':
@@ -339,7 +360,8 @@ def geometry_parameters(model):
         if model.orbital_motion == 'kepler':
             names += ['lom_szs', 'lom_ar']
     if model.xallarap != 'none':
-        names += ['xi_1', 'xi_2']
+        if model.source_orbit_coordinates != "trajectory_offset":
+            names += ['xi_1', 'xi_2']
         if model.xallarap in ('circular_elements', 'orbital_elements'):
             names += ['period_xa', 'inc_xa', 'peri_xa']
             if model.xallarap == 'orbital_elements':
@@ -352,11 +374,11 @@ def geometry_parameters(model):
 
 
 class PreparedGeometry:
-    def __init__(self, model, *, times=None, sky=None, site=None, reference_observer=None):
-        if model.lens != 'binary' or model.source != 'single':
+    def __init__(self, model, *, times=None, sky=None, site=None, reference_observer=None, point=False):
+        if model.lens != 'single' and (model.lens != 'binary' or model.source != 'single'):
             raise NotImplementedError('geometry bridge currently requires binary lens and single source')
         self.model = model
-        self.names = geometry_parameters(model)
+        self.names = geometry_parameters(model, point=point)
         self.reference_observer = reference_observer
         self.offsets = None
         self.times = None
@@ -399,36 +421,62 @@ class PreparedGeometry:
         m = self.model
         if self.offsets is not None:
             times = _fixed_observation_times(times)
-        tau = (times-p['t0']) / p['tE']
-        beta = p['u0']
+        pair = m.source == 'binary'
+        t0, u0 = p['t0'], p['u0']
+        xa = m.xallarap != 'none'
+        if xa and m.source_orbit_coordinates == 'trajectory_offset':
+            # Convert the two tangent tracks to the barycentre and primary offset.
+            ratio = p['source_mass_ratio']
+            weight = ratio/(1+ratio)
+            xi1 = weight*(p['t0_2']-t0)/p['tE']
+            xi2 = weight*(u0-p['u0_2'])
+            t0 = t0 + weight*(p['t0_2']-t0)
+            u0 = u0 - xi2
+        elif xa:
+            xi1, xi2 = p['xi_1'], p['xi_2']
+        tau = (times-t0) / p['tE']
+        beta = u0
         if self.offsets is not None:
             # Prepared observation projections are immutable and time-specific.
             valid_times = jnp.all(times == self.times)
             north, east = self.offsets[:, 0], self.offsets[:, 1]
             tau = tau + jnp.where(valid_times, p['piEN']*north + p['piEE']*east, jnp.nan)
             beta = beta + p['piEN']*east - p['piEE']*north
-        if m.xallarap != 'none':
-            kwargs = dict(mode=m.xallarap, xi_1=p['xi_1'], xi_2=p['xi_2'], reference_time=m.t_ref)
+        if xa:
+            kwargs = dict(mode=m.xallarap, xi_1=xi1, xi_2=xi2, reference_time=m.t_ref)
             if m.xallarap in ('circular_elements', 'orbital_elements'):
                 kwargs.update(period=p['period_xa'], inclination=p['inc_xa'], periapsis=p['peri_xa'], eccentricity=p.get('ecc_xa', 0.))
             else:
                 kwargs.update(w1=p['w1'], w2=p['w2'], w3=p['w3'], line_of_sight_ratio=p.get('xa_szs', 0.), semimajor_axis_ratio=p.get('xa_ar', 1.))
             dtau, dbeta = _orbits.xallarap_offsets(times, **kwargs)
+            if pair:
+                # Xallarap offsets are linear in the projected primary position.
+                tau2 = tau-dtau/p['source_mass_ratio']
+                beta2 = beta-dbeta/p['source_mass_ratio']
             tau, beta = tau+dtau, beta+dbeta
-        angle, separation = p['alpha'], p['s']
-        if m.orbital_motion != 'static':
-            args = (times, p['s'], p['alpha'], p['g1'], p['g2'], p['g3'])
-            if m.orbital_motion == 'circular':
-                orbit = _orbits.circular_orbital_motion(*args, m.t_ref)
-            else:
-                orbit = _orbits.kepler_orbital_motion(*args, p['lom_szs'], p['lom_ar'], m.t_ref)
-            angle, separation = orbit.angle, orbit.separation
-        c, sn = jnp.cos(angle), jnp.sin(angle)
+        elif pair:
+            tau2 = tau+(t0-p['t0_2'])/p['tE']
+            beta2 = beta+(p['u0_2']-u0)
         valid = jnp.all(jnp.isfinite(jnp.stack(theta)))
         if 'period_xa' in p:
             valid = valid & (p['period_xa'] > 0)
         if 'ecc_xa' in p:
             valid = valid & (p['ecc_xa'] >= 0) & (p['ecc_xa'] < 1)
+        if m.lens == 'single':
+            valid = valid & (p['tE'] > 0)
+            if pair:
+                valid = valid & (p['flux_ratio'] >= 0) & (p.get('source_mass_ratio', 1.) > 0)
+                tau = jnp.stack((tau, tau2))
+                beta = jnp.stack((jnp.broadcast_to(beta, times.shape), jnp.broadcast_to(beta2, times.shape)))
+                rho = jnp.stack((p.get('rho1', 0.), p.get('rho2', 0.)))[:, None]
+            else:
+                rho = p.get('rho', 0.)
+            return jnp.where(valid, tau, jnp.nan), jnp.broadcast_to(beta, tau.shape), rho
+        angle, separation = p['alpha'], p['s']
+        if m.orbital_motion != 'static':
+            orbit = evaluate_lens_orbit(times, p, m)
+            angle, separation = orbit.angle, orbit.separation
+        c, sn = jnp.cos(angle), jnp.sin(angle)
         return jnp.where(valid, beta*sn-tau*c, jnp.nan), jnp.where(valid, -beta*c-tau*sn, jnp.nan), p['rho'], p['q'], jnp.broadcast_to(separation, times.shape)
 
     def frame_metadata(self):
