@@ -4,9 +4,16 @@ These small excerpts come from the Roman Galactic Exoplanet Survey Project Infra
 
 | Event ID | Filter | BJD selection | Retained points |
 | --- | --- | --- | ---: |
+| 291128 | F146 | 2461812.7532105 ≤ BJD ≤ 2461883.4960592 | 7,703 |
 | 334943 | F146 | 2461812.7532105 ≤ BJD ≤ 2461883.4960591 | 7,703 |
 | 321529 | F146 | 2462728 < BJD < 2463165 | 23,104 (7,702 in the peak season) |
 | 321529 | F087 | 2462728 < BJD < 2463165 | 722 |
+
+The [291128 example](../RMDC_291128.ipynb) uses the F146 peak season.
+The static fit approximates the simulated parallax trajectory with the
+catalog reference values `t0lens1 - 2450000`, `abs(u0lens1)`, `tE_ref` and
+`rho` as comparison markers. Static photometry is invariant under a change
+of sign of `u0`. The fit covers the positive branch.
 
 Observations were joined to epochs by `epoch_id`, sorted by BJD and filtered for finite time and photometry, zero saturation flag and positive uncertainty. The arrays store BJD − 2450000 and flux and uncertainty in µJy. Sky position and injected parameters come from the metadata table matched by `event_id`.
 

@@ -103,3 +103,38 @@ def test_point_and_alignment():
     assert jax.grad(fn)(0.) == pytest.approx(0., abs=1.e-10)
     with pytest.raises(ValueError, match="lens orbit"):
         m.MicrolensModel(lens="single", orbital_motion="circular", t_ref=9500.)
+
+
+def test_point_model_matches_analytic_pspl_and_gradient():
+    lens = m.MicrolensModel(lens="single")
+    point = m.Numerics(finite_source="point")
+    controls = {"I": point}
+    model = m.Model(m.System(lens), m.Photometry(event()), numerics=controls,
+                    priors={"u0": m.Uniform(0., 1.)}, fixed=dict(t0=P["t0"], tE=P["tE"]))
+    controls.clear()
+    assert model.check({"u0": P["u0"]}).ok
+    plan = lens.curves(event(), numerics=point)[0].curve.configuration()["plan"]
+    assert plan["integrator_id"] == "lcbinint-single-f64"
+    assert len(plan["native_sha256"]) == 64
+    assert "rho" not in model.describe()["inputs"]["photometry"]
+    def evaluate(u0):
+        return m.magnification(T, dict(t0=P["t0"], tE=P["tE"], u0=u0),
+                               microlensing=lens, numerics=point)
+    u2 = ((T-P["t0"])/P["tE"])**2 + P["u0"]**2
+    a, da = jax.jvp(evaluate, (P["u0"],), (1.,))
+    np.testing.assert_allclose(a, (u2+2)/np.sqrt(u2*(u2+4)), rtol=1e-11)
+    np.testing.assert_allclose(da, -8*P["u0"]/(u2*(u2+4))**1.5, rtol=1e-10)
+
+
+def test_mixed_point_finite_model_needs_one_radius():
+    data = event().add(m.LightCurveData(T, np.ones_like(T), np.ones_like(T), name="V"))
+    system = m.System(m.MicrolensModel(lens="single"))
+    point = m.Numerics(finite_source="point")
+    config = {"I": point, "V": m.Numerics()}
+    fixed = {k: P[k] for k in ("t0", "tE", "u0")}
+    model = m.Model(system, m.Photometry(data), numerics=config, fixed=fixed)
+    assert model.requirements() == {"rho": ("photometry",)}
+    for bad in ({"I": point}, {"I": point, "V": None}):
+        assert not m.Model(system, m.Photometry(data), numerics=bad, fixed=fixed).check().ok
+    curves = system.lens.predict(data, P, numerics=config)
+    assert np.all(curves["V"].magnification > curves["I"].magnification)

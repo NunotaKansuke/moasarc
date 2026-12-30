@@ -12,7 +12,7 @@ import numpy as np
 from ._geometry import geometry_parameters
 from .model import BayesModel
 from .obs import Event
-from .physics import MicrolensModel
+from .physics import MicrolensModel, _dataset_numerics
 from .priors import Prior, Uniform
 
 
@@ -270,9 +270,8 @@ def resolve(spec):
     if phot:
         names = tuple(data.name for data in event)
         data_ids["photometry"] = names
-        controls = spec.numerics
-        configs = controls.values() if isinstance(controls, Mapping) else (controls,)
-        point = all(getattr(c, "finite_source", None) == "point" for c in configs)
+        configs = _dataset_numerics(event, backend.numerics)
+        point = all(c.finite_source == "point" for c in configs.values())
         geo = geometry_parameters(system.lens, point=point)
         if system.lens.parallax and event.sky is None:
             errors.append("Parallax requires Event.sky")

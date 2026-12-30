@@ -10,6 +10,7 @@ moasarc brings [lcbinint](https://github.com/NunotaKansuke/lcbinint) magnificati
 
 | Executed notebook | Analysis |
 | --- | --- |
+| [RMDC 291128](examples/RMDC_291128.ipynb) | Fit a finite-source single lens and compare Fisher with NUTS. |
 | [RMDC 334943](examples/RMDC_334943.ipynb) | Fit a static binary lens to one season of F146 photometry. |
 | [RMDC 321529](examples/RMDC_321529.ipynb) | Fit parallax to three seasons of F087 and F146 photometry, first with a uniform parallax amplitude prior, then with the gapmoe Galactic prior. |
 | [RMDC 334943 · SMC](examples/RMDC_334943_SMC.ipynb) | Fit both signs of `u0` with parallax and estimate their posterior probabilities. |
@@ -24,7 +25,7 @@ Install from this checkout with Python 3.10+, Git, a C++17 compiler, CMake and G
 python -m pip install .
 ```
 
-The base installation includes the pinned gapmoe stellar models used by moasarc. It builds the pinned algebraic-boundary version of lcbinint in Release mode with JAX CPU FFI. moasarc uses it by default for binary-lens photometry. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/cd87bd28d6fb3de809d72d58c3209b5ebf2bdefb/README.md#developer-install)
+The base installation includes the pinned gapmoe stellar models used by moasarc. It builds the pinned algebraic-boundary version of lcbinint in Release mode with JAX CPU FFI. moasarc uses it by default for single- and binary-lens photometry. [lcbinint build instructions](https://github.com/NunotaKansuke/lcbinint/blob/cd87bd28d6fb3de809d72d58c3209b5ebf2bdefb/README.md#developer-install)
 
 Run `python -m pip install '.[diagnostics]' jupyterlab corner` for the examples. Open the notebooks from the repository root or `examples/`. The [two-band example](examples/RMDC_321529.ipynb) caches its sightline tables on first use.
 

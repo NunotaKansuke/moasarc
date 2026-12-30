@@ -208,6 +208,18 @@ class Project:
             raise KeyError(key)
         return Run(path)
 
+    def _saved_path(self, result):
+        entry = self._results.get(id(result))
+        if entry is not None and entry[0]() is result:
+            return entry[1]
+
+    def run_for(self, result):
+        """Find the run saved by this Project instance, even after later fits."""
+        path = self._saved_path(result)
+        if path is None:
+            raise ValueError("Result was not saved by this Project instance. Use project[run_id] to reopen a run.")
+        return Run(path)
+
     def history(self):
         """Return a chronological list of runs, including recorded failures."""
         return [self[i].info for i in self._ids() if (self.path / f"{i:03d}" / "run.json").is_file()]
@@ -241,10 +253,8 @@ class Project:
                             "index": item.index,
                         }
                     )
-                elif id(item) in self._results:
-                    original, path = self._results[id(item)]
-                    if original() is item:
-                        inputs.append({"run": path.name})
+                elif (path := self._saved_path(item)) is not None:
+                    inputs.append({"run": path.name})
         return inputs
 
     def _run(self, model, method, runner, options):

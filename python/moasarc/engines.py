@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import hashlib
 import importlib
 import inspect
@@ -1339,6 +1340,14 @@ def _ordinary_lcbinint_pipeline_result(
     return apply_explicit_mask(result)
 
 
+@lru_cache(maxsize=1)
+def _single_lens_identity(native, package):
+    # Hash the loaded extension once, independent of dataset and plotting grid.
+    commit, digest, build = _runtime_provenance(native, source_module=package)
+    return {"engine_id": "lcbinint", "integrator_id": "lcbinint-single-f64",
+            "engine_commit": commit, "native_sha256": digest, "native_build_id": build}
+
+
 class _SingleLensCurve:
     """Compose prepared observer/source trajectories with one batched PSPL/FSPL solve."""
 
@@ -1360,6 +1369,7 @@ class _SingleLensCurve:
         self.geometry = geometry
         self.profile = profile
         self.numerics = numerics
+        self._identity = _single_lens_identity(module._lcbinint, module)
         pair = geometry.model.source == "binary"
         ratio_index = geometry.names.index("flux_ratio") if pair else None
 
@@ -1390,6 +1400,7 @@ class _SingleLensCurve:
 
     def configuration(self):
         return {"engine": self.name, "execution": "batch", "lens": "single",
+                "plan": dict(self._identity),
                 "source": self.geometry.model.source, "finite_source": self.numerics.finite_source,
                 "limb_darkening_c": self.profile.c, "geometry": self.geometry.metadata()}
 

@@ -31,18 +31,37 @@ It does not integrate them out. Supply physical priors or `fixed={...}` explicit
   `m.render_model(model, "model.dot")` needs no external package. Notebook display
   and SVG, PDF or PNG export use Graphviz's `dot` executable.
 
-## Single-lens photometry
+## Choose the lens and source size
+
+Use the same `Model`, flux treatment and inference methods for all three cases.
+The [single-lens notebook](../examples/RMDC_291128.ipynb) compares Fisher and
+NUTS on a finite-source transit.
+
+| Static model | System | Numerical setting | Physical inputs |
+| --- | --- | --- | --- |
+| Point source, single lens (PSPL) | `m.System(m.MicrolensModel(lens="single"))` | `numerics=m.Numerics(finite_source="point")` | `t0, u0, tE` |
+| Finite source, single lens (FSPL) | Same | Default | PSPL plus `rho` |
+| Finite source, binary lens | `m.System()` | Default | FSPL plus `s, q, alpha` |
+
+For example, with the same `event` and priors for the three PSPL parameters:
 
 ```python
-lens = m.MicrolensModel(lens="single", parallax=True, t_ref=9500.)
-model = m.Model(m.System(lens), m.Photometry(event), priors=single_priors)
-print(model.requirements())
+single = m.System(m.MicrolensModel(lens="single"))
+point = m.Model(single, m.Photometry(event), priors=point_priors,
+                numerics=m.Numerics(finite_source="point"))
+finite = m.Model(single, m.Photometry(event),
+                 priors={**point_priors, "rho": m.LogUniform(1e-5, 3)})
 ```
 
-Supply priors for `t0, u0, tE, rho, piEN, piEE` in this example. Use the event's
-time convention for `t_ref`. MOASARC prepares observer offsets once, using its
-own Earth ephemeris interpolation. Use identical offsets when comparing with
-standalone lcbinint.
+Point-source photometry omits the radius. For a mix of point and finite
+datasets pass a mapping of dataset names to `Numerics` and supply one shared
+radius. Single-lens photometry uses fixed precision and supports linear
+limb darkening. Binary integration tolerances do not apply to that kernel.
+
+For parallax, set `parallax=True, t_ref=...` on `MicrolensModel`, supply
+`Event.sky` and add `piEN, piEE` or an isotropic amplitude prior. Use the
+event's time convention for `t_ref` and the same observer offsets when
+comparing with standalone lcbinint.
 
 Set `source="binary"` for two sources sharing `tE`. Without source motion,
 add `t0_2, u0_2, flux_ratio` and replace `rho` with `rho1, rho2`. The secondary
@@ -75,7 +94,7 @@ used and `photometric_fisher_fallback` in the same record for any fallback.
 ```python
 import numpy as np
 
-run = project[1]  # first run in a fresh directory
+run = project.run_for(fit)
 samples, weights = run.posterior()
 print(run.diagnostics)
 point = run.start(model, index=0)
@@ -83,6 +102,10 @@ times = event[0].time
 grid = np.linspace(times.min(), times.max(), 40001)
 curve = model.predict(point, times=grid)["F146"]
 ```
+
+Use `project.run_for(fit)` on the instance that saved the result. After restarting
+Python, reopen the directory and use `project[run_id]` with the number from
+`project.summary()`.
 
 The grid uses the fluxes fitted at the observed epochs. For a different model of
 the same event, `run.start(new_model, index=i)` transfers only shared sampled

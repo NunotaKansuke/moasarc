@@ -267,7 +267,11 @@ def test_project_persists_runs_and_physical_starts(tmp_path):
     result = model.nuts(
         optimum, save=project, num_warmup=12, num_samples=10, num_chains=1, progress_bar=False, seed=241
     )
+    assert project.run_for(optimum).path == project[1].path
+    assert project.run_for(result).path == project[2].path
     project = m.Project(tmp_path)
+    with pytest.raises(ValueError, match="run_id"):
+        project.run_for(result)
     assert project[1].start(model) == optimum.init_param
     assert project[2].info["inputs"] == [{"run": "001"}]
     assert project[2].settings["config"]["seed"] == 241

@@ -231,18 +231,7 @@ class MicrolensModel:
 
         datasets = _datasets(data)
         selected = engine if isinstance(engine, Engine) else Engine(engine)
-        if isinstance(numerics, Mapping):
-            expected = {dataset.name for dataset in datasets}
-            if set(numerics) != expected:
-                raise ValueError(f"numerics keys must match dataset names: {sorted(expected)}")
-            if any(not isinstance(value, Numerics) for value in numerics.values()):
-                raise TypeError("each dataset numerics must be a Numerics instance")
-            configurations = dict(numerics)
-        else:
-            numerics = Numerics() if numerics is None else numerics
-            if not isinstance(numerics, Numerics):
-                raise TypeError("numerics must be Numerics or a dataset-name mapping")
-            configurations = {dataset.name: numerics for dataset in datasets}
+        configurations = _dataset_numerics(datasets, numerics)
         reference = self.resolve_reference_observer(datasets) if self.parallax else None
         prepared = {}
         terms = []
@@ -315,6 +304,23 @@ class MicrolensModel:
 class _MicrolensingDataset:
     data: Any
     curve: Any
+
+
+def _dataset_numerics(datasets, numerics):
+    """Use the same dataset controls for parameter resolution and evaluation."""
+    if isinstance(numerics, Mapping):
+        expected = {dataset.name for dataset in datasets}
+        if set(numerics) != expected:
+            raise ValueError(f"numerics keys must match dataset names: {sorted(expected)}")
+        if any(not isinstance(value, Numerics) for value in numerics.values()):
+            raise TypeError("each dataset numerics must be a Numerics instance")
+        configurations = dict(numerics)
+    else:
+        numerics = Numerics() if numerics is None else numerics
+        if not isinstance(numerics, Numerics):
+            raise TypeError("numerics must be Numerics or a dataset-name mapping")
+        configurations = {dataset.name: numerics for dataset in datasets}
+    return configurations
 
 
 def _datasets(data):

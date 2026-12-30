@@ -71,6 +71,8 @@ class Model:
         object.__setattr__(self, "priors", MappingProxyType(dict(priors or {})))
         object.__setattr__(self, "fixed", MappingProxyType(dict(fixed or {})))
         object.__setattr__(self, "engine", engine)
+        if isinstance(numerics, Mapping):
+            numerics = MappingProxyType(dict(numerics))
         object.__setattr__(self, "numerics", numerics)
 
     @cached_property
